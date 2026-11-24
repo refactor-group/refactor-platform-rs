@@ -75,6 +75,7 @@ mod m20261118_000001_meeting_recordings_bot_id_nullable;
 mod m20261119_000000_set_role_search_path;
 mod m20261120_000000_create_email_outbox;
 mod m20261128_000000_add_deadline_to_email_outbox;
+mod m20261129_000000_add_transcript_segment_search_column;
 
 pub struct Migrator;
 
@@ -159,6 +160,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000000_set_role_search_path::Migration),
             Box::new(m20261120_000000_create_email_outbox::Migration),
             Box::new(m20261128_000000_add_deadline_to_email_outbox::Migration),
+            Box::new(m20261129_000000_add_transcript_segment_search_column::Migration),
         ]
     }
 }
