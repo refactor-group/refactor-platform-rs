@@ -27,10 +27,12 @@ use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
 use entity_api::{coaching_session_pending_invite, coaching_session_series};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::TryFutureExt;
 use log::{debug, warn};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
+use std::collections::BTreeSet;
 
 pub use coaching_session::{Frequency, Recurrence, RecurrenceError};
 pub use entity_api::coaching_session_series::find_by_id;
@@ -284,10 +286,15 @@ pub(crate) async fn reschedule(
     // Read before the delete: the image rows' FK cascades, and `storage_key` is the only
     // pointer to the bytes.
     let image_keys = coaching_session_image::storage_keys_for_sessions(db, &future_ids).await?;
+    // Loaded outside the transaction: a failed read there would abort it.
+    let notice =
+        emails::SeriesNotice::rescheduled(db, config, &relationship, member_ids, None).await;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
 
     entity_api::coaching_session::acquire_advisory_locks(&txn, future_ids.iter().copied()).await?;
+    // The series row next, as the other series writes take it, so "Before" is what it holds.
+    let previous = coaching_session_series::find_by_id_for_update(&txn, series_id).await?;
 
     // Re-read under the locks. The snapshot above was taken before them, so an individual
     // reschedule committing in between would have bumped an `ical_sequence` it does not
@@ -297,12 +304,13 @@ pub(crate) async fn reschedule(
     let replaced_sessions =
         entity_api::coaching_session::find_future_sessions_by_series_id(&txn, series_id, now_naive)
             .await?;
+    ensure_unchanged_since(&future_ids, &replaced_sessions)?;
 
     entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids).await?;
 
     let updated_series = coaching_session_series::update_rule(&txn, series_id, new_rule).await?;
 
-    let new_sessions = coaching_session::bulk_create_recurring(
+    let mut new_sessions = coaching_session::bulk_create_recurring(
         &txn,
         updated_series.coaching_relationship_id,
         owner_id,
@@ -312,25 +320,36 @@ pub(crate) async fn reschedule(
         Some(resolved_duration),
     )
     .await?;
+    // RETURNING promises no order, and the email dates the first and last.
+    new_sessions.sort_by_key(|session| session.date);
     coaching_session::stamp_inserted_notice(&txn, &relationship, &new_sessions).await?;
+    // The session locks and the series row are held, so the outbox's conversation lock comes
+    // last.
+    if let Some(notice) = &notice {
+        notice
+            .enqueue_rescheduled(
+                &txn,
+                &emails::SeriesRescheduling {
+                    series: &updated_series,
+                    shape: emails::SeriesInviteShape::Master,
+                    moved: &new_sessions,
+                    replaced: &replaced_sessions,
+                    previous: emails::PreviousSchedule::WholeSeries {
+                        start: replaced_sessions.first().map(|session| session.date),
+                        cadence: rule_of(&previous)
+                            .ok()
+                            .map(|rule| rule.recurrence.summary()),
+                    },
+                    by: acting_user_id,
+                },
+            )
+            .await?;
+    }
 
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     cleanup_orphaned_docs(config, series_id, "reschedule", &doc_names_to_cleanup).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
-
-    // Best-effort, after commit. Fired here rather than from the caller because the
-    // previous rule is only in scope inside this function.
-    emails::notify_recurring_sessions_rescheduled(
-        db,
-        config,
-        &updated_series,
-        emails::PreviousSeries(&existing),
-        &new_sessions,
-        emails::ReplacedSessions(&replaced_sessions),
-        &member_ids,
-    )
-    .await;
 
     Ok(Rescheduled {
         series: updated_series,
@@ -428,6 +447,36 @@ impl FollowingPlan {
             .chain(&self.leftovers)
             .cloned()
             .collect()
+    }
+
+    /// How the affected sessions stood before, as their email compares them: from the first of
+    /// them on when the series split or earlier upcoming `sessions` keep their schedule, else
+    /// as the whole series. `existing` is the rule they were published under.
+    fn previous(
+        &self,
+        existing: &SeriesRule,
+        sessions: &[coaching_sessions::Model],
+        now: NaiveDateTime,
+    ) -> emails::PreviousSchedule {
+        // The slot, not the date: a session moved on its own still held the series' old time.
+        let start = self.moves.first().map_or(self.rule.start_at, |landing| {
+            landing
+                .session
+                .ical_recurrence_id
+                .unwrap_or(landing.session.date)
+        });
+        let cadence = existing.recurrence.summary();
+        let affected = self.affected_ids();
+        let earlier_remain = sessions
+            .iter()
+            .any(|session| session.date >= now && !affected.contains(&session.id));
+        match self.split_from.is_some() || earlier_remain {
+            true => emails::PreviousSchedule::FromSession { start, cadence },
+            false => emails::PreviousSchedule::WholeSeries {
+                start: Some(start),
+                cadence: Some(cadence),
+            },
+        }
     }
 
     /// Affected sessions, as they were, that may hold their own override under `previous`.
@@ -661,6 +710,22 @@ pub(crate) async fn reschedule_following(
     let snapshot_rule = rule_of(&snapshot_series)?;
     let snapshot = entity_api::coaching_session::find_by_series_id(db, series_id).await?;
     let draft = plan_following(&snapshot_rule, &snapshot, &request, owner_zone, now)?;
+    let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
+    // Loaded outside the transaction, where a failed read would abort it. A request that moves
+    // nothing owes no email, so it loads none.
+    let notice = match draft.changes_nothing() {
+        true => None,
+        false => {
+            emails::SeriesNotice::rescheduled(
+                db,
+                config,
+                &relationship,
+                member_ids.clone(),
+                Some(request.coaching_session_id),
+            )
+            .await
+        }
+    };
 
     // Session locks first, then the series row: the order the other series writes take.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
@@ -669,6 +734,7 @@ pub(crate) async fn reschedule_following(
     let existing_rule = rule_of(&existing)?;
     let sessions = entity_api::coaching_session::find_by_series_id(&txn, series_id).await?;
     let plan = plan_following(&existing_rule, &sessions, &request, owner_zone, now)?;
+    ensure_planned_as_drafted(&draft, &plan)?;
 
     if plan.changes_nothing() {
         debug!("Following reschedule of series {series_id} matches its sessions; nothing to do");
@@ -679,7 +745,6 @@ pub(crate) async fn reschedule_following(
         });
     }
 
-    let member_ids = coaching_relationship::notify_member_ids(&txn, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
 
     let leftover_ids = plan.leftover_ids();
@@ -779,6 +844,42 @@ pub(crate) async fn reschedule_following(
     };
     let moved: Vec<coaching_sessions::Model> = moved.into_iter().map(as_published).collect();
     let created: Vec<coaching_sessions::Model> = created.into_iter().map(as_published).collect();
+    let listed = by_date(moved.iter().chain(&created).cloned());
+
+    // Every row and session lock is held, so the outbox's conversation lock comes last.
+    if let Some(notice) = &notice {
+        let split_rows = match &split_from {
+            Some(series) => {
+                Some(entity_api::coaching_session::find_by_series_id(&txn, series.id).await?)
+            }
+            None => None,
+        };
+        let superseded = plan.superseded();
+        let written = notice
+            .enqueue_rescheduled(
+                &txn,
+                &emails::SeriesRescheduling {
+                    series: &target,
+                    shape: emails::SeriesInviteShape::Snapshot {
+                        rows: &published,
+                        split_from: split_from
+                            .as_ref()
+                            .zip(split_rows.as_deref())
+                            .map(|(series, rows)| emails::SeriesRows { series, rows }),
+                        previous_overrides: Some(emails::SeriesRows {
+                            series: &existing,
+                            rows: &previous_overrides,
+                        }),
+                    },
+                    moved: &listed,
+                    replaced: &superseded,
+                    previous: plan.previous(&existing_rule, &sessions, now),
+                    by: acting_user_id,
+                },
+            )
+            .await?;
+        record_following_notice(&txn, &relationship, &member_ids, &written, &moved).await?;
+    }
 
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
@@ -790,54 +891,52 @@ pub(crate) async fn reschedule_following(
     cleanup_orphaned_docs(config, series_id, "reschedule", &doc_names).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
-    let listed = by_date(moved.iter().chain(&created).cloned());
-    let superseded = plan.superseded();
-    let told = emails::notify_recurring_sessions_rescheduled_following(
-        db,
-        config,
-        &emails::FollowingRescheduleNotice {
-            series: &target,
-            sessions: &listed,
-            previous_series: emails::PreviousSeries(&existing),
-            previous_start: plan
-                .moves
-                .first()
-                .map_or(request.start_at, |landing| landing.session.date),
-            replaced: emails::ReplacedSessions(&superseded),
-            previous_overrides: &previous_overrides,
-            split_from: split_from.as_ref(),
-            member_ids: &member_ids,
-        },
-    )
-    .await;
-
-    record_following_notice(db, &relationship, told, &moved).await;
-
     Ok(Rescheduled {
         series: target,
-        sessions: by_date(moved.into_iter().chain(created)),
+        sessions: listed,
         changed: true,
     })
 }
 
-/// Records what a "this and following" email did for the `moved` sessions. Created sessions
-/// were stamped on insert. Each participant the email reached has their own notice restamped
-/// on the moved ones. A move's pending reschedule settles once everyone but its schedule owner
-/// was told or is no longer in the organization, since someone who left is owed nothing.
+/// Records on `txn` what a "this and following" email written to `written` told about the
+/// `moved` sessions. Created sessions were stamped on insert. Each participant written to has
+/// their notice restamped on the moved ones, and each move the email told everyone it owed
+/// settles.
 async fn record_following_notice(
-    db: &DatabaseConnection,
+    txn: &impl ConnectionTrait,
     relationship: &coaching_relationships::Model,
-    told: emails::Delivered,
+    reach: &[Id],
+    written: &[Id],
     moved: &[coaching_sessions::Model],
-) {
-    let moved_ids: Vec<Id> = moved.iter().map(|session| session.id).collect();
-    coaching_session::record_delivered_notice(db, relationship, &told, &moved_ids).await;
-    let settled = moved
-        .iter()
-        .filter(|session| told.settles(relationship, session.scheduled_by_user_id));
-    stream::iter(settled)
-        .for_each(|session| coaching_session::record_announced(db, session))
-        .await;
+) -> Result<(), Error> {
+    let at = chrono::Utc::now().into();
+    let notices: Vec<_> = moved.iter().map(|session| (session.id, at)).collect();
+    entity_api::coaching_session_notice::stamp_many(txn, &notices, written).await?;
+    settle_told(txn, relationship, reach, written, moved).await
+}
+
+/// Settles on `txn` the pending reschedule of each of `sessions`, as the transaction holds them,
+/// that an email written to `written` told everyone it owed: everyone but its schedule owner
+/// still in `reach`, since someone who left is owed nothing. Any other is left for the sweep's
+/// own email.
+async fn settle_told(
+    txn: &impl ConnectionTrait,
+    relationship: &coaching_relationships::Model,
+    reach: &[Id],
+    written: &[Id],
+    sessions: &[coaching_sessions::Model],
+) -> Result<(), Error> {
+    let told = emails::Delivered::of_written(relationship, reach, written);
+    stream::iter(
+        sessions
+            .iter()
+            .filter(|session| told.settles(relationship, session.scheduled_by_user_id)),
+    )
+    .map(Ok)
+    .try_for_each(|session| {
+        entity_api::coaching_session_pending_reschedule::clear(txn, session.id).map_err(Error::from)
+    })
+    .await
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
@@ -965,8 +1064,9 @@ pub(crate) async fn resend_invite(
 }
 
 /// Writes series `id`'s invite for `claimed`'s participant alone, under a bumped SEQUENCE
-/// that raises its members, and settles `claimed`, in one transaction. A series with nothing
-/// left to attend, one that predates resendable invites and a participant no longer in the
+/// that raises its members, settles each upcoming session's pending reschedule the invite told
+/// everyone it owed, and settles `claimed`, in one transaction. A series with nothing left to
+/// attend, one that predates resendable invites and a participant no longer in the
 /// organization are owed nothing, so only the claim is settled. A claim another sweep has
 /// since taken writes nothing.
 pub(crate) async fn enqueue_owed_invite(
@@ -978,27 +1078,77 @@ pub(crate) async fn enqueue_owed_invite(
     // Loaded outside the transaction, which then only locks, renders and writes.
     let owed = owed_invite(db, config, id, claimed.user_id).await?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    if let Some((notice, upcoming_ids)) = &owed {
+    if let Some(owed) = &owed {
         // The bump takes the series' row lock before the outbox takes its conversation's.
-        let (bumped, rows) = bump_invite(&txn, id, upcoming_ids.iter().copied()).await?;
+        let (bumped, rows) = bump_invite(&txn, id, owed.upcoming_ids.iter().copied()).await?;
         let upcoming = upcoming_of(&rows, chrono::Utc::now().naive_utc());
-        if let Some(upcoming) = emails::Upcoming::of(&upcoming) {
-            notice
-                .enqueue_invite(&txn, &bumped, &rows, &upcoming)
+        if let Some(listed) = emails::Upcoming::of(&upcoming) {
+            let written = owed
+                .notice
+                .enqueue_invite(&txn, &bumped, &rows, &listed)
                 .await?;
+            settle_told(
+                &txn,
+                &owed.relationship,
+                &owed.member_ids,
+                &written,
+                &upcoming,
+            )
+            .await?;
         }
     }
     coaching_session::settle_owed_invite(txn, claimed).await
 }
 
-/// What series `id`'s invite owed to `user_id` names, with the upcoming sessions it lists,
-/// or `None` when none is owed.
+/// A series invite owed to one participant: what it names, the upcoming sessions it lists,
+/// and the relationship's participants still in its organization.
+struct OwedInvite {
+    notice: emails::SeriesNotice,
+    upcoming_ids: Vec<Id>,
+    relationship: coaching_relationships::Model,
+    member_ids: Vec<Id>,
+}
+
+/// Refuses a following reschedule that the plan under the locks would carry out although its
+/// draft from before them moved nothing: its emails were never loaded, so the move would go
+/// untold.
+fn ensure_planned_as_drafted(draft: &FollowingPlan, plan: &FollowingPlan) -> Result<(), Error> {
+    match draft.changes_nothing() && !plan.changes_nothing() {
+        true => Err(series_changed()),
+        false => Ok(()),
+    }
+}
+
+/// Refuses a reschedule whose snapshot of upcoming sessions, `snapshot`, no longer matches
+/// `locked`, what the series holds under its locks: deleting the snapshot's ids would remove
+/// sessions another write moved out of the series, and its cleanup their documents and images.
+fn ensure_unchanged_since(
+    snapshot: &[Id],
+    locked: &[coaching_sessions::Model],
+) -> Result<(), Error> {
+    let locked: BTreeSet<Id> = locked.iter().map(|session| session.id).collect();
+    match snapshot.iter().copied().collect::<BTreeSet<_>>() == locked {
+        true => Ok(()),
+        false => Err(series_changed()),
+    }
+}
+
+/// The refusal of a reschedule whose series another write changed during the request.
+fn series_changed() -> Error {
+    Error::conflict_because(
+        reason::SERIES_CHANGED,
+        "This series changed while it was being rescheduled. Try again.",
+        serde_json::json!({}),
+    )
+}
+
+/// What series `id`'s invite owed to `user_id` names and lists, or `None` when none is owed.
 async fn owed_invite(
     db: &DatabaseConnection,
     config: &Config,
     id: Id,
     user_id: Id,
-) -> Result<Option<(emails::SeriesNotice, Vec<Id>)>, Error> {
+) -> Result<Option<OwedInvite>, Error> {
     let series = coaching_session_series::find_by_id(db, id).await?;
     let upcoming = upcoming_members(db, id, chrono::Utc::now().naive_utc()).await?;
     let Ok(listed) = ensure_resendable(&upcoming) else {
@@ -1012,7 +1162,12 @@ async fn owed_invite(
     }
     let notice =
         emails::SeriesNotice::invite(db, config, &relationship, vec![user_id], &listed).await?;
-    Ok(Some((notice, upcoming.iter().map(|s| s.id).collect())))
+    Ok(Some(OwedInvite {
+        notice,
+        upcoming_ids: upcoming.iter().map(|s| s.id).collect(),
+        relationship,
+        member_ids,
+    }))
 }
 
 /// `upcoming`, the series' sessions after now in start order, or a refusal when there is
@@ -1201,7 +1356,7 @@ mod tests {
         }
     }
 
-    /// The loads an invite makes after commit: both users, then the organization.
+    /// The loads a series notice makes: both users, then the organization.
     fn invite_loads(
         db: MockDatabase,
         organization_id: Id,
@@ -1282,7 +1437,64 @@ mod tests {
             .collect()
     }
 
-    /// M5-09: with the coach removed, a series reschedule emails only the coachee.
+    /// Every statement `db` ran, in order.
+    fn statements(db: sea_orm::DatabaseConnection) -> Vec<Statement> {
+        db.into_transaction_log()
+            .iter()
+            .flat_map(|txn| txn.statements())
+            .cloned()
+            .collect()
+    }
+
+    /// Where the first statement containing `needle` ran among `statements`.
+    fn position(statements: &[Statement], needle: &str) -> usize {
+        first(
+            &statements.iter().map(|stmt| &stmt.sql).collect::<Vec<_>>(),
+            needle,
+        )
+    }
+
+    /// Where the first of `sql` containing `needle` ran.
+    fn first<S: AsRef<str> + std::fmt::Debug>(sql: &[S], needle: &str) -> usize {
+        sql.iter()
+            .position(|q| q.as_ref().contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
+    }
+
+    /// Asserts `statements` wrote the outbox once, to `to` alone, after every session lock and
+    /// the series row lock, taking the conversation lock just before and committing after.
+    fn assert_one_write_last(statements: &[Statement], to: Id, other: Id) -> usize {
+        let at = |needle| position(statements, needle);
+        let writes: Vec<&Statement> = statements
+            .iter()
+            .filter(|stmt| {
+                stmt.sql
+                    .contains(r#"INSERT INTO "refactor_platform"."email_outbox""#)
+            })
+            .collect();
+        assert_eq!(writes.len(), 1, "one write: {statements:?}");
+        let values = format!("{:?}", writes[0].values);
+        assert!(values.contains(&to.to_string()), "{values}");
+        assert!(!values.contains(&other.to_string()), "{values}");
+        let last_session_lock = statements
+            .iter()
+            .rposition(|stmt| stmt.sql.contains("pg_advisory_xact_lock($1)"))
+            .expect("session locks");
+        let series_lock = at(r#""coaching_session_series"."id" = $1 LIMIT $2 FOR UPDATE"#);
+        let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
+        let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+        assert!(
+            last_session_lock < series_lock
+                && series_lock < outbox_lock
+                && outbox_lock < write
+                && write < at("COMMIT"),
+            "{statements:?}"
+        );
+        write
+    }
+
+    /// M5-09: with the coach removed, a series reschedule writes only the coachee's email, once,
+    /// after its session locks and the series row, and calls no provider.
     #[tokio::test]
     async fn m5_09_series_reschedule_emails_only_current_members() -> Result<(), Error> {
         let mailbox = Mailbox::new().await;
@@ -1316,22 +1528,15 @@ mod tests {
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![future.clone()])
             .append_query_results(vec![p.members()])
-            .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
-            // BEGIN, a lock per session, the locked re-read, the delete
-            .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
+            .append_query_results(vec![Vec::<coaching_session_images::Model>::new()]);
+        let db = invite_loads(db, p.relationship.organization_id, &p.coach, &p.coachee)
+            // the series, locked, then the locked re-read
+            .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![future])
-            .append_exec_results(vec![exec_ok()])
             .append_query_results(vec![vec![updated]])
             .append_query_results(vec![rematerialized])
-            .append_exec_results(vec![exec_ok()]);
-        let db = invite_loads(
-            db.append_query_results(vec![vec![p.relationship.clone()]]),
-            p.relationship.organization_id,
-            &p.coach,
-            &p.coachee,
-        )
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .into_connection();
+            .append_exec_results((0..10).map(|_| exec_ok()))
+            .into_connection();
 
         reschedule(
             &db,
@@ -1344,12 +1549,14 @@ mod tests {
         )
         .await?;
 
-        mailbox.assert_only_to("coachee@example.com");
+        assert!(mailbox.recipients().is_empty(), "no provider is called");
+        assert_one_write_last(&statements(db), p.coachee.id, p.coach.id);
         Ok(())
     }
 
-    /// M5-10: with the coach removed, a "this and following" reschedule emails only the
-    /// coachee.
+    /// M5-10: with the coach removed, a "this and following" reschedule writes only the
+    /// coachee's email, once, after its session locks and the series row, then restamps her
+    /// notice and settles each move in the same transaction, and calls no provider.
     #[tokio::test]
     async fn m5_10_reschedule_following_emails_only_current_members() -> Result<(), Error> {
         let mailbox = Mailbox::new().await;
@@ -1379,29 +1586,22 @@ mod tests {
             .append_query_results(vec![vec![p.relationship.clone()]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
-            .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
+            .append_query_results(vec![p.members()]);
+        let db = invite_loads(db, p.relationship.organization_id, &p.coach, &p.coachee)
+            // the moved session's goals
+            .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
+            // the series, locked, then its sessions
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![sessions.clone()])
-            .append_query_results(vec![p.members()])
+            // update_rule in place, then move_to_slot × 2
             .append_query_results(vec![vec![bumped]])
             .append_query_results(vec![vec![moved[0].clone()]])
             .append_query_results(vec![vec![moved[1].clone()]])
+            // published sequences, then the re-read
             .append_query_results(vec![moved.clone()])
             .append_query_results(vec![moved.clone()])
-            .append_exec_results(vec![exec_ok()]);
-        let db = invite_loads(
-            db.append_query_results(vec![vec![p.relationship.clone()]]),
-            p.relationship.organization_id,
-            &p.coach,
-            &p.coachee,
-        )
-        .append_query_results(vec![moved.clone()])
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        // the participants' notice stamp, then record_announced × 2
-        .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-        .append_query_results(vec![vec![moved[0].clone()]])
-        .append_query_results(vec![vec![moved[1].clone()]])
-        .into_connection();
+            .append_exec_results((0..10).map(|_| exec_ok()))
+            .into_connection();
 
         reschedule_following(
             &db,
@@ -1417,7 +1617,43 @@ mod tests {
         )
         .await?;
 
-        mailbox.assert_only_to("coachee@example.com");
+        assert!(mailbox.recipients().is_empty(), "no provider is called");
+        let statements = statements(db);
+        let write = assert_one_write_last(&statements, p.coachee.id, p.coach.id);
+        let stamp = position(
+            &statements,
+            r#"INSERT INTO "refactor_platform"."coaching_session_notices""#,
+        );
+        let settles: Vec<usize> = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, stmt)| {
+                stmt.sql.starts_with(
+                    r#"DELETE FROM "refactor_platform"."coaching_session_pending_reschedules""#,
+                )
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let commit = position(&statements, "COMMIT");
+        assert_eq!(settles.len(), 2, "{statements:?}");
+        assert!(
+            write < stamp
+                && settles
+                    .iter()
+                    .all(|settle| stamp < *settle && *settle < commit),
+            "{statements:?}"
+        );
+        // M5-04: the invite reuses the reschedule's membership check.
+        assert_eq!(
+            statements
+                .iter()
+                .filter(|stmt| stmt
+                    .sql
+                    .contains(r#"FROM "refactor_platform"."user_roles""#))
+                .count(),
+            1,
+            "{statements:?}"
+        );
         Ok(())
     }
 
@@ -1573,11 +1809,7 @@ mod tests {
             .flat_map(|txn| txn.statements())
             .map(|stmt| stmt.sql.clone())
             .collect();
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let begin = at("BEGIN");
         let sessions_insert = at(r#"INSERT INTO "refactor_platform"."coaching_sessions""#);
         let stamps = at(r#"INSERT INTO "refactor_platform"."coaching_session_notices""#);
@@ -1740,7 +1972,8 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // 5. re-read of the future sessions, now under the locks
+            // 5. the series, locked, then the future sessions re-read under the locks
+            .append_query_results(vec![vec![existing_series.clone()]])
             .append_query_results(vec![future_sessions.clone()])
             // 6. bulk_delete_by_ids → DELETE
             .append_exec_results(vec![MockExecResult {
@@ -1755,14 +1988,8 @@ mod tests {
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
-            }]);
-        let db = invite_loads(
-            db.append_query_results(vec![vec![relationship.clone()]]),
-            relationship.organization_id,
-            &coach_row("UTC"),
-            &coach_row("UTC"),
-        )
-        .into_connection();
+            }])
+            .into_connection();
 
         let rescheduled = reschedule(
             &db,
@@ -2129,7 +2356,9 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // Under the locks it reads 4: an individual reschedule got in between.
+            // The series, locked; under the locks it reads 4: an individual reschedule got in
+            // between.
+            .append_query_results(vec![vec![existing_series.clone()]])
             .append_query_results(vec![vec![session(4)]])
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
@@ -2247,6 +2476,50 @@ mod tests {
         Ok(())
     }
 
+    /// A following reschedule names the old time by the first moved session's slot, so a
+    /// session moved on its own does not stand in for the series' old time.
+    #[test]
+    fn a_following_reschedule_names_the_slot_it_moved_from() -> Result<(), Error> {
+        let (_, rule, mut sessions) = following_fixture(3);
+        let slot = sessions[0].date;
+        sessions[0].date = slot + chrono::Duration::hours(4);
+        let request = FollowingReschedule {
+            coaching_session_id: sessions[0].id,
+            start_at: slot + chrono::Duration::hours(1),
+            duration: None,
+            recurrence: None,
+        };
+
+        let plan = plan_following(
+            &rule,
+            &sessions,
+            &request,
+            chrono_tz::UTC,
+            start() - chrono::Duration::days(1),
+        )?;
+
+        match plan.previous(&rule, &sessions, start() - chrono::Duration::days(1)) {
+            emails::PreviousSchedule::WholeSeries { start, .. } => assert_eq!(start, Some(slot)),
+            emails::PreviousSchedule::FromSession { start, .. } => assert_eq!(start, slot),
+        }
+        Ok(())
+    }
+
+    /// A whole reschedule whose upcoming sessions changed between its snapshot and its locks is
+    /// refused, and one that matches goes ahead.
+    #[test]
+    fn a_reschedule_is_refused_when_its_series_changed_under_it() {
+        let (_, _, sessions) = following_fixture(2);
+        let ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
+
+        assert!(ensure_unchanged_since(&ids, &sessions).is_ok());
+        let refused = ensure_unchanged_since(&ids, &sessions[..1]).expect_err("a session left");
+        assert!(
+            format!("{refused:?}").contains("series_changed"),
+            "{refused:?}"
+        );
+    }
+
     /// A weekly series `id` in relationship `relationship_id`, never sent.
     fn series_row(id: Id, relationship_id: Id) -> Model {
         let now = chrono::Utc::now();
@@ -2309,13 +2582,7 @@ mod tests {
             .await
             .expect("the delete succeeds");
 
-        let statements = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .cloned()
-            .collect();
-        (statements, mailbox.recipients())
+        (statements(db), mailbox.recipients())
     }
 
     /// A series delete writes its cancellations after the session locks and the series row,
@@ -2328,11 +2595,7 @@ mod tests {
 
         assert!(sent.is_empty(), "no provider is called");
         let sql = statements.iter().map(|stmt| &stmt.sql).collect::<Vec<_>>();
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let session_locks = sql
             .iter()
             .enumerate()
@@ -2449,11 +2712,7 @@ mod tests {
     }
 
     fn written_sql(db: sea_orm::DatabaseConnection) -> Vec<String> {
-        db.into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect()
+        statements(db).into_iter().map(|stmt| stmt.sql).collect()
     }
 
     fn is_write(sql: &str) -> bool {
@@ -2500,11 +2759,12 @@ mod tests {
             .append_query_results(vec![vec![relationship.clone()]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![members(&[relationship.coach_id])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![sessions.clone()])
-            .append_query_results(vec![members(&[relationship.coach_id])])
             .into_connection();
 
         let err = reschedule_following(
@@ -2540,6 +2800,8 @@ mod tests {
             )]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![members(&[])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
@@ -2609,6 +2871,8 @@ mod tests {
             .append_query_results(vec![vec![relationship]])
             .append_query_results(vec![vec![coach_row("Europe/London")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![members(&[])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
@@ -2651,12 +2915,12 @@ mod tests {
             .append_query_results(vec![vec![relationship.clone()]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![sessions.clone()])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
             // the leftovers, locked, then the content UNION
             .append_query_results(vec![vec![noted(sessions[1].id), noted(with_note)]])
             .append_query_results(vec![vec![noted(with_note)]])
@@ -2694,11 +2958,7 @@ mod tests {
 
         // Session locks, then the series row, then the leftovers, then their content: the
         // rule is read locked, and nothing can land on a leftover after it is checked.
-        let position = |needle: &str| {
-            sql.iter()
-                .position(|s| s.contains(needle))
-                .unwrap_or_else(|| panic!("no statement with {needle}: {sql:?}"))
-        };
+        let position = |needle: &str| first(&sql, needle);
         let last_advisory_lock = sql
             .iter()
             .rposition(|s| s.contains("pg_advisory_xact_lock"))
@@ -2756,12 +3016,12 @@ mod tests {
             .append_query_results(vec![vec![relationship.clone()]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![sessions.clone()])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
             // update_rule on the old series, then the new series' insert
             .append_query_results(vec![vec![shortened.clone()]])
             .append_query_results(vec![vec![new_series.clone()]])
@@ -2892,12 +3152,12 @@ mod tests {
             .append_query_results(vec![vec![relationship.clone()]])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .append_query_results(vec![sessions.clone()])
+            // the participants' membership
+            .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
             // the series, locked
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![sessions.clone()])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
             // update_rule on the old series, then the new series' insert
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![vec![new_series.clone()]])
@@ -2984,127 +3244,6 @@ mod tests {
             writes_of(sessions[0].id).is_empty(),
             "the session left behind keeps its scheduler: {session_writes:?}"
         );
-        Ok(())
-    }
-
-    /// Once the email reaches the coachee, the response carries the moved sessions as
-    /// published.
-    #[tokio::test]
-    async fn reschedule_following_returns_the_moved_sessions_once_told() -> Result<(), Error> {
-        let mut resend = mockito::Server::new_async().await;
-        let sends = resend
-            .mock("POST", "/emails")
-            .with_status(200)
-            .with_body(r#"{"id":"email_test"}"#)
-            .expect(2)
-            .create_async()
-            .await;
-        let config = Config::from_args([
-            "test",
-            "--resend-api-key=test_api_key",
-            "--recurring-sessions-rescheduled-email-template-id=series_reschedule_template",
-            "--frontend-base-url=https://app.example.com",
-            &format!("--resend-base-url={}", resend.url()),
-        ]);
-
-        let (series, _, sessions) = following_fixture(2);
-        let now = chrono::Utc::now();
-        let new_start = sessions[0].date + chrono::Duration::hours(1);
-        let moved: Vec<_> = sessions
-            .iter()
-            .enumerate()
-            .map(|(week, session)| {
-                let slot = new_start + chrono::Duration::weeks(week as i64);
-                coaching_sessions::Model {
-                    date: slot,
-                    ical_recurrence_id: Some(slot),
-                    ical_sequence: session.ical_sequence + 1,
-                    ..session.clone()
-                }
-            })
-            .collect();
-        let (coach, coachee) = (coach_row("UTC"), coach_row("UTC"));
-        let organization = entity::organizations::Model {
-            id: Id::new_v4(),
-            name: "Acme".into(),
-            logo: None,
-            slug: "acme".into(),
-            created_at: now.into(),
-            updated_at: now.into(),
-            archived_at: None,
-            archived_by: None,
-        };
-        let relationship = entity::coaching_relationships::Model {
-            id: series.coaching_relationship_id,
-            organization_id: organization.id,
-            coach_id: coach.id,
-            coachee_id: coachee.id,
-            kind: crate::coaching_relationship_kind::Kind::Coaching,
-            slug: "test".into(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-        let bumped = Model {
-            ical_sequence: series.ical_sequence + 1,
-            ..series.clone()
-        };
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![series.clone()]])
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            .append_query_results(vec![sessions.clone()])
-            .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
-            .append_query_results(vec![sessions.clone()])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            // update_rule in place, then move_to_slot × 2
-            .append_query_results(vec![vec![bumped.clone()]])
-            .append_query_results(vec![vec![moved[0].clone()]])
-            .append_query_results(vec![vec![moved[1].clone()]])
-            // published sequences, then the re-read
-            .append_query_results(vec![moved.clone()])
-            .append_query_results(vec![moved.clone()])
-            .append_exec_results(vec![exec_ok()])
-            // the email: parties, the series' rows, the first session's goals
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![vec![coach]])
-            .append_query_results(vec![vec![coachee]])
-            .append_query_results(vec![vec![organization]])
-            .append_query_results(vec![moved.clone()])
-            .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-            // the participants' notice stamp, then record_announced × 2: the locked re-read
-            // and its clear
-            .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            .append_query_results(vec![vec![moved[0].clone()]])
-            .append_query_results(vec![vec![moved[1].clone()]])
-            .into_connection();
-
-        let rescheduled = reschedule_following(
-            &db,
-            &config,
-            series.id,
-            Id::new_v4(),
-            FollowingReschedule {
-                coaching_session_id: sessions[0].id,
-                start_at: new_start,
-                duration: None,
-                recurrence: None,
-            },
-        )
-        .await?;
-
-        sends.assert_async().await;
-        assert_eq!(
-            rescheduled.series.id, series.id,
-            "the first session replaces in place"
-        );
-        assert_eq!(rescheduled.sessions, moved);
-        // M5-04: the invite reuses the in-transaction membership check.
-        let log = db.into_transaction_log();
-        assert_eq!(membership_statements(&log), 1, "{log:?}");
         Ok(())
     }
 
@@ -3211,7 +3350,7 @@ mod tests {
 
     /// An owed series invite locks its upcoming sessions as a delete does, bumps the series,
     /// taking its row lock, and raises its members, then takes the outbox's conversation
-    /// lock, writes, settles the row and commits, and calls no provider.
+    /// lock, writes, settles the moves it told and the row and commits, and calls no provider.
     #[tokio::test]
     async fn an_owed_series_invite_writes_after_the_series_row_lock() {
         let (series, _, sessions) = following_fixture(2);
@@ -3240,8 +3379,9 @@ mod tests {
         // the series bump, then its members raised
         .append_query_results(vec![vec![bumped]])
         .append_query_results(vec![sessions.clone()])
-        // two session locks, the conversation lock, the outbox write and the row settled
-        .append_exec_results((0..5).map(|_| exec_ok()))
+        // two session locks, the conversation lock, the outbox write, both sessions' pending
+        // reschedules and the row settled
+        .append_exec_results((0..7).map(|_| exec_ok()))
         .into_connection();
         let mailbox = Mailbox::new().await;
         let claimed = coaching_session_pending_invite::Claimed {
@@ -3257,11 +3397,7 @@ mod tests {
 
         assert!(mailbox.recipients().is_empty(), "no provider is called");
         let sql = written_sql(db);
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let session_locks = sql
             .iter()
             .enumerate()
@@ -3274,7 +3410,15 @@ mod tests {
         let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
         let settled = at(r#"DELETE FROM "refactor_platform"."coaching_session_pending_invites""#);
         let commit = at("COMMIT");
+        // The coach owns the schedule, so telling the coachee settles each session's move.
+        let moves_settled = sql
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.contains("coaching_session_pending_reschedules"))
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>();
         assert_eq!(session_locks.len(), 2, "{sql:?}");
+        assert_eq!(moves_settled.len(), 2, "{sql:?}");
         assert!(
             session_locks
                 .iter()
@@ -3282,7 +3426,9 @@ mod tests {
                 && series_row < raised
                 && raised < outbox_lock
                 && outbox_lock < write
-                && write < settled
+                && moves_settled
+                    .iter()
+                    .all(|settle| write < *settle && *settle < settled)
                 && settled < commit,
             "{sql:?}"
         );

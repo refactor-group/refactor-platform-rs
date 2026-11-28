@@ -876,6 +876,61 @@ async fn a_stale_claim_on_an_owed_series_invite_writes_nothing() {
     .await;
 }
 
+/// An owed series invite tells its participant every upcoming session's schedule. In a
+/// coaching relationship the coach owns the schedule, so a move pending on a session settles
+/// once the coachee is told, and stays for the sweep's own email when only the coach is.
+#[tokio::test]
+async fn an_owed_series_invite_settles_a_move_only_when_it_told_everyone_owed() {
+    within_time_limit(async {
+        for (caller, settles) in [(Caller::Coachee, true), (Caller::Coach, false)] {
+            let db = database().await;
+            let (_, sr1) = owing_series(&db, |f| f.sr1, &[caller]).await;
+            let sessions: Vec<coaching_sessions::Model> =
+                entity_api::coaching_session::find_by_series_id(&db, sr1)
+                    .await
+                    .expect("the sessions read");
+            for moved in &sessions {
+                coaching_session_pending_reschedule::record_change(
+                    &db,
+                    moved.id,
+                    Schedule {
+                        date: moved.date - TimeDelta::hours(1),
+                        duration_minutes: moved.duration_minutes,
+                    },
+                    Schedule::from(moved),
+                    Utc::now().naive_utc(),
+                    coaching_session_pending_reschedule::LEASE,
+                )
+                .await
+                .expect("the move is pending");
+            }
+            let claimed = coaching_session_pending_invite::claim(
+                &db,
+                Utc::now().naive_utc(),
+                Id::new_v4(),
+                INVITE_BATCH,
+            )
+            .await
+            .expect("the sweep claims");
+            let [held] = <[_; 1]>::try_from(claimed).expect("one invite is owed");
+
+            crate::coaching_session_series::enqueue_owed_invite(&db, &composing(), sr1, &held)
+                .await
+                .expect("the invite is written");
+
+            assert_eq!(outboxed(&db).await.len(), 1, "{caller:?}");
+            for moved in &sessions {
+                assert_eq!(
+                    pending(&db, moved.id).await.is_none(),
+                    settles,
+                    "{caller:?} told"
+                );
+            }
+        }
+    })
+    .await;
+}
+
 /// With no frontend to link to no invite composes, so the owed row is settled unsent rather
 /// than retried.
 #[tokio::test]

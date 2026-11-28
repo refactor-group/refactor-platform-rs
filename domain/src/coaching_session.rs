@@ -299,26 +299,6 @@ pub(crate) async fn stamp_inserted_notice(
     .await?)
 }
 
-/// Stamps, as of now, the notice of each participant `delivered` reached on `session_ids`.
-/// Best-effort: a failure is logged.
-pub(crate) async fn record_delivered_notice(
-    db: &DatabaseConnection,
-    relationship: &coaching_relationships::Model,
-    delivered: &emails::Delivered,
-    session_ids: &[Id],
-) {
-    let at = Utc::now().into();
-    let notices: Vec<_> = session_ids.iter().map(|&id| (id, at)).collect();
-    let _ = coaching_session_notice::stamp_many(db, &notices, &delivered.reached(relationship))
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Told participants sessions {session_ids:?} moved but could not record whom, so \
-                 they may be reminded about a time they already have: {e:?}"
-            )
-        });
-}
-
 /// The original start of every occurrence a published series rule produces, truncated as
 /// [`bulk_create_recurring`] stores them, so they compare equal to `ical_recurrence_id`.
 pub(crate) fn series_slots(

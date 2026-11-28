@@ -4,7 +4,6 @@ version = "1.0.0-beta4"
 edition = "2021"
 
 [dependencies]
-meeting-auth = { path = "../meeting-auth" }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }

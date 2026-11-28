@@ -150,7 +150,9 @@ giving up after `MAX_ATTEMPTS`; a failure counts only against the revision that 
 claimed. Both act only while the caller still holds the claim.
 
 An owed invite, a session's or a series', is written to the outbox in the transaction that
-completes its row, so it is written once. The reminder's upsert-plus-unique-index
+completes its row, so it is written once. A series' invite also settles, in that
+transaction, each upcoming session's pending reschedule that its one participant was
+everyone owed, so the sweep does not announce the same move again. The reminder's upsert-plus-unique-index
 claim does not fit here because the row is the work item itself and must be reclaimable,
 not a record of what was sent.
 

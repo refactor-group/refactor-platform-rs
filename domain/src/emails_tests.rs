@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(feature = "mock")]
-use crate::coaching_session::{Frequency, Recurrence};
 use crate::test_utils::email_composition::brand;
 use crate::{coaching_sessions, organizations, users, Id};
 use base64::engine::general_purpose::STANDARD;
@@ -12,10 +10,6 @@ use mockito::{Server, ServerGuard};
 #[cfg(feature = "mock")]
 use sea_orm::{DatabaseBackend, MockDatabase};
 use service::config::Config;
-#[cfg(feature = "mock")]
-use std::collections::BTreeSet;
-#[cfg(feature = "mock")]
-use std::sync::{Arc, Mutex};
 
 async fn setup_test_server() -> ServerGuard {
     Server::new_async().await
@@ -29,75 +23,6 @@ fn expect_resend_body(expected: serde_json::Value) -> mockito::Matcher {
         "test bug: expected body must not include `subject`",
     );
     mockito::Matcher::Json(expected)
-}
-
-/// Body matcher for a Resend request that also carries an `.ics` attachment:
-/// partial-JSON on the template vars plus regexes requiring the `invite.ics`
-/// attachment for the given `method`. The base64 `content` is intentionally not
-/// asserted (dtstamp is `now`).
-#[cfg(feature = "mock")]
-fn expect_resend_body_with_ics(
-    expected: serde_json::Value,
-    method: &ical::Method,
-) -> mockito::Matcher {
-    assert!(
-        expected.get("subject").is_none(),
-        "test bug: expected body must not include `subject`",
-    );
-    let method_name = match method {
-        ical::Method::Request => "REQUEST",
-        ical::Method::Cancel => "CANCEL",
-    };
-    mockito::Matcher::AllOf(vec![
-        mockito::Matcher::PartialJson(expected),
-        mockito::Matcher::Regex(r#""filename":"invite\.ics""#.to_string()),
-        mockito::Matcher::Regex(format!(
-            r#""content_type":"text/calendar; method={method_name}; charset=UTF-8""#
-        )),
-    ])
-}
-
-/// Captures every decoded `.ics` on the request, paired with its filename, so a test can see
-/// a cancellation riding alongside an invite and tell whether the two parts are
-/// distinguishable to a client.
-#[cfg(feature = "mock")]
-#[derive(Clone, Default)]
-struct AttachmentsCapture(Arc<Mutex<Vec<(String, String)>>>);
-
-#[cfg(feature = "mock")]
-impl AttachmentsCapture {
-    /// Records and always matches: capturing is a side effect, and letting it reject would
-    /// surface as a confusing mock miss.
-    fn recorder(&self) -> impl Fn(&mockito::Request) -> bool + Send + Sync + 'static {
-        let slot = self.0.clone();
-        move |req| {
-            let decoded = req
-                .body()
-                .ok()
-                .and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
-                .and_then(|payload| payload["attachments"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|attachment| {
-                    let filename = attachment["filename"].as_str()?.to_string();
-                    let body = attachment["content"]
-                        .as_str()
-                        .and_then(|content| STANDARD.decode(content).ok())
-                        .and_then(|bytes| String::from_utf8(bytes).ok())?
-                        // Unfolded: RFC 5545 wraps at 75 octets, and a UID splits.
-                        .replace("\r\n ", "")
-                        .replace("\r\n\t", "");
-                    Some((filename, body))
-                })
-                .collect();
-            *slot.lock().unwrap() = decoded;
-            true
-        }
-    }
-
-    fn captured(&self) -> Vec<(String, String)> {
-        self.0.lock().unwrap().clone()
-    }
 }
 
 fn create_test_user() -> users::Model {
@@ -212,7 +137,6 @@ fn create_full_config_with_mock(server_url: &str) -> Config {
         "test",
         "--resend-api-key=test_api_key_123",
         "--welcome-email-template-id=template_123",
-        "--recurring-sessions-rescheduled-email-template-id=series_reschedule_template_abc",
         "--action-assigned-email-template-id=action_template_789",
         "--session-reminder-email-template-id=session_reminder_template_001",
         "--frontend-base-url=https://app.example.com",
@@ -972,45 +896,6 @@ fn test_session_scheduled_invite_lists_its_agenda() {
     assert!(invite.contains("Carried goal"), "{invite}");
 }
 
-/// Loaders for the single-session `.ics` description: topics, goals, actions.
-#[cfg(feature = "mock")]
-fn mock_description_loaders() -> DatabaseConnection {
-    MockDatabase::new(DatabaseBackend::Postgres)
-        .append_query_results::<entity::coaching_session_topics::Model, _, _>(vec![vec![]])
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .append_query_results::<entity::actions::Model, _, _>(vec![vec![]])
-        .into_connection()
-}
-
-/// The exact set of template variables the payload may declare, plus the absence of a
-/// payload-level `subject`. The body matcher is a subset match (the base64 attachment
-/// cannot be predicted), so on its own it cannot see a renamed or stray variable. That
-/// matters in production: Resend fails a send with 422 when the template declares a
-/// variable the payload does not supply.
-#[cfg(feature = "mock")]
-fn expect_exact_template_variables(
-    keys: &'static [&'static str],
-) -> impl Fn(&mockito::Request) -> bool {
-    move |request| {
-        request
-            .utf8_lossy_body()
-            .ok()
-            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-            .and_then(|payload| {
-                let actual: BTreeSet<&str> = payload["template"]["variables"]
-                    .as_object()?
-                    .keys()
-                    .map(String::as_str)
-                    .collect();
-                Some(
-                    actual == keys.iter().copied().collect::<BTreeSet<&str>>()
-                        && payload.get("subject").is_none(),
-                )
-            })
-            .unwrap_or(false)
-    }
-}
-
 /// Each participant's rescheduled email is addressed to them and shows both the new start and
 /// the one they last heard of in their own zone, with the invite attached.
 #[test]
@@ -1529,7 +1414,6 @@ fn test_scheduling_and_rescheduling_a_legacy_series_member_send_standalone_invit
     }
 }
 
-#[cfg(feature = "mock")]
 fn test_relationship() -> entity::coaching_relationships::Model {
     entity::coaching_relationships::Model {
         id: Id::new_v4(),
@@ -2112,28 +1996,6 @@ async fn test_build_session_url_no_url_builder() {
 
 // ── Recurring Sessions Scheduled Email Tests ───────────────────────
 
-#[cfg(feature = "mock")]
-fn create_test_session_on(date: NaiveDate) -> coaching_sessions::Model {
-    coaching_sessions::Model {
-        id: Id::new_v4(),
-        coaching_relationship_id: Id::new_v4(),
-        coaching_session_series_id: None,
-        ical_sequence: 0,
-        ical_recurrence_id: None,
-        collab_document_name: None,
-        date: date.and_hms_opt(15, 0, 0).unwrap(),
-        duration_minutes: crate::duration::Duration::default_minutes(),
-        title: None,
-        meeting_url: None,
-        provider: None,
-        created_at: chrono::Utc::now().fixed_offset(),
-        updated_at: chrono::Utc::now().fixed_offset(),
-        hydrated_at: None,
-        scheduled_by_user_id: Id::nil(),
-        meeting_url_created_by_user_id: None,
-    }
-}
-
 fn create_test_series() -> coaching_session_series::Model {
     coaching_session_series::Model {
         id: Id::new_v4(),
@@ -2363,7 +2225,9 @@ fn a_series_scheduled_email_dates_each_session_in_the_recipients_zone() {
 
 /// A series invite's parts, in order and each under its method: a master is the series'
 /// `REQUEST` alone; a snapshot is the series as it stands, deleted slots excluded and moved
-/// ones overridden, then the `REQUEST` of the series it split from.
+/// ones overridden, then the `REQUEST` of the series it split from, then a `CANCEL` for each
+/// standalone event a replaced legacy member left, then one for each override the invite no
+/// longer addresses.
 #[test]
 fn a_series_invite_carries_its_parts_in_order() {
     let (coach, coachee) = colleagues();
@@ -2376,58 +2240,75 @@ fn a_series_invite_carries_its_parts_in_order() {
     let rows = edit_members(&series, &[3], &[(2, 1)]);
     let split_from = snapshot_series(snapshot_start(), 4);
     let split_rows = snapshot_members(&split_from);
+    let legacy = coaching_sessions::Model {
+        ical_recurrence_id: None,
+        ical_sequence: 2,
+        ..split_rows[5].clone()
+    };
     let upcoming = Upcoming::of(&rows).expect("sessions are upcoming");
-    let parts = |shape| {
+    let parts = |shape, replaced: &[coaching_sessions::Model]| {
         series_calendar(
             &participants,
             &series,
-            &SeriesCalendar::Invite(shape, &upcoming),
+            &SeriesCalendar::Invite(shape, &upcoming, replaced),
             "desc".to_string(),
             snapshot_start(),
         )
         .expect("the calendar builds")
         .iter()
         .map(|part| {
+            let ics = unfold(&String::from_utf8(STANDARD.decode(&part.content).unwrap()).unwrap());
+            let method = ["REQUEST", "CANCEL"]
+                .into_iter()
+                .find(|method| ics.contains(&format!("METHOD:{method}")))
+                .expect("a method");
             assert_eq!(
                 part.content_type,
-                "text/calendar; method=REQUEST; charset=UTF-8"
+                format!("text/calendar; method={method}; charset=UTF-8")
             );
-            unfold(&String::from_utf8(STANDARD.decode(&part.content).unwrap()).unwrap())
+            ics
         })
         .collect::<Vec<_>>()
     };
+    let uid = |id: Id| format!("UID:{id}@myrefactor.com");
 
-    let [master] = parts(SeriesInviteShape::Master)
+    let [master] = parts(SeriesInviteShape::Master, &[])
         .try_into()
         .unwrap_or_else(|parts: Vec<String>| panic!("one part, not {}", parts.len()));
-    let [snapshot, shortened] = parts(SeriesInviteShape::Snapshot {
-        rows: &rows,
-        split_from: Some(SeriesRows {
-            series: &split_from,
-            rows: &split_rows,
-        }),
-        previous_overrides: None,
-    })
+    let [snapshot, shortened, orphan_cancel, stale_cancel] = parts(
+        SeriesInviteShape::Snapshot {
+            rows: &rows,
+            split_from: Some(SeriesRows {
+                series: &split_from,
+                rows: &split_rows,
+            }),
+            previous_overrides: Some(SeriesRows {
+                series: &split_from,
+                rows: std::slice::from_ref(&split_rows[4]),
+            }),
+        },
+        std::slice::from_ref(&legacy),
+    )
     .try_into()
-    .unwrap_or_else(|parts: Vec<String>| panic!("two parts, not {}", parts.len()));
+    .unwrap_or_else(|parts: Vec<String>| panic!("four parts, not {}", parts.len()));
 
     assert_eq!(master.matches("BEGIN:VEVENT").count(), 1, "{master}");
     assert!(master.contains("RRULE:FREQ=WEEKLY"), "{master}");
     assert!(!master.contains("EXDATE"), "{master}");
     for ics in [&master, &snapshot] {
         assert!(ics.contains("METHOD:REQUEST"), "{ics}");
-        assert!(
-            ics.contains(&format!("UID:{}@myrefactor.com", series.id)),
-            "{ics}"
-        );
+        assert!(ics.contains(&uid(series.id)), "{ics}");
     }
     assert_eq!(snapshot.matches("EXDATE").count(), 1, "{snapshot}");
     assert_eq!(snapshot.matches("BEGIN:VEVENT").count(), 2, "{snapshot}");
     assert!(snapshot.contains("RECURRENCE-ID"), "{snapshot}");
-    assert!(
-        shortened.contains(&format!("UID:{}@myrefactor.com", split_from.id)),
-        "{shortened}"
-    );
+    assert!(shortened.contains("METHOD:REQUEST"), "{shortened}");
+    assert!(shortened.contains(&uid(split_from.id)), "{shortened}");
+    assert!(orphan_cancel.contains("METHOD:CANCEL"), "{orphan_cancel}");
+    assert!(orphan_cancel.contains(&uid(legacy.id)), "{orphan_cancel}");
+    assert!(stale_cancel.contains("METHOD:CANCEL"), "{stale_cancel}");
+    assert!(stale_cancel.contains(&uid(split_from.id)), "{stale_cancel}");
+    assert!(stale_cancel.contains("RECURRENCE-ID"), "{stale_cancel}");
 }
 
 /// KIND-47: a series scheduled email names the session by its relationship's kind.
@@ -2467,6 +2348,234 @@ fn series_scheduled_emails_carry_the_kinds_session_label() {
             );
         }
     }
+}
+
+/// Both participants' rescheduled emails for `series`, whose `moved` sessions `coach` moved
+/// from `previous`, carrying its master invite.
+fn series_rescheduled_envelopes(
+    coach: &users::Model,
+    coachee: &users::Model,
+    kind: coaching_relationship_kind::Kind,
+    series: &coaching_session_series::Model,
+    moved: &[coaching_sessions::Model],
+    previous: PreviousSchedule,
+) -> Vec<Envelope> {
+    test_series_notice(coach, coachee, kind).rescheduled_envelopes(&SeriesRescheduling {
+        series,
+        shape: SeriesInviteShape::Master,
+        moved,
+        replaced: &[],
+        previous,
+        by: coach.id,
+    })
+}
+
+/// A weekly series published in Chicago, rescheduled by a Chicago coach, read by a coachee in
+/// London: each copy's text, coachee first, and the coachee's invite.
+fn chicago_series_rescheduled(
+    moved: [NaiveDateTime; 2],
+    previous: PreviousSchedule,
+) -> (Vec<String>, String) {
+    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "America/Chicago");
+    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "Europe/London");
+    let series = coaching_session_series::Model {
+        rule: serde_json::json!({
+            "start_at": moved[0],
+            "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
+            "duration_minutes": 60,
+            "timezone": "America/Chicago",
+        }),
+        ..create_test_series()
+    };
+    let moved = moved.map(|start| create_test_series_session(series.id, start));
+
+    let envelopes = series_rescheduled_envelopes(
+        &coach,
+        &coachee,
+        coaching_relationship_kind::Kind::Coaching,
+        &series,
+        &moved,
+        previous,
+    );
+
+    let invite = unfold(&calendar_part(&envelopes[0], "REQUEST"));
+    (
+        envelopes.iter().map(|e| e.email.text.clone()).collect(),
+        invite,
+    )
+}
+
+/// A rescheduled series dates its sessions and the start it replaced from each one's own
+/// instant in the recipient's zone: weekly at 18:30 Chicago across the US fall-back, read in
+/// London (already on GMT), the last session lands the next day. The invite stays in the
+/// series' zone and keeps its rule.
+#[test]
+fn a_series_rescheduled_email_dates_each_session_in_the_recipients_zone() {
+    // 18:30 CDT on Thursday, October 29, then 18:30 CST on Thursday, November 5.
+    let moved = [at(2026, 10, 29, 23), at(2026, 11, 6, 0)]
+        .map(|start| start + chrono::Duration::minutes(30));
+
+    let (texts, invite) = chicago_series_rescheduled(
+        moved,
+        PreviousSchedule::WholeSeries {
+            // 18:30 CDT on Wednesday, October 28.
+            start: Some(at(2026, 10, 28, 23) + chrono::Duration::minutes(30)),
+            cadence: None,
+        },
+    );
+
+    let [london, chicago] = texts.as_slice() else {
+        panic!("both copies: {texts:?}");
+    };
+    for line in [
+        "Starts: Thursday, October 29, 2026 at 11:30 PM",
+        "Runs through: Friday, November 6, 2026",
+        "Before:\nStarts: Wednesday, October 28, 2026 at 11:30 PM",
+    ] {
+        assert!(london.contains(line), "{line}: {london}");
+    }
+    for line in [
+        "Starts: Thursday, October 29, 2026 at 6:30 PM",
+        "Runs through: Thursday, November 5, 2026",
+        "Before:\nStarts: Wednesday, October 28, 2026 at 6:30 PM",
+    ] {
+        assert!(chicago.contains(line), "{line}: {chicago}");
+    }
+    let event = vevent(&invite);
+    assert!(
+        event.contains("DTSTART;TZID=America/Chicago:20261029T183000"),
+        "{event}"
+    );
+    assert!(event.contains("RRULE:FREQ=WEEKLY"), "{event}");
+}
+
+/// A "this and following" reschedule after the US fall-back names the time the first moved
+/// session held from that session's own instant: 18:30 CST, which London reads as 00:30 the
+/// next day, not the 23:30 the series' first, summer-time session would give.
+#[test]
+fn a_following_reschedule_names_the_previous_time_of_the_first_moved_session() {
+    // From 18:30 CST on Thursday, November 5, to 19:30.
+    let moved = [at(2026, 11, 6, 1), at(2026, 11, 13, 1)]
+        .map(|start| start + chrono::Duration::minutes(30));
+
+    let (texts, _) = chicago_series_rescheduled(
+        moved,
+        PreviousSchedule::FromSession {
+            start: at(2026, 11, 6, 0) + chrono::Duration::minutes(30),
+            cadence: "Weekly".to_string(),
+        },
+    );
+
+    let [london, chicago] = texts.as_slice() else {
+        panic!("both copies: {texts:?}");
+    };
+    for line in [
+        "from Friday, November 6, 2026 onward",
+        "Repeats: Weekly at 1:30 AM",
+        "Before:\nRepeats: Weekly at 12:30 AM",
+    ] {
+        assert!(london.contains(line), "{line}: {london}");
+    }
+    for line in [
+        "from Thursday, November 5, 2026 onward",
+        "Repeats: Weekly at 7:30 PM",
+        "Before:\nRepeats: Weekly at 6:30 PM",
+    ] {
+        assert!(chicago.contains(line), "{line}: {chicago}");
+    }
+}
+
+/// A following reschedule that moves the first session later dates its scope from where that
+/// session was, so the sessions it moved are not called unchanged.
+#[test]
+fn a_following_reschedule_dates_its_scope_from_the_first_moved_sessions_old_start() {
+    // From Thursday, November 5, at 18:30 CST to the Tuesday after.
+    let moved = [at(2026, 11, 11, 0), at(2026, 11, 18, 0)]
+        .map(|start| start + chrono::Duration::minutes(30));
+
+    let (texts, _) = chicago_series_rescheduled(
+        moved,
+        PreviousSchedule::FromSession {
+            start: at(2026, 11, 6, 0) + chrono::Duration::minutes(30),
+            cadence: "Weekly".to_string(),
+        },
+    );
+
+    let chicago = &texts[1];
+    for line in [
+        "from Thursday, November 5, 2026 onward",
+        "Sessions before Thursday, November 5, 2026 are unchanged",
+    ] {
+        assert!(chicago.contains(line), "{line}: {chicago}");
+    }
+}
+
+/// KIND-47: a series rescheduled email names the session by its relationship's kind.
+#[test]
+fn series_rescheduled_emails_carry_the_kinds_session_label() {
+    let (alex, jane) = colleagues();
+    let series = create_test_series();
+    let moved = [create_test_series_session(
+        series.id,
+        create_test_session().date,
+    )];
+    for (kind, _, plural) in SESSION_LABELS {
+        let envelopes = series_rescheduled_envelopes(
+            &alex,
+            &jane,
+            kind,
+            &series,
+            &moved,
+            PreviousSchedule::WholeSeries {
+                start: None,
+                cadence: None,
+            },
+        );
+
+        assert_eq!(envelopes.len(), 2, "{kind:?}");
+        for envelope in &envelopes {
+            assert!(
+                envelope
+                    .email
+                    .text
+                    .contains(&format!("rescheduled your recurring series of {plural}")),
+                "{kind:?}: {}",
+                envelope.email.text
+            );
+        }
+    }
+}
+
+/// What writing a reschedule's emails did settles it once everyone but the schedule owner
+/// was written to or has left the organization; an owed member left unwritten keeps it.
+#[test]
+fn written_emails_settle_once_everyone_owed_is_written_to_or_has_left() {
+    // A coaching relationship: the coach owns the schedule.
+    let relationship = test_relationship();
+    let (coach, coachee) = (relationship.coach_id, relationship.coachee_id);
+    let both = [coach, coachee];
+
+    for (reach, written, settles) in [
+        (&both[..], &[coachee][..], true),
+        (&both[..], &[coach][..], false),
+        (&[coach][..], &[coach][..], true),
+        (&both[..], &[][..], false),
+    ] {
+        let told = Delivered::of_written(&relationship, reach, written);
+
+        assert_eq!(
+            told.settles(&relationship, coach),
+            settles,
+            "reach {reach:?}, written {written:?}: {told:?}"
+        );
+    }
+    assert_eq!(
+        Delivered::of_written(&relationship, &[coach], &[coach]),
+        Delivered {
+            coachee: Delivery::NoLongerAMember,
+            coach: Delivery::Sent,
+        }
+    );
 }
 
 // ── Series Snapshot Tests ──────────────────────────────────────────
@@ -2770,392 +2879,6 @@ fn snapshot_ignores_non_slot_and_null_members() {
     assert_eq!(snapshot(&series, &with_strays), snapshot(&series, &members));
 }
 
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_send_recurring_sessions_rescheduled_email() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    // Series description loads only the first session's in-progress goals.
-    let db = MockDatabase::new(DatabaseBackend::Postgres)
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .into_connection();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-    // Already-bumped series: a reschedule invite carries SEQUENCE:3.
-    let mut series = create_test_series();
-    series.ical_sequence = 3;
-
-    let sessions = vec![
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()),
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 11).unwrap()),
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()),
-    ];
-
-    // Both recipients target the reschedule template and carry the
-    // `session_or_series=series` discriminant plus the `.ics` attachment.
-    let mock_coachee = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body_with_ics(
-            serde_json::json!({
-                "to": ["\"Jane Doe\" <jane@example.com>"],
-                "template": {
-                    "id": "series_reschedule_template_abc",
-                    "variables": {
-                        "first_name": "Jane",
-                        "other_user_role": "coach",
-                        "session_or_series": "series",
-                    }
-                }
-            }),
-            &ical::Method::Request,
-        ))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let mock_coach = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body_with_ics(
-            serde_json::json!({
-                "to": ["\"Alex Smith\" <alex@example.com>"],
-                "template": {
-                    "id": "series_reschedule_template_abc",
-                    "variables": {
-                        "first_name": "Alex",
-                        "other_user_role": "coachee",
-                        "session_or_series": "series",
-                    }
-                }
-            }),
-            &ical::Method::Request,
-        ))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let result = send_recurring_sessions_rescheduled_email(
-        &db,
-        &config,
-        &series,
-        &create_test_series(),
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &sessions,
-            replaced: &[],
-        },
-        &org,
-    )
-    .await;
-    assert!(result.is_ok());
-
-    // The send swallows errors, so the mock assertions are what give this
-    // test teeth: they prove the reschedule template + attachment went out.
-    mock_coachee.assert_async().await;
-    mock_coach.assert_async().await;
-}
-
-/// T4: the series reschedule shows the OLD rule's `start_at` as the previous time and
-/// the new first occurrence as the new time.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_send_recurring_sessions_rescheduled_email_previous_when_comes_from_old_rule() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    // Series description loads only the first session's in-progress goals.
-    let db = MockDatabase::new(DatabaseBackend::Postgres)
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .into_connection();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-
-    // Old rule starts 2026-09-15 15:00; the replacement rule starts three weeks later.
-    let previous_series = create_test_series();
-    let mut series = create_test_series();
-    series.ical_sequence = 1;
-    series.rule = serde_json::json!({
-        "start_at": "2026-10-06T15:00:00",
-        "recurrence": { "frequency": "weekly", "interval": 1 },
-        "duration_minutes": 60,
-    });
-    let sessions = vec![
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 10, 6).unwrap()),
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 10, 13).unwrap()),
-    ];
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body_with_ics(
-            serde_json::json!({
-                "template": {
-                    "id": "series_reschedule_template_abc",
-                    "variables": {
-                        "session_when": "Tuesday, October 6, 2026 at 3:00 PM",
-                        "previous_session_when": "Tuesday, September 15, 2026 at 3:00 PM",
-                    }
-                }
-            }),
-            &ical::Method::Request,
-        ))
-        // The full contract for a series reschedule, including both Phase 11 recurrence
-        // variables. This is the widest payload we send, so a rename hides most easily here.
-        .match_request(expect_exact_template_variables(&[
-            "first_name",
-            "first_session_date",
-            "first_session_time",
-            "last_session_date",
-            "organization_name",
-            "other_user_first_name",
-            "other_user_last_name",
-            "other_user_role",
-            "previous_recurrence_summary",
-            "previous_session_when",
-            "recurrence_summary",
-            "session_count",
-            "session_duration",
-            "session_label",
-            "session_label_plural",
-            "session_or_series",
-            "session_url",
-            "session_when",
-        ]))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await;
-
-    let result = send_recurring_sessions_rescheduled_email(
-        &db,
-        &config,
-        &series,
-        &previous_series,
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &sessions,
-            replaced: &[],
-        },
-        &org,
-    )
-    .await;
-    assert!(result.is_ok());
-
-    mock.assert_async().await;
-}
-
-/// A series with a biweekly rule, starting on the given date.
-#[cfg(feature = "mock")]
-fn create_test_series_with_rule(rule: serde_json::Value) -> coaching_session_series::Model {
-    coaching_session_series::Model {
-        rule,
-        ..create_test_series()
-    }
-}
-
-/// A frequency-only reschedule: the previous cadence comes from the OLD rule, so the
-/// change is visible even though the start never moved.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_send_recurring_sessions_rescheduled_email_previous_recurrence_from_old_rule() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let db = MockDatabase::new(DatabaseBackend::Postgres)
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .into_connection();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-
-    // Same start, weekly becomes biweekly.
-    let previous_series = create_test_series_with_rule(serde_json::json!({
-        "start_at": "2026-03-04T15:00:00",
-        "recurrence": { "frequency": "weekly", "interval": 1 },
-        "duration_minutes": 60,
-    }));
-    let mut series = create_test_series_with_rule(serde_json::json!({
-        "start_at": "2026-03-04T15:00:00",
-        "recurrence": { "frequency": "biweekly", "interval": 1 },
-        "duration_minutes": 60,
-    }));
-    series.ical_sequence = 1;
-    let sessions = vec![
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()),
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()),
-    ];
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body_with_ics(
-            serde_json::json!({
-                "template": {
-                    "id": "series_reschedule_template_abc",
-                    "variables": {
-                        "recurrence_summary": "Every 2 weeks",
-                        "previous_recurrence_summary": "Weekly",
-                        "previous_session_when": "Unchanged",
-                    }
-                }
-            }),
-            &ical::Method::Request,
-        ))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await;
-
-    let result = send_recurring_sessions_rescheduled_email(
-        &db,
-        &config,
-        &series,
-        &previous_series,
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &sessions,
-            replaced: &[],
-        },
-        &org,
-    )
-    .await;
-    assert!(result.is_ok());
-
-    mock.assert_async().await;
-}
-
-/// A start-only move keeps the cadence, so the previous cadence reads `Unchanged`
-/// while the previous start still shows a real date. The two checks are independent.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_send_recurring_sessions_rescheduled_email_unchanged_recurrence() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let db = MockDatabase::new(DatabaseBackend::Postgres)
-        .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-        .into_connection();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-
-    // Weekly both before and after; only the start moves.
-    let previous_series = create_test_series();
-    let mut series = create_test_series_with_rule(serde_json::json!({
-        "start_at": "2026-10-06T15:00:00",
-        "recurrence": { "frequency": "weekly", "interval": 1 },
-        "duration_minutes": 60,
-    }));
-    series.ical_sequence = 1;
-    let sessions = vec![
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 10, 6).unwrap()),
-        create_test_session_on(NaiveDate::from_ymd_opt(2026, 10, 13).unwrap()),
-    ];
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body_with_ics(
-            serde_json::json!({
-                "template": {
-                    "id": "series_reschedule_template_abc",
-                    "variables": {
-                        "recurrence_summary": "Weekly",
-                        "previous_recurrence_summary": "Unchanged",
-                        "previous_session_when": "Tuesday, September 15, 2026 at 3:00 PM",
-                    }
-                }
-            }),
-            &ical::Method::Request,
-        ))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await;
-
-    let result = send_recurring_sessions_rescheduled_email(
-        &db,
-        &config,
-        &series,
-        &previous_series,
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &sessions,
-            replaced: &[],
-        },
-        &org,
-    )
-    .await;
-    assert!(result.is_ok());
-
-    mock.assert_async().await;
-}
-
-/// A reschedule can legitimately leave zero future sessions. The early return must
-/// happen before any lookup, so the connection sees no statements at all.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_notify_recurring_sessions_rescheduled_with_no_sessions_does_nothing() {
-    let server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let series = create_test_series();
-
-    // Zero appended results: any query would panic or error rather than pass.
-    let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
-
-    notify_recurring_sessions_rescheduled(
-        &db,
-        &config,
-        &series,
-        PreviousSeries(&series),
-        &[],
-        ReplacedSessions(&[]),
-        &[],
-    )
-    .await;
-
-    assert!(
-        db.into_transaction_log().is_empty(),
-        "an empty sessions slice must return before any statement runs"
-    );
-}
-
 // ── Series Cancelled Email Tests ───────────────────────────────────
 
 /// A series cancellation keeps the `UID`, `DTSTART`, and `RRULE` of the invite it
@@ -3193,253 +2916,6 @@ fn test_build_series_cancel_ics_structure() {
     assert!(ics.contains("SEQUENCE:5"));
     assert!(ics.contains(&format!("UID:{}@myrefactor.com", series.id)));
     assert!(ics.contains("RRULE:FREQ=WEEKLY"));
-}
-
-/// A series reschedule deletes its future sessions and materializes new ones. Rows that
-/// had been invited standalone leave events behind that the new series invite cannot
-/// reach, so their cancellations ride on the same email.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_rescheduling_a_series_clears_the_standalone_events_it_replaced() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let capture = AttachmentsCapture::default();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-    let series = create_test_series();
-
-    let mut replaced = create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 4).unwrap());
-    replaced.coaching_session_series_id = Some(series.id);
-    replaced.ical_recurrence_id = None;
-    replaced.ical_sequence = 1;
-
-    let current = vec![create_test_series_session(
-        series.id,
-        NaiveDate::from_ymd_opt(2026, 3, 6)
-            .unwrap()
-            .and_hms_opt(15, 0, 0)
-            .unwrap(),
-    )];
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_request(capture.recorder())
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await;
-
-    let result = send_recurring_sessions_rescheduled_email(
-        &mock_description_loaders(),
-        &config,
-        &series,
-        &series,
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &current,
-            replaced: std::slice::from_ref(&replaced),
-        },
-        &org,
-    )
-    .await;
-    assert!(result.is_ok());
-    mock.assert_async().await;
-
-    let attachments = capture.captured();
-    assert_eq!(
-        attachments.len(),
-        2,
-        "the new series invite plus one orphan cancellation"
-    );
-    assert!(attachments[0].1.contains("METHOD:REQUEST"));
-    assert!(attachments[1].1.contains("METHOD:CANCEL"));
-    assert!(
-        attachments[1]
-            .1
-            .contains(&format!("UID:{}@myrefactor.com", replaced.id)),
-        "the replaced row's own event is cleared: {}",
-        attachments[1].1
-    );
-}
-
-/// A "this and following" split publishes the new series and shortens the old one, so
-/// the email carries both invites. Without the second, calendars keep the old series'
-/// occurrences on top of the new ones. A moved session last invited on its own also gets
-/// its own event cancelled.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_a_split_reschedule_carries_the_new_and_the_shortened_series() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let capture = AttachmentsCapture::default();
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let org = create_test_organization();
-    let at = |day, hour| {
-        NaiveDate::from_ymd_opt(2026, 9, day)
-            .unwrap()
-            .and_hms_opt(hour, 0, 0)
-            .unwrap()
-    };
-    let series_with = |rule: SeriesRule, ical_sequence| coaching_session_series::Model {
-        rule: serde_json::to_value(rule).unwrap(),
-        ical_sequence,
-        ..create_test_series()
-    };
-    let weekly = |count, until| Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count,
-        until,
-    };
-    let shortened = series_with(
-        SeriesRule {
-            start_at: at(1, 15),
-            recurrence: weekly(None, Some(at(15, 15) - chrono::Duration::seconds(1))),
-            duration_minutes: 60,
-            timezone: "UTC".into(),
-        },
-        4,
-    );
-    let split_off = series_with(
-        SeriesRule {
-            start_at: at(15, 17),
-            recurrence: weekly(Some(2), None),
-            duration_minutes: 60,
-            timezone: "UTC".into(),
-        },
-        0,
-    );
-    let earlier: Vec<_> = [at(1, 15), at(8, 15)]
-        .into_iter()
-        .map(|slot| create_test_series_session(shortened.id, slot))
-        .collect();
-    let moved: Vec<_> = [at(15, 17), at(22, 17)]
-        .into_iter()
-        .map(|slot| create_test_series_session(split_off.id, slot))
-        .collect();
-
-    // The first moved session as it was before the move: a legacy member invited on its own.
-    let legacy_before_move = coaching_sessions::Model {
-        coaching_session_series_id: Some(shortened.id),
-        ical_recurrence_id: None,
-        ical_sequence: 2,
-        ..moved[0].clone()
-    };
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_request(capture.recorder())
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await;
-
-    let delivered = send_series_invite_email::<RecurringSessionsRescheduled>(
-        &mock_description_loaders(),
-        &config,
-        &split_off,
-        &Audience {
-            participants: &Participants {
-                coach: &coach,
-                coachee: &coachee,
-                kind: coaching_relationship_kind::Kind::Coaching,
-            },
-            member_ids: &[coach.id, coachee.id],
-        },
-        &SeriesSessions {
-            current: &moved,
-            replaced: std::slice::from_ref(&legacy_before_move),
-        },
-        &org,
-        SeriesInviteKind {
-            reschedule: Some(&RescheduleVars {
-                session_or_series: "series",
-                previous_start: at(15, 15),
-                previous_recurrence_summary: Some("Weekly".into()),
-            }),
-            shape: SeriesInviteShape::Snapshot {
-                rows: &moved,
-                split_from: Some(SeriesRows {
-                    series: &shortened,
-                    rows: &earlier,
-                }),
-                previous_overrides: None,
-            },
-        },
-    )
-    .await
-    .expect("the send runs");
-    assert_eq!(
-        (delivered.coach, delivered.coachee),
-        (Delivery::Sent, Delivery::Sent)
-    );
-    mock.assert_async().await;
-
-    let attachments = capture.captured();
-    let cancel = &attachments.last().expect("attachments").1;
-    assert!(cancel.contains("METHOD:CANCEL"), "{cancel}");
-    assert!(
-        cancel.contains(&format!("UID:{}@myrefactor.com", moved[0].id)),
-        "the moved legacy member's own event is cancelled: {cancel}"
-    );
-    assert_eq!(
-        attachments.len(),
-        3,
-        "the new series, the shortened one, then the moved legacy member's cancellation"
-    );
-    let (new_invite, old_invite) = (&attachments[0].1, &attachments[1].1);
-    assert!(new_invite.contains("METHOD:REQUEST") && old_invite.contains("METHOD:REQUEST"));
-    assert!(new_invite.contains(&format!("UID:{}@myrefactor.com", split_off.id)));
-    assert!(new_invite.contains("COUNT=2"), "{new_invite}");
-    assert!(old_invite.contains(&format!("UID:{}@myrefactor.com", shortened.id)));
-    assert!(old_invite.contains("SEQUENCE:4"), "{old_invite}");
-    assert!(old_invite.contains("UNTIL="), "{old_invite}");
-    assert!(!old_invite.contains("COUNT="), "{old_invite}");
-}
-
-/// The mirror of the case above: with nothing left on a calendar, an empty reschedule has
-/// no reason to touch the database at all.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn test_a_reschedule_to_no_future_sessions_stays_quiet_when_nothing_was_invited() {
-    let config = create_full_config_with_mock("http://localhost:1");
-    let series = create_test_series();
-    let mut never_invited = create_test_session_on(NaiveDate::from_ymd_opt(2026, 3, 4).unwrap());
-    never_invited.coaching_session_series_id = Some(series.id);
-    never_invited.ical_recurrence_id = None;
-    never_invited.ical_sequence = 0;
-    never_invited.date = chrono::Utc::now().naive_utc() + chrono::Duration::days(7);
-
-    let db = sea_orm::MockDatabase::new(sea_orm::DatabaseBackend::Postgres).into_connection();
-    notify_recurring_sessions_rescheduled(
-        &db,
-        &config,
-        &series,
-        PreviousSeries(&series),
-        &[],
-        ReplacedSessions(std::slice::from_ref(&never_invited)),
-        &[],
-    )
-    .await;
-
-    assert!(
-        db.into_transaction_log().is_empty(),
-        "no invite ever went out for these rows, so there is nothing to cancel"
-    );
 }
 
 /// The three conditions that together mean "we put a standalone event on a calendar for
@@ -3685,54 +3161,6 @@ fn a_stale_override_cancel_addresses_the_occurrence_it_overrode() {
         cancel.contains("RECURRENCE-ID;TZID=America/New_York:20260922T150000"),
         "{cancel}"
     );
-}
-
-#[tokio::test]
-async fn test_send_recurring_series_email_to_recipient_empty_sessions_errors() {
-    let server = setup_test_server().await;
-    let email_config = create_test_email_config(
-        &server.url(),
-        Some(SessionUrlBuilder {
-            base_url: "https://app.example.com".to_string(),
-            path_template: "/coaching-sessions/{session_id}".to_string(),
-        }),
-    )
-    .await;
-
-    let recipient = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let other = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let org = create_test_organization();
-
-    let result = send_recurring_series_email_to_recipient(
-        &email_config,
-        &Recipient {
-            user: &recipient,
-            other_user: &other,
-            other_user_role: coaching_relationship_kind::Role::Coach,
-            session_label: "coaching session",
-            session_label_plural: "coaching sessions",
-        },
-        &[],
-        &org,
-        &SeriesIcs {
-            body: String::new(),
-            orphan_cancels: Vec::new(),
-            split_from: None,
-        },
-        "Weekly",
-        None,
-    )
-    .await;
-
-    assert!(result.is_err());
-    if let Err(e) = result {
-        match e.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Other(msg)) => {
-                assert!(msg.contains("sessions slice is empty"));
-            }
-            _ => panic!("Expected Internal(Other) error, got: {:?}", e.error_kind),
-        }
-    }
 }
 
 // ── format_session_date_time Unit Tests ────────────────────────────
@@ -4141,34 +3569,6 @@ const SESSION_LABELS: [(coaching_relationship_kind::Kind, &str, &str); 2] = [
     ),
 ];
 
-/// One Resend mock per kind in [`SESSION_LABELS`], each expecting both copies to carry its labels.
-#[cfg(feature = "mock")]
-async fn session_label_mocks(server: &mut ServerGuard) -> [mockito::Mock; 2] {
-    let [(_, coaching, coaching_plural), (_, colleague, colleague_plural)] = SESSION_LABELS;
-    [
-        session_label_mock(server, coaching, coaching_plural).await,
-        session_label_mock(server, colleague, colleague_plural).await,
-    ]
-}
-
-/// A Resend mock expecting both copies of one send to carry `label` and `plural`.
-#[cfg(feature = "mock")]
-async fn session_label_mock(server: &mut ServerGuard, label: &str, plural: &str) -> mockito::Mock {
-    server
-        .mock("POST", "/emails")
-        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-            "template": { "variables": {
-                "session_label": label,
-                "session_label_plural": plural,
-            } }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(2)
-        .create_async()
-        .await
-}
-
 /// KIND-47: a session scheduled email names the session by its relationship's kind.
 #[test]
 fn scheduled_emails_carry_the_kinds_session_label() {
@@ -4231,47 +3631,6 @@ fn cancelled_emails_carry_the_kinds_session_label() {
             ],
             "{kind:?}"
         );
-    }
-}
-
-/// KIND-47: a recurring sessions rescheduled email names the session by its relationship's kind.
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn series_rescheduled_emails_carry_the_kinds_session_label() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let mocks = session_label_mocks(&mut server).await;
-    let (alex, jane) = colleagues();
-    let series = create_test_series();
-
-    for (kind, _, _) in SESSION_LABELS {
-        send_recurring_sessions_rescheduled_email(
-            &MockDatabase::new(DatabaseBackend::Postgres)
-                .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-                .into_connection(),
-            &config,
-            &series,
-            &series,
-            &Audience {
-                participants: &Participants {
-                    coach: &alex,
-                    coachee: &jane,
-                    kind,
-                },
-                member_ids: &[alex.id, jane.id],
-            },
-            &SeriesSessions {
-                current: &[create_test_session()],
-                replaced: &[],
-            },
-            &create_test_organization(),
-        )
-        .await
-        .expect("the series reschedule emails send");
-    }
-
-    for mock in mocks {
-        mock.assert_async().await;
     }
 }
 
@@ -4570,170 +3929,6 @@ fn snapshot_of_a_stored_late_month_series_still_builds() {
     assert!(ics.contains("RRULE:FREQ=MONTHLY;WKST=MO;COUNT=4"), "{ics}");
     assert!(!ics.contains("EXDATE"), "{ics}");
     assert!(!ics.contains("RECURRENCE-ID"), "{ics}");
-}
-
-/// A coach and coachee in one organization, with an upcoming series.
-#[cfg(feature = "mock")]
-struct MembershipFixture {
-    coach: users::Model,
-    coachee: users::Model,
-    org: organizations::Model,
-    relationship: coaching_relationships::Model,
-    series: coaching_session_series::Model,
-}
-
-#[cfg(feature = "mock")]
-impl MembershipFixture {
-    fn new() -> Self {
-        let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-        let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-        let org = create_test_organization();
-        let relationship = coaching_relationships::Model {
-            organization_id: org.id,
-            coach_id: coach.id,
-            coachee_id: coachee.id,
-            ..test_relationship()
-        };
-        let series = coaching_session_series::Model {
-            coaching_relationship_id: relationship.id,
-            ..snapshot_series(snapshot_start(), 1)
-        };
-        Self {
-            coach,
-            coachee,
-            org,
-            relationship,
-            series,
-        }
-    }
-
-    fn sessions(&self) -> Vec<coaching_sessions::Model> {
-        snapshot_members(&self.series)
-            .into_iter()
-            .map(|session| coaching_sessions::Model {
-                coaching_relationship_id: self.relationship.id,
-                ..session
-            })
-            .collect()
-    }
-
-    /// The loads a series notify entry point makes, then `rest`.
-    fn loads(&self, rest: impl FnOnce(MockDatabase) -> MockDatabase) -> MockDatabase {
-        rest(
-            MockDatabase::new(DatabaseBackend::Postgres)
-                .append_query_results(vec![vec![self.relationship.clone()]])
-                .append_query_results(vec![vec![self.coach.clone()]])
-                .append_query_results(vec![vec![self.coachee.clone()]])
-                .append_query_results(vec![vec![self.org.clone()]]),
-        )
-    }
-}
-
-#[cfg(feature = "mock")]
-const COACH_TO: &str = "\"Alex Smith\" <alex@example.com>";
-#[cfg(feature = "mock")]
-const COACHEE_TO: &str = "\"Jane Doe\" <jane@example.com>";
-
-/// One Resend request: its addressee and decoded `.ics` attachments.
-#[cfg(feature = "mock")]
-#[derive(Clone, Debug)]
-struct Mail {
-    to: String,
-    ics: Vec<String>,
-}
-
-/// Records every Resend request as a [`Mail`].
-#[cfg(feature = "mock")]
-#[derive(Clone, Default)]
-struct MailCapture(Arc<Mutex<Vec<Mail>>>);
-
-#[cfg(feature = "mock")]
-impl MailCapture {
-    fn recorder(&self) -> impl Fn(&mockito::Request) -> bool + Send + Sync + 'static {
-        let seen = self.0.clone();
-        move |request| {
-            let body = serde_json::from_slice::<serde_json::Value>(request.body().unwrap())
-                .unwrap_or_default();
-            let ics = body["attachments"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|attachment| {
-                    attachment["content"]
-                        .as_str()
-                        .and_then(|content| STANDARD.decode(content).ok())
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .map(|ics| ics.replace("\r\n ", "").replace("\r\n\t", ""))
-                })
-                .collect();
-            seen.lock().unwrap().push(Mail {
-                to: body["to"][0].as_str().unwrap_or_default().to_string(),
-                ics,
-            });
-            true
-        }
-    }
-
-    fn to(&self, recipient: &str) -> Vec<Mail> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|mail| mail.to == recipient)
-            .cloned()
-            .collect()
-    }
-}
-
-/// M7-04: the coach's reschedule carries the orphan, and nothing reaches the removed coachee
-/// through the provider: her orphan cancel goes to the outbox alone
-/// (`a_series_edit_cancels_an_orphan_for_a_coachee_holding_no_role`).
-#[cfg(feature = "mock")]
-#[tokio::test]
-async fn m7_04_a_series_edit_cancels_an_orphan_for_a_removed_coachee_without_the_reschedule() {
-    let f = MembershipFixture::new();
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-    let capture = MailCapture::default();
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_request(capture.recorder())
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .create_async()
-        .await;
-    let sessions = f.sessions();
-    let orphan = coaching_sessions::Model {
-        coaching_session_series_id: Some(f.series.id),
-        ical_recurrence_id: None,
-        ical_sequence: 1,
-        coaching_relationship_id: f.relationship.id,
-        ..create_test_session()
-    };
-    let db = f
-        .loads(|db| db.append_query_results::<entity::goals::Model, _, _>(vec![vec![]]))
-        .into_connection();
-
-    notify_recurring_sessions_rescheduled(
-        &db,
-        &config,
-        &f.series,
-        PreviousSeries(&f.series),
-        &sessions,
-        ReplacedSessions(std::slice::from_ref(&orphan)),
-        &[f.coach.id],
-    )
-    .await;
-
-    let orphan_uid = format!("UID:{}@myrefactor.com", orphan.id);
-    assert!(capture.to(COACHEE_TO).is_empty(), "no reschedule for her");
-
-    let coach = capture.to(COACH_TO);
-    assert!(coach
-        .iter()
-        .flat_map(|mail| &mail.ics)
-        .any(|ics| ics.contains(&orphan_uid)));
 }
 
 #[test]

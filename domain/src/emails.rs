@@ -6,7 +6,7 @@ use chrono_tz::Tz;
 use entity_api::coaching_relationship::notify_member_ids;
 use futures::{future::ready, try_join, TryFutureExt};
 use log::*;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
 use service::config::Config;
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     coaching_sessions,
     email_composition::{
         calendar_attachments, compose,
-        series::{SeriesCancelled, SeriesScheduled},
+        series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{CancelReason, SessionCancelled, SessionRescheduled, SessionScheduled},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
@@ -96,19 +96,6 @@ fn frontend_base_url(config: &Config) -> Result<String, Error> {
         source: None,
         error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
     })
-}
-
-struct RecurringSessionsRescheduled;
-impl EmailNotification for RecurringSessionsRescheduled {
-    fn template_id(config: &Config) -> Option<String> {
-        config.recurring_sessions_rescheduled_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "series rescheduled"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.session_scheduled_email_url_path().to_owned())
-    }
 }
 
 /// Reuses the scheduled email's URL path: the reminder links to the same session page.
@@ -395,23 +382,6 @@ pub(crate) async fn send_password_reset_email(
     email_config.client.send_email(email_request).await
 }
 
-/// The first and last session of a series slice, which every series email needs to
-/// render its date range. Unreachable in practice: each `notify_*` caller returns
-/// early on an empty slice. One guard rather than three keeps that fact in one place.
-fn series_bounds(
-    sessions: &[coaching_sessions::Model],
-) -> Result<(&coaching_sessions::Model, &coaching_sessions::Model), Error> {
-    match (sessions.first(), sessions.last()) {
-        (Some(first), Some(last)) => Ok((first, last)),
-        _ => Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                "Cannot send series email: sessions slice is empty".to_string(),
-            )),
-        }),
-    }
-}
-
 /// Format a NaiveDateTime (assumed UTC) in the recipient's timezone.
 /// Falls back to UTC formatting if the timezone string is invalid.
 fn format_session_date_time(date: NaiveDateTime, timezone: &str) -> (String, String) {
@@ -451,57 +421,6 @@ where
 fn format_session_when(date: NaiveDateTime, timezone: &str) -> String {
     let (date_str, time_str) = format_session_date_time(date, timezone);
     format!("{date_str} at {time_str}")
-}
-
-/// Rendered as the `previous_session_when` value when the start did not move.
-const UNCHANGED_SESSION_WHEN: &str = "Unchanged";
-
-/// The previous start in the recipient's timezone, or [`UNCHANGED_SESSION_WHEN`] when
-/// the start did not move (a title, meeting URL, or duration-only reschedule).
-fn format_previous_session_when(
-    previous_start: NaiveDateTime,
-    current_start: NaiveDateTime,
-    timezone: &str,
-) -> String {
-    if previous_start != current_start {
-        format_session_when(previous_start, timezone)
-    } else {
-        UNCHANGED_SESSION_WHEN.to_string()
-    }
-}
-
-/// The previous cadence phrase, or [`UNCHANGED_SESSION_WHEN`] when the series still
-/// repeats as often as it did.
-fn format_previous_recurrence_summary(previous: &str, current: &str) -> String {
-    if previous != current {
-        previous.to_string()
-    } else {
-        UNCHANGED_SESSION_WHEN.to_string()
-    }
-}
-
-/// The series as it stood before a reschedule. A newtype so the call site names which
-/// model is which: both are the same type, so bare references read ambiguously.
-pub struct PreviousSeries<'a>(pub &'a coaching_session_series::Model);
-
-/// The sessions a series reschedule deleted to make way for the ones it materialized.
-/// A newtype for the same reason as [`PreviousSeries`]: both slices are the same type.
-pub struct ReplacedSessions<'a>(pub &'a [coaching_sessions::Model]);
-
-/// The sessions one series email concerns: those it covers, and those a reschedule
-/// replaced to produce them. `replaced` is empty for a freshly scheduled series.
-struct SeriesSessions<'a> {
-    current: &'a [coaching_sessions::Model],
-    replaced: &'a [coaching_sessions::Model],
-}
-
-/// Every `.ics` one series email carries: the series invite or cancellation itself, plus
-/// a `CANCEL` for each standalone event a legacy member left on a calendar.
-struct SeriesIcs {
-    body: String,
-    orphan_cancels: Vec<String>,
-    /// The shortened invite of the series a "this and following" reschedule split from.
-    split_from: Option<String>,
 }
 
 /// True when an edit changes something the invite carries, so the calendar needs a fresh
@@ -574,16 +493,6 @@ impl Recipient<'_> {
             organization_name: organization.name.clone(),
         }
     }
-}
-
-/// Template variables carried only by the reschedule sends: the discriminant the
-/// shared template copy reads, plus the start the recipient previously held.
-struct RescheduleVars {
-    session_or_series: &'static str,
-    previous_start: NaiveDateTime,
-    /// How the series repeated before the reschedule. `None` for a single session,
-    /// which has no cadence to report.
-    previous_recurrence_summary: Option<String>,
 }
 
 const TOKEN_PLACEHOLDER: &str = "{token}";
@@ -811,6 +720,24 @@ pub struct Delivered {
 }
 
 impl Delivered {
+    /// What writing emails to `written` did for each participant of `relationship`: written is
+    /// sent, outside `reach` is no longer a member, and anyone else in `reach` failed.
+    pub(crate) fn of_written(
+        relationship: &coaching_relationships::Model,
+        reach: &[Id],
+        written: &[Id],
+    ) -> Self {
+        let delivery = |id: Id| match (written.contains(&id), reach.contains(&id)) {
+            (true, _) => Delivery::Sent,
+            (false, false) => Delivery::NoLongerAMember,
+            (false, true) => Delivery::Failed,
+        };
+        Self {
+            coachee: delivery(relationship.coachee_id),
+            coach: delivery(relationship.coach_id),
+        }
+    }
+
     /// What this send did for each participant it owed, coachee seat first: everyone but the
     /// owner of the schedule of a session `scheduler_id` scheduled, who already knows it.
     pub fn owed(
@@ -831,30 +758,6 @@ impl Delivered {
         self.owed(relationship, scheduler_id)
             .iter()
             .all(|(_, delivery)| *delivery != Delivery::Failed)
-    }
-
-    /// The participants of `relationship` this send reached.
-    pub fn reached(&self, relationship: &coaching_relationships::Model) -> Vec<Id> {
-        [
-            (self.coachee, relationship.coachee_id),
-            (self.coach, relationship.coach_id),
-        ]
-        .into_iter()
-        .filter(|(delivery, _)| *delivery == Delivery::Sent)
-        .map(|(_, id)| id)
-        .collect()
-    }
-
-    /// The participants this send skipped for no longer being members.
-    fn skipped(&self, participants: &Participants<'_>) -> Vec<Id> {
-        [
-            (self.coachee, participants.coachee.id),
-            (self.coach, participants.coach.id),
-        ]
-        .into_iter()
-        .filter(|(delivery, _)| *delivery == Delivery::NoLongerAMember)
-        .map(|(_, id)| id)
-        .collect()
     }
 }
 
@@ -2093,12 +1996,82 @@ impl SeriesCopy {
             calendar: copy.calendar,
         }
     }
+
+    /// The series-rescheduled email for `moved`, the sessions `actor_id` moved, now repeating as
+    /// `cadence` and opened at `url`, naming what changed from `previous`. Each date and time is
+    /// read from its own start in the recipient's zone.
+    pub(crate) fn rescheduled(
+        self,
+        actor_id: Id,
+        moved: &Upcoming<'_>,
+        cadence: &str,
+        previous: &PreviousSchedule,
+        url: &str,
+    ) -> SeriesRescheduled {
+        let Self(copy) = self;
+        let starts = copy.when(moved.first.date);
+        SeriesRescheduled {
+            by: Actor::of(actor_id, copy.recipient_id),
+            scope: match previous {
+                PreviousSchedule::WholeSeries {
+                    start,
+                    cadence: before,
+                } => Scope::WholeSeries {
+                    previous_start: start
+                        .filter(|start| *start != moved.first.date)
+                        .map(|start| copy.when(start)),
+                    previous_cadence: before.clone().filter(|before| before != cadence),
+                },
+                PreviousSchedule::FromSession {
+                    start,
+                    cadence: before,
+                } => Scope::FromSession {
+                    first_moved_date: copy.when(*start).date,
+                    previous_cadence: before.clone(),
+                    previous_time: copy.when(*start).time,
+                },
+            },
+            starts,
+            cadence: cadence.to_owned(),
+            duration: crate::duration::Duration::from_minutes_unchecked(
+                moved.first.duration_minutes,
+            )
+            .to_string(),
+            last_date: copy.when(moved.last.date).date,
+            count: moved.all.len(),
+            url: url.to_owned(),
+            parties: copy.parties,
+            calendar: copy.calendar,
+        }
+    }
+}
+
+/// How a rescheduled series stood before, as its email compares it.
+pub(crate) enum PreviousSchedule {
+    /// Every upcoming session moved: the earliest one replaced, if any, and the old cadence, if
+    /// its rule was readable.
+    WholeSeries {
+        start: Option<NaiveDateTime>,
+        cadence: Option<String>,
+    },
+    /// One session and every one after it moved: where that session started, and the old
+    /// cadence.
+    FromSession {
+        start: NaiveDateTime,
+        cadence: String,
+    },
 }
 
 /// The calendar parts a series email carries.
 pub(crate) enum SeriesCalendar<'a> {
-    /// The series' invite in a shape, linking to the first of the upcoming sessions.
-    Invite(SeriesInviteShape<'a>, &'a Upcoming<'a>),
+    /// The series' invite in a shape, linking to the first of the upcoming sessions, then a
+    /// cancellation for each standalone event a legacy member among the replaced sessions left
+    /// behind.
+    Invite(
+        SeriesInviteShape<'a>,
+        &'a Upcoming<'a>,
+        &'a [coaching_sessions::Model],
+    ),
     /// The series' cancellation, then one for each standalone event a legacy member among
     /// the cancelled sessions left behind.
     Cancel(&'a Upcoming<'a>),
@@ -2116,27 +2089,15 @@ fn series_calendar(
     dtstamp: NaiveDateTime,
 ) -> Result<Vec<Attachment>, Error> {
     match calendar {
-        SeriesCalendar::Invite(shape, upcoming) => {
-            let ics = series_ics(
-                participants,
-                series,
-                upcoming.first,
-                shape,
-                &[],
-                description,
-                dtstamp,
-            )?;
-            Ok(calendar_attachments(
-                std::iter::once(&ics.body)
-                    .chain(&ics.split_from)
-                    .map(|part| (part.as_str(), &ical::Method::Request))
-                    .chain(
-                        ics.orphan_cancels
-                            .iter()
-                            .map(|part| (part.as_str(), &ical::Method::Cancel)),
-                    ),
-            ))
-        }
+        SeriesCalendar::Invite(shape, upcoming, replaced) => series_invite_parts(
+            participants,
+            series,
+            upcoming.first,
+            shape,
+            replaced,
+            description,
+            dtstamp,
+        ),
         SeriesCalendar::Cancel(upcoming) => {
             let cancel = build_series_cancel_ics(
                 participants.coach,
@@ -2227,20 +2188,49 @@ impl SeriesNotice {
         reach: Vec<Id>,
         upcoming: &Upcoming<'_>,
     ) -> Result<Self, Error> {
+        Self::loading(db, config, relationship, reach, Some(upcoming.first.id)).await
+    }
+
+    /// Loads what a reschedule of a series in `relationship` names for `reach`, and the goals
+    /// `anchor`, a session that outlives the reschedule, holds now, or `None` when a load
+    /// failed, which is logged and costs only the email.
+    pub(crate) async fn rescheduled(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+        reach: Vec<Id>,
+        anchor: Option<Id>,
+    ) -> Option<Self> {
+        Self::loading(db, config, relationship, reach, anchor)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    "Failed to load the series rescheduled emails for relationship {}: {e:?}",
+                    relationship.id
+                )
+            })
+            .ok()
+    }
+
+    /// Loads what a series' emails in `relationship` name for `reach`, with the goals `anchor`
+    /// holds.
+    async fn loading(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+        reach: Vec<Id>,
+        anchor: Option<Id>,
+    ) -> Result<Self, Error> {
         let composing = Composing::of(config)?;
-        let (parties, goals) = try_join!(
+        let (parties, goal_titles) = try_join!(
             InviteParties::load(db, relationship),
-            entity_api::coaching_session_goal::find_in_progress_goals_by_coaching_session_id(
-                db,
-                upcoming.first.id
-            )
-            .map_err(Error::from),
+            in_progress_goal_titles(db, anchor),
         )?;
         Ok(Self {
             composing,
             parties,
             reach,
-            goal_titles: goals.into_iter().filter_map(|goal| goal.title).collect(),
+            goal_titles,
         })
     }
 
@@ -2284,7 +2274,7 @@ impl SeriesNotice {
     ) -> Vec<Envelope> {
         let participants = self.parties.participants();
         let description = match calendar {
-            SeriesCalendar::Invite(_, upcoming) => series_description(
+            SeriesCalendar::Invite(_, upcoming, _) => series_description(
                 &participants,
                 &self.parties.organization,
                 self.composing.page.session(upcoming.first.id),
@@ -2323,6 +2313,29 @@ impl SeriesNotice {
         .unwrap_or_default()
     }
 
+    /// [`Self::envelopes`] of the email `email_for` builds from each copy and `series`' cadence,
+    /// carrying `calendar`. A rule that does not read costs every copy, logged.
+    fn cadenced_envelopes<E: Email>(
+        &self,
+        series: &coaching_session_series::Model,
+        calendar: &SeriesCalendar<'_>,
+        email_for: impl Fn(SeriesCopy, &str) -> E,
+    ) -> Vec<Envelope> {
+        serde_json::from_value::<SeriesRule>(series.rule.clone())
+            .map(|rule| {
+                let cadence = rule.recurrence.summary();
+                self.envelopes(series, calendar, |copy| email_for(copy, &cadence))
+            })
+            .inspect_err(|e| {
+                warn!(
+                    "Failed to render the {} emails for series {}: {e:?}",
+                    E::KIND,
+                    series.id
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// [`Self::envelopes`] of the series-scheduled email about `upcoming`, carrying `series`'
     /// invite in `shape`, which `scheduler_id` scheduled.
     fn scheduled_envelopes(
@@ -2333,21 +2346,11 @@ impl SeriesNotice {
         scheduler_id: Id,
     ) -> Vec<Envelope> {
         let url = self.composing.page.session(upcoming.first.id);
-        serde_json::from_value::<SeriesRule>(series.rule.clone())
-            .map(|rule| {
-                let cadence = rule.recurrence.summary();
-                self.envelopes(series, &SeriesCalendar::Invite(shape, upcoming), |copy| {
-                    copy.scheduled(scheduler_id, upcoming, &cadence, &url)
-                })
-            })
-            .inspect_err(|e| {
-                warn!(
-                    "Failed to render the {} emails for series {}: {e:?}",
-                    SeriesScheduled::KIND,
-                    series.id
-                )
-            })
-            .unwrap_or_default()
+        self.cadenced_envelopes(
+            series,
+            &SeriesCalendar::Invite(shape, upcoming, &[]),
+            |copy, cadence| copy.scheduled(scheduler_id, upcoming, cadence, &url),
+        )
     }
 
     /// The series-scheduled emails of `series` as it stands, a snapshot of `rows`, every
@@ -2444,86 +2447,92 @@ impl SeriesNotice {
         });
         write(txn, emails).await.map(|_| ())
     }
+
+    /// Each participant's series-rescheduled email about `change`, carrying the series' invite
+    /// and a `CANCEL` for each standalone event a legacy member it replaced left, then a
+    /// [`Cancellation::Superseded`] email per such upcoming event for each participant without
+    /// a series email: with nothing moved, both of them. Rendering reads nothing; a copy that
+    /// fails to render is logged and skipped.
+    pub(crate) fn rescheduled_envelopes(&self, change: &SeriesRescheduling<'_>) -> Vec<Envelope> {
+        let rescheduled = Upcoming::of(change.moved)
+            .map(|moved| {
+                let url = self.composing.page.session(moved.first.id);
+                self.cadenced_envelopes(
+                    change.series,
+                    &SeriesCalendar::Invite(change.shape, &moved, change.replaced),
+                    |copy, cadence| {
+                        copy.rescheduled(change.by, &moved, cadence, &change.previous, &url)
+                    },
+                )
+            })
+            .unwrap_or_default();
+        let participants = self.parties.participants();
+        // A member whose series copy failed to render keeps their old event rather than lose it.
+        let untold: Vec<Id> = participants
+            .ids()
+            .into_iter()
+            .filter(|id| change.moved.is_empty() || !self.reach.contains(id))
+            .collect();
+        let superseded = orphan_cancel_envelopes(
+            &self.composing.brand,
+            &Audience {
+                participants: &participants,
+                member_ids: &untold,
+            },
+            upcoming_orphans(change.replaced),
+            &self.parties.organization,
+        );
+        rescheduled.into_iter().chain(superseded).collect()
+    }
+
+    /// Writes [`Self::rescheduled_envelopes`] on `txn` in one batch; returns who the series
+    /// emails address. Only the write fails `txn`.
+    pub(crate) async fn enqueue_rescheduled(
+        &self,
+        txn: &DatabaseTransaction,
+        change: &SeriesRescheduling<'_>,
+    ) -> Result<Vec<Id>, Error> {
+        let emails = self.rescheduled_envelopes(change);
+        let told = emails
+            .iter()
+            .filter(|e| e.kind == SeriesRescheduled::KIND)
+            .map(|e| e.recipient_id)
+            .collect();
+        write(txn, emails).await?;
+        Ok(told)
+    }
 }
 
-/// Send a series rescheduled notification email to a single recipient, each with their own
-/// summary of the series as rescheduled.
-async fn send_recurring_series_email_to_recipient(
-    email_config: &ResolvedEmailConfig,
-    to: &Recipient<'_>,
-    sessions: &[coaching_sessions::Model],
-    organization: &organizations::Model,
-    ics: &SeriesIcs,
-    recurrence_summary: &str,
-    reschedule: Option<&RescheduleVars>,
-) -> Result<(), Error> {
-    let recipient = to.user;
-    let (first, last) = series_bounds(sessions)?;
+/// A series reschedule as the writing transaction holds it, which its emails describe.
+pub(crate) struct SeriesRescheduling<'a> {
+    /// The series now holding the moved sessions, carrying its bumped `SEQUENCE`.
+    pub(crate) series: &'a coaching_session_series::Model,
+    /// The invite the emails carry.
+    pub(crate) shape: SeriesInviteShape<'a>,
+    /// The sessions it moved or created, in start order.
+    pub(crate) moved: &'a [coaching_sessions::Model],
+    /// Every session whose calendar event it supersedes, as it was.
+    pub(crate) replaced: &'a [coaching_sessions::Model],
+    pub(crate) previous: PreviousSchedule,
+    /// Who rescheduled it.
+    pub(crate) by: Id,
+}
 
-    let (first_session_date, first_session_time) =
-        format_session_date_time(first.date, &recipient.timezone);
-    let (last_session_date, _last_session_time) =
-        format_session_date_time(last.date, &recipient.timezone);
-    let session_url = email_config.build_session_url(&first.id)?;
-    // All sessions in a recurring series share the same duration.
-    let session_duration =
-        crate::duration::Duration::from_minutes_unchecked(first.duration_minutes).to_string();
-
-    let builder = SendEmailRequestBuilder::new()
-        .from(FROM_ADDRESS)
-        .to_with_name(
-            &recipient.email,
-            format!("{} {}", recipient.first_name, recipient.last_name),
-        )
-        .template_id(&email_config.template_id)
-        .add_variable("first_name", recipient.first_name.as_str())
-        .add_variable("other_user_first_name", to.other_user.first_name.as_str())
-        .add_variable("other_user_last_name", to.other_user.last_name.as_str())
-        .add_variable("other_user_role", to.other_user_role.as_str())
-        .add_variable("session_label", to.session_label)
-        .add_variable("session_label_plural", to.session_label_plural)
-        .add_variable("organization_name", organization.name.as_str())
-        .add_variable("session_count", sessions.len() as u64)
-        .add_variable("first_session_date", first_session_date.as_str())
-        .add_variable("first_session_time", first_session_time.as_str())
-        .add_variable("last_session_date", last_session_date.as_str())
-        .add_variable("session_duration", session_duration.as_str())
-        .add_variable("session_url", session_url.as_str())
-        .add_variable("recurrence_summary", recurrence_summary)
-        .add_optional_variable("session_or_series", reschedule.map(|r| r.session_or_series))
-        .add_ics_attachment(&ics.body, &ical::Method::Request);
-
-    let builder = match &ics.split_from {
-        Some(split_from) => builder.add_ics_attachment(split_from, &ical::Method::Request),
-        None => builder,
+/// The titles of the in-progress goals session `id` holds, or none without a session.
+async fn in_progress_goal_titles(
+    db: &DatabaseConnection,
+    id: Option<Id>,
+) -> Result<Vec<String>, Error> {
+    let Some(id) = id else {
+        return Ok(Vec::new());
     };
-
-    // Clears whatever a legacy member left on calendars, alongside the new series event.
-    let builder = attach_orphan_cancels(builder, &ics.orphan_cancels);
-
-    // The reschedule template declares these keys, so they ship together or not at all.
-    let email_request = match reschedule {
-        Some(r) => builder
-            .add_variable(
-                "session_when",
-                format_session_when(first.date, &recipient.timezone),
-            )
-            .add_variable(
-                "previous_session_when",
-                format_previous_session_when(r.previous_start, first.date, &recipient.timezone),
-            )
-            .add_optional_variable(
-                "previous_recurrence_summary",
-                r.previous_recurrence_summary.as_deref().map(|previous| {
-                    format_previous_recurrence_summary(previous, recurrence_summary)
-                }),
-            ),
-        None => builder,
-    }
-    .build()
-    .await?;
-
-    email_config.client.send_email(email_request).await
+    Ok(
+        entity_api::coaching_session_goal::find_in_progress_goals_by_coaching_session_id(db, id)
+            .await?
+            .into_iter()
+            .filter_map(|goal| goal.title)
+            .collect(),
+    )
 }
 
 /// Build the series invite `.ics` body (VEVENT + RRULE). Pure: `dtstamp` injected.
@@ -2672,11 +2681,11 @@ fn build_series_snapshot_ics(
     ical::build_calendar(&invites)
 }
 
-/// Every `.ics` part of `series`' invite in `shape`, each carrying `description`, stamped
+/// `series`' invite in `shape` as calendar parts, each carrying `description`, stamped
 /// `dtstamp`: the invite, the series it split from, then a `CANCEL` for each standalone event a
 /// legacy member among `replaced` left behind and for each override the invite no longer
 /// addresses. `first` is its first session, which a master invite starts at.
-fn series_ics(
+fn series_invite_parts(
     participants: &Participants<'_>,
     series: &coaching_session_series::Model,
     first: &coaching_sessions::Model,
@@ -2684,16 +2693,14 @@ fn series_ics(
     replaced: &[coaching_sessions::Model],
     description: String,
     dtstamp: NaiveDateTime,
-) -> Result<SeriesIcs, Error> {
+) -> Result<Vec<Attachment>, Error> {
     let Participants { coach, coachee, .. } = *participants;
-    Ok(match shape {
-        SeriesInviteShape::Master => SeriesIcs {
-            body: build_series_invite_ics(coach, coachee, first, series, description, dtstamp)?,
-            // The replaced rows are gone from the database, but any standalone events they
-            // put on calendars outlive them and are addressed by nothing the new series carries.
-            orphan_cancels: build_orphan_cancels(participants, replaced, dtstamp),
-            split_from: None,
-        },
+    let (invite, split_from, stale_cancels) = match shape {
+        SeriesInviteShape::Master => (
+            build_series_invite_ics(coach, coachee, first, series, description, dtstamp)?,
+            None,
+            Vec::new(),
+        ),
         SeriesInviteShape::Snapshot {
             rows,
             split_from,
@@ -2703,52 +2710,53 @@ fn series_ics(
                 .map(|previous| retire_previous_overrides(previous.series, previous.rows, series))
                 .transpose()?
                 .unwrap_or_default();
-            SeriesIcs {
-                split_from: split_from
-                    .map(|from| {
-                        build_series_snapshot_ics(
-                            coach,
-                            coachee,
-                            from.series,
-                            from.rows,
-                            &[],
-                            &description,
+            let snapshot = |from: &SeriesRows<'_>, reissued: &[ReissuedOverride]| {
+                build_series_snapshot_ics(
+                    coach,
+                    coachee,
+                    from.series,
+                    from.rows,
+                    reissued,
+                    &description,
+                    dtstamp,
+                )
+            };
+            (
+                snapshot(&SeriesRows { series, rows }, &reissued)?,
+                split_from.map(|from| snapshot(&from, &[])).transpose()?,
+                previous_overrides
+                    .map(|previous| {
+                        build_stale_override_cancels(
+                            participants,
+                            &SeriesRows {
+                                series: previous.series,
+                                rows: &stale,
+                            },
                             dtstamp,
                         )
                     })
-                    .transpose()?,
-                body: build_series_snapshot_ics(
-                    coach,
-                    coachee,
-                    series,
-                    rows,
-                    &reissued,
-                    &description,
-                    dtstamp,
-                )?,
-                orphan_cancels: build_orphan_cancels(participants, replaced, dtstamp)
-                    .into_iter()
-                    .chain(
-                        previous_overrides
-                            .map(|previous| {
-                                build_stale_override_cancels(
-                                    participants,
-                                    &SeriesRows {
-                                        series: previous.series,
-                                        rows: &stale,
-                                    },
-                                    dtstamp,
-                                )
-                            })
-                            .unwrap_or_default(),
-                    )
-                    .collect(),
-            }
+                    .unwrap_or_default(),
+            )
         }
-    })
+    };
+    // The replaced rows are gone from the database, but any standalone events they put on
+    // calendars outlive them and are addressed by nothing the new invite carries.
+    let orphan_cancels = build_orphan_cancels(participants, replaced, dtstamp);
+    Ok(calendar_attachments(
+        std::iter::once(&invite)
+            .chain(&split_from)
+            .map(|part| (part.as_str(), &ical::Method::Request))
+            .chain(
+                orphan_cancels
+                    .iter()
+                    .chain(&stale_cancels)
+                    .map(|part| (part.as_str(), &ical::Method::Cancel)),
+            ),
+    ))
 }
 
 /// Which `.ics` a series email carries.
+#[derive(Clone, Copy)]
 pub(crate) enum SeriesInviteShape<'a> {
     /// The master VEVENT only (create and reschedule).
     Master,
@@ -2768,110 +2776,8 @@ pub(crate) enum SeriesInviteShape<'a> {
 /// A series and every row linked to it, which its snapshot is built from.
 #[derive(Clone, Copy)]
 pub(crate) struct SeriesRows<'a> {
-    series: &'a coaching_session_series::Model,
-    rows: &'a [coaching_sessions::Model],
-}
-
-/// What kind of series email this is: the reschedule template variables, if any, and
-/// which `.ics` it carries.
-struct SeriesInviteKind<'a> {
-    reschedule: Option<&'a RescheduleVars>,
-    shape: SeriesInviteShape<'a>,
-}
-
-/// Send series rescheduled emails to the participants `audience` may reach. A reschedule
-/// passes an already-bumped `series`, so the `.ics` carries the next `SEQUENCE` under a
-/// stable `UID`. A participant it skips still gets the orphan cancels, on their own emails.
-async fn send_series_invite_email<N: EmailNotification>(
-    db: &DatabaseConnection,
-    config: &Config,
-    series: &coaching_session_series::Model,
-    audience: &Audience<'_>,
-    sessions: &SeriesSessions<'_>,
-    organization: &organizations::Model,
-    kind: SeriesInviteKind<'_>,
-) -> Result<Delivered, Error> {
-    let Audience {
-        participants,
-        member_ids,
-    } = *audience;
-    let Participants { coach, coachee, .. } = *participants;
-    let SeriesInviteKind { reschedule, shape } = kind;
-    let SeriesSessions {
-        current: sessions,
-        replaced,
-    } = *sessions;
-    info!(
-        "Initiating {} emails for {} sessions (coach: {}, coachee: {})",
-        N::notification_name(),
-        sessions.len(),
-        coach.email,
-        coachee.email
-    );
-
-    let email_config = ResolvedEmailConfig::new::<N>(config).await?;
-
-    let first = sessions.first().ok_or_else(|| Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-            "Cannot send recurring sessions email: sessions slice is empty".to_string(),
-        )),
-    })?;
-
-    // Series description links to the first session and lists only its in-progress goals.
-    let first_goal_titles =
-        entity_api::coaching_session_goal::find_in_progress_goals_by_coaching_session_id(
-            db, first.id,
-        )
-        .await?
-        .into_iter()
-        .filter_map(|g| g.title)
-        .collect::<Vec<String>>();
-
-    let description = series_description(
-        participants,
-        organization,
-        email_config.build_session_url(&first.id)?,
-        &first_goal_titles,
-        first,
-    );
-    let ics = series_ics(
-        participants,
-        series,
-        first,
-        &shape,
-        replaced,
-        description,
-        chrono::Utc::now().naive_utc(),
-    )?;
-
-    // Timezone-independent, so it is computed once rather than per recipient.
-    let current_rule: SeriesRule = serde_json::from_value(series.rule.clone())?;
-    let recurrence_summary = current_rule.recurrence.summary();
-
-    let copies = participants.copies();
-    let delivered = send_to_participants(&copies, member_ids, N::notification_name(), |to| {
-        send_recurring_series_email_to_recipient(
-            &email_config,
-            to,
-            sessions,
-            organization,
-            &ics,
-            &recurrence_summary,
-            reschedule,
-        )
-    })
-    .await;
-    cancel_orphans_for(
-        db,
-        config,
-        participants,
-        replaced,
-        organization,
-        &delivered.skipped(participants),
-    )
-    .await;
-    Ok(delivered)
+    pub(crate) series: &'a coaching_session_series::Model,
+    pub(crate) rows: &'a [coaching_sessions::Model],
 }
 
 /// Who an invite for a relationship goes to, and the organization it names.
@@ -2941,208 +2847,6 @@ impl InviteParties {
             kind: self.kind,
         }
     }
-}
-
-/// Send series reschedule notification emails to the participants `audience` may reach.
-/// `series` must
-/// already carry the bumped `ical_sequence`, so the invite updates the recurring calendar
-/// event in place (same `UID`, next `SEQUENCE`). The previous start comes from
-/// `previous_series`, the pre-update model, and is shown alongside the new first
-/// occurrence.
-async fn send_recurring_sessions_rescheduled_email(
-    db: &DatabaseConnection,
-    config: &Config,
-    series: &coaching_session_series::Model,
-    previous_series: &coaching_session_series::Model,
-    audience: &Audience<'_>,
-    sessions: &SeriesSessions<'_>,
-    organization: &organizations::Model,
-) -> Result<(), Error> {
-    let previous_rule: SeriesRule = serde_json::from_value(previous_series.rule.clone())?;
-
-    send_series_invite_email::<RecurringSessionsRescheduled>(
-        db,
-        config,
-        series,
-        audience,
-        sessions,
-        organization,
-        SeriesInviteKind {
-            reschedule: Some(&RescheduleVars {
-                session_or_series: "series",
-                previous_start: previous_rule.start_at,
-                previous_recurrence_summary: Some(previous_rule.recurrence.summary()),
-            }),
-            shape: SeriesInviteShape::Master,
-        },
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Orchestrate sending series reschedule emails (best-effort).
-///
-/// `series` must be the post-update model, so its `ical_sequence` is already
-/// incremented. Looks up the coaching relationship, both users, and the organization,
-/// then re-sends the series invite to `member_ids`, the participants the caller found still in
-/// the organization, so their recurring calendar event updates in place. A reschedule can legitimately leave no
-/// future sessions, in which case there is nothing to invite anyone to. `previous_series`
-/// is the pre-update model: its rule carries the start the recipients last saw.
-/// `replaced` is the set the reschedule deleted, needed only so any standalone calendar
-/// event a legacy member left behind can be cancelled alongside the new invite. Errors are
-/// logged internally and never block or fail the calling operation.
-pub async fn notify_recurring_sessions_rescheduled(
-    db: &DatabaseConnection,
-    config: &Config,
-    series: &coaching_session_series::Model,
-    previous_series: PreviousSeries<'_>,
-    sessions: &[coaching_sessions::Model],
-    replaced: ReplacedSessions<'_>,
-    member_ids: &[Id],
-) {
-    // No future sessions means no series invite to send, but the replaced rows are gone
-    // either way and any standalone event they left is addressed by nothing else. Cancel
-    // those on their own rather than returning and stranding them, which is the exact
-    // failure this cleanup exists to prevent.
-    let Some(first) = sessions.first() else {
-        cancel_orphaned_standalones(db, config, replaced.0).await;
-        return;
-    };
-
-    let result: Result<(), Error> = async {
-        let relationship_id = first.coaching_relationship_id;
-        let relationship = coaching_relationship::find_by_id(db, relationship_id).await?;
-        let coach = user::find_by_id_without_roles(db, relationship.coach_id).await?;
-        let coachee = user::find_by_id_without_roles(db, relationship.coachee_id).await?;
-        let org = organization::find_by_id(db, relationship.organization_id).await?;
-
-        send_recurring_sessions_rescheduled_email(
-            db,
-            config,
-            series,
-            previous_series.0,
-            &Audience {
-                participants: &Participants {
-                    coach: &coach,
-                    coachee: &coachee,
-                    kind: relationship.kind,
-                },
-                member_ids,
-            },
-            &SeriesSessions {
-                current: sessions,
-                replaced: replaced.0,
-            },
-            &org,
-        )
-        .await
-    }
-    .await;
-
-    if let Err(e) = result {
-        warn!(
-            "Failed to send series rescheduled emails for series {}: {e:?}",
-            series.id
-        );
-    }
-}
-
-/// What a "this and following" series reschedule changed, as its email reports it.
-pub struct FollowingRescheduleNotice<'a> {
-    /// The series now holding the moved sessions, already carrying its bumped `ical_sequence`.
-    pub series: &'a coaching_session_series::Model,
-    /// The moved and created sessions, in date order.
-    pub sessions: &'a [coaching_sessions::Model],
-    /// The series as the recipients last saw it, for its previous cadence.
-    pub previous_series: PreviousSeries<'a>,
-    /// Where the first moved session started before the move.
-    pub previous_start: NaiveDateTime,
-    /// Every session whose earlier calendar event the new invite supersedes, as it was
-    /// before the reschedule: the moved ones and the deleted leftovers. Any of them invited
-    /// on its own gets a cancellation.
-    pub replaced: ReplacedSessions<'a>,
-    /// The shortened series the moved sessions split from, when they did.
-    pub split_from: Option<&'a coaching_session_series::Model>,
-    /// Affected sessions, as they were, that may hold their own override under
-    /// `previous_series`. Each is replaced where the new invite reuses its address, else
-    /// cancelled.
-    pub previous_overrides: &'a [coaching_sessions::Model],
-    /// The participants the caller found still in the organization.
-    pub member_ids: &'a [Id],
-}
-
-/// Orchestrate the email for a "this and following" series reschedule (best-effort).
-///
-/// The invite is a snapshot of the series as it now stands, since moved sessions keep their
-/// own meeting links. On a split it also carries the shortened series' snapshot, so
-/// calendars drop the occurrences the new series took over. Returns what it did for each
-/// participant; the coachee's decides whether the moved sessions count as noticed.
-///
-/// A delivered send must clear each session's pending reschedule (via
-/// `coaching_session::record_announced`).
-pub async fn notify_recurring_sessions_rescheduled_following(
-    db: &DatabaseConnection,
-    config: &Config,
-    change: &FollowingRescheduleNotice<'_>,
-) -> Delivered {
-    let result: Result<Delivered, Error> = async {
-        let relationship =
-            coaching_relationship::find_by_id(db, change.series.coaching_relationship_id).await?;
-        let parties = InviteParties::load(db, &relationship).await?;
-        let previous_rule: SeriesRule =
-            serde_json::from_value(change.previous_series.0.rule.clone())?;
-        let rows = coaching_session::find_by_series_id(db, change.series.id).await?;
-        let split_from = match change.split_from {
-            Some(series) => Some((
-                series,
-                coaching_session::find_by_series_id(db, series.id).await?,
-            )),
-            None => None,
-        };
-        let shape = SeriesInviteShape::Snapshot {
-            rows: &rows,
-            split_from: split_from
-                .as_ref()
-                .map(|(series, rows)| SeriesRows { series, rows }),
-            previous_overrides: Some(SeriesRows {
-                series: change.previous_series.0,
-                rows: change.previous_overrides,
-            }),
-        };
-
-        send_series_invite_email::<RecurringSessionsRescheduled>(
-            db,
-            config,
-            change.series,
-            &Audience {
-                participants: &parties.participants(),
-                member_ids: change.member_ids,
-            },
-            &SeriesSessions {
-                current: change.sessions,
-                replaced: change.replaced.0,
-            },
-            &parties.organization,
-            SeriesInviteKind {
-                reschedule: Some(&RescheduleVars {
-                    session_or_series: "series",
-                    previous_start: change.previous_start,
-                    previous_recurrence_summary: Some(previous_rule.recurrence.summary()),
-                }),
-                shape,
-            },
-        )
-        .await
-    }
-    .await;
-
-    result.unwrap_or_else(|e| {
-        warn!(
-            "Failed to send series rescheduled emails for series {}: {e:?}",
-            change.series.id
-        );
-        Delivered::default()
-    })
 }
 
 /// Build the series cancellation `.ics` body (VEVENT + RRULE). Pure: `dtstamp` injected.
@@ -3378,106 +3082,6 @@ fn orphan_cancel_envelopes<'s>(
             .unwrap_or_default()
         })
         .collect()
-}
-
-/// Writes `envelopes` to the outbox in a transaction of their own.
-///
-/// For the series senders, which still send after their change commits: until they write in
-/// that transaction, the orphan cancellations they owe follow it here.
-async fn enqueue_after_commit(
-    db: &DatabaseConnection,
-    envelopes: Vec<Envelope>,
-) -> Result<(), Error> {
-    if envelopes.is_empty() {
-        return Ok(());
-    }
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    email_outbox::enqueue(&txn, envelopes).await?;
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-    Ok(())
-}
-
-/// Cancel the upcoming standalone events left by legacy members of `sessions`, each on its
-/// own session-cancelled email to both participants.
-///
-/// The fallback for when a series-level operation has no series email to attach them to.
-/// A reschedule that leaves no future occurrences still deletes the rows it replaced, and
-/// nothing else addresses the events they left. Best-effort: a failure is logged.
-async fn cancel_orphaned_standalones(
-    db: &DatabaseConnection,
-    config: &Config,
-    sessions: &[coaching_sessions::Model],
-) {
-    let orphans: Vec<&coaching_sessions::Model> = upcoming_orphans(sessions).collect();
-    let Some(first) = orphans.first() else {
-        return;
-    };
-    let relationship_id = first.coaching_relationship_id;
-    let result: Result<(), Error> = async {
-        let brand = Brand::from_config(config)?;
-        let relationship = coaching_relationship::find_by_id(db, relationship_id).await?;
-        let parties = InviteParties::load(db, &relationship).await?;
-        let participants = parties.participants();
-        let envelopes = orphan_cancel_envelopes(
-            &brand,
-            &Audience {
-                participants: &participants,
-                member_ids: &participants.ids(),
-            },
-            orphans,
-            &parties.organization,
-        );
-        enqueue_after_commit(db, envelopes).await
-    }
-    .await;
-
-    if let Err(e) = result {
-        warn!("Failed to cancel standalone events in relationship {relationship_id}: {e:?}");
-    }
-}
-
-/// Cancel the upcoming standalone events left by legacy members of `sessions` for `recipients`, each
-/// on its own session-cancelled email, so a participant a members-only series email skipped
-/// still loses the event without seeing the series details. Best-effort: a failure is logged.
-async fn cancel_orphans_for(
-    db: &DatabaseConnection,
-    config: &Config,
-    participants: &Participants<'_>,
-    sessions: &[coaching_sessions::Model],
-    organization: &organizations::Model,
-    recipients: &[Id],
-) {
-    if recipients.is_empty() {
-        return;
-    }
-    let result: Result<(), Error> = async {
-        let envelopes = orphan_cancel_envelopes(
-            &Brand::from_config(config)?,
-            &Audience {
-                participants,
-                member_ids: recipients,
-            },
-            upcoming_orphans(sessions),
-            organization,
-        );
-        enqueue_after_commit(db, envelopes).await
-    }
-    .await;
-
-    if let Err(e) = result {
-        warn!("Failed to cancel standalone events for removed members: {e:?}");
-    }
-}
-
-/// Attach a cancellation for every standalone event a legacy member left behind, to a
-/// builder that already carries the series' own `.ics`.
-fn attach_orphan_cancels(
-    builder: SendEmailRequestBuilder,
-    orphan_cancels: &[String],
-) -> SendEmailRequestBuilder {
-    orphan_cancels.iter().fold(builder, |builder, cancel| {
-        builder.add_ics_attachment(cancel, &ical::Method::Cancel)
-    })
 }
 
 /// Returns the title of the goal linked to an action, if any.

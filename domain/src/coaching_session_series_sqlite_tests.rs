@@ -15,8 +15,9 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 
 use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
+use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, move_series_into_the_past, set_timezone,
+    make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
@@ -340,32 +341,6 @@ async fn find_by_series_id_breaks_date_ties_by_id() {
     .await;
 }
 
-/// Two moved series sessions, each with a pending reschedule from an hour earlier.
-async fn moved_with_pending_reschedules(db: &DatabaseConnection) -> Vec<coaching_sessions::Model> {
-    mirror_migration_defaults(db).await;
-    let seeded = seed_series(db).await;
-    let mut moved = Vec::new();
-    for week in 0..2 {
-        let session = seed_series_session(db, &seeded, monday() + TimeDelta::weeks(week)).await;
-        let before = coaching_sessions::Model {
-            date: session.date - TimeDelta::hours(1),
-            ..session.clone()
-        };
-        coaching_session_pending_reschedule::record_change(
-            db,
-            session.id,
-            Schedule::from(&before),
-            Schedule::from(&session),
-            Utc::now().naive_utc(),
-            coaching_session_pending_reschedule::LEASE,
-        )
-        .await
-        .expect("the move is pending");
-        moved.push(session);
-    }
-    moved
-}
-
 async fn relationship_of(
     db: &DatabaseConnection,
     session: &coaching_sessions::Model,
@@ -377,102 +352,11 @@ async fn relationship_of(
         .expect("the relationship exists")
 }
 
-/// A send that did `delivery` for both participants.
-fn told_both(delivery: emails::Delivery) -> emails::Delivered {
-    emails::Delivered {
-        coachee: delivery,
-        coach: delivery,
-    }
-}
-
 async fn pending(db: &DatabaseConnection, id: Id) -> bool {
     coaching_session_pending_reschedule::find(db, id)
         .await
         .expect("the pending row reads")
         .is_some()
-}
-
-/// A coachee no longer in the organization is owed nothing: the moved sessions settle, but
-/// none is stamped as noticed.
-#[tokio::test]
-async fn a_following_reschedule_skipping_the_coachee_settles_without_stamping_notice() {
-    within_time_limit(async {
-        let db = database().await;
-        let moved = moved_with_pending_reschedules(&db).await;
-        let before = all_notices(&db, &moved).await;
-
-        let relationship = relationship_of(&db, &moved[0]).await;
-        record_following_notice(
-            &db,
-            &relationship,
-            told_both(emails::Delivery::NoLongerAMember),
-            &moved,
-        )
-        .await;
-
-        for session in &moved {
-            assert!(!pending(&db, session.id).await, "the move settles");
-        }
-        assert_eq!(
-            all_notices(&db, &moved).await,
-            before,
-            "nobody was told, so notice is not stamped"
-        );
-    })
-    .await;
-}
-
-/// The coachee told: each moved session settles and is stamped as noticed.
-#[tokio::test]
-async fn a_following_reschedule_that_told_the_coachee_settles_and_stamps_notice() {
-    within_time_limit(async {
-        let db = database().await;
-        let moved = moved_with_pending_reschedules(&db).await;
-        let before = all_notices(&db, &moved).await;
-
-        let relationship = relationship_of(&db, &moved[0]).await;
-        record_following_notice(
-            &db,
-            &relationship,
-            told_both(emails::Delivery::Sent),
-            &moved,
-        )
-        .await;
-
-        let after = all_notices(&db, &moved).await;
-        for ((session, before), after) in moved.iter().zip(&before).zip(&after) {
-            assert!(!pending(&db, session.id).await, "the move settles");
-            for user_id in [relationship.coach_id, relationship.coachee_id] {
-                assert!(after.get(&user_id) > before.get(&user_id));
-            }
-        }
-    })
-    .await;
-}
-
-/// A failed send told nobody: the moves stay pending and unstamped.
-#[tokio::test]
-async fn a_following_reschedule_that_failed_records_nothing() {
-    within_time_limit(async {
-        let db = database().await;
-        let moved = moved_with_pending_reschedules(&db).await;
-        let before = all_notices(&db, &moved).await;
-
-        let relationship = relationship_of(&db, &moved[0]).await;
-        record_following_notice(
-            &db,
-            &relationship,
-            told_both(emails::Delivery::Failed),
-            &moved,
-        )
-        .await;
-
-        for session in &moved {
-            assert!(pending(&db, session.id).await, "the move stays pending");
-        }
-        assert_eq!(all_notices(&db, &moved).await, before);
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -713,67 +597,6 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
     .await;
 }
 
-/// A "this and following" email restamps the moved sessions' notice of each participant it
-/// reached, and nobody else's.
-#[tokio::test]
-async fn a_following_reschedule_restamps_only_the_participants_it_reached() {
-    within_time_limit(async {
-        for (coachee, coach) in [
-            (emails::Delivery::Sent, emails::Delivery::Failed),
-            (emails::Delivery::Failed, emails::Delivery::Sent),
-            (emails::Delivery::NoLongerAMember, emails::Delivery::Sent),
-            (emails::Delivery::Sent, emails::Delivery::NoLongerAMember),
-        ] {
-            let db = database().await;
-            let (relationship_id, coach_id) = scheduling_relationship(&db).await;
-            let (_, moved) = create_with_sessions(
-                &db,
-                &Config::default(),
-                relationship_id,
-                coach_id,
-                days_ahead(7),
-                weekly(2),
-                None,
-            )
-            .await
-            .expect("the series is created");
-            let relationship = relationship_of(&db, &moved[0]).await;
-            let before: Vec<_> = stream::iter(&moved)
-                .then(|session| notices(&db, session.id))
-                .collect()
-                .await;
-
-            record_following_notice(
-                &db,
-                &relationship,
-                emails::Delivered { coachee, coach },
-                &moved,
-            )
-            .await;
-
-            for (session, before) in moved.iter().zip(&before) {
-                let after = notices(&db, session.id).await;
-                for (user_id, delivery) in [
-                    (relationship.coachee_id, coachee),
-                    (relationship.coach_id, coach),
-                ] {
-                    match delivery {
-                        emails::Delivery::Sent => assert!(
-                            after[&user_id] > before[&user_id],
-                            "{coachee:?}/{coach:?}: a participant told is restamped"
-                        ),
-                        _ => assert_eq!(
-                            after[&user_id], before[&user_id],
-                            "{coachee:?}/{coach:?}: a participant not told keeps their notice"
-                        ),
-                    }
-                }
-            }
-        }
-    })
-    .await;
-}
-
 /// A proof for one relationship cannot delete another's series.
 #[tokio::test]
 async fn a_permit_for_another_relationship_cannot_delete_the_series() {
@@ -965,88 +788,6 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
     .await;
 }
 
-/// Records a "this and following" email for a colleague series the coachee-seat colleague
-/// created, each session with a pending move, the email failing for the coach seat
-/// (`coach_fails`) or the coachee seat. Returns whether each moved session is still pending.
-async fn record_colleague_following_failing_for(coach_fails: bool) -> Vec<bool> {
-    let db = database().await;
-    let (relationship_id, _) = scheduling_relationship(&db).await;
-    make_colleagues(&db, relationship_id).await;
-    let scheduler = coaching_relationship::find_by_id(&db, relationship_id)
-        .await
-        .expect("the relationship reads")
-        .coachee_id;
-    let (_, moved) = create_with_sessions(
-        &db,
-        &Config::default(),
-        relationship_id,
-        scheduler,
-        days_ahead(7),
-        weekly(2),
-        None,
-    )
-    .await
-    .expect("the series is created");
-    for session in &moved {
-        coaching_session_pending_reschedule::record_change(
-            &db,
-            session.id,
-            Schedule {
-                date: session.date - TimeDelta::hours(1),
-                duration_minutes: session.duration_minutes,
-            },
-            Schedule::from(session),
-            Utc::now().naive_utc(),
-            coaching_session_pending_reschedule::LEASE,
-        )
-        .await
-        .expect("the move is pending");
-    }
-    let (failed, sent) = (emails::Delivery::Failed, emails::Delivery::Sent);
-    let told = match coach_fails {
-        true => emails::Delivered {
-            coachee: sent,
-            coach: failed,
-        },
-        false => emails::Delivered {
-            coachee: failed,
-            coach: sent,
-        },
-    };
-
-    record_following_notice(&db, &relationship_of(&db, &moved[0]).await, told, &moved).await;
-
-    stream::iter(&moved)
-        .then(|session| pending(&db, session.id))
-        .collect()
-        .await
-}
-
-/// A colleague's "this and following" moves stay pending until the other colleague is told.
-#[tokio::test]
-async fn a_colleague_following_reschedule_the_other_colleague_missed_stays_pending() {
-    within_time_limit(async {
-        assert_eq!(
-            record_colleague_following_failing_for(true).await,
-            [true, true]
-        );
-    })
-    .await;
-}
-
-/// The colleague who moved the sessions already knows, so missing only their copy settles
-/// the moves.
-#[tokio::test]
-async fn a_colleague_following_reschedule_that_missed_only_the_scheduler_settles() {
-    within_time_limit(async {
-        assert_eq!(
-            record_colleague_following_failing_for(false).await,
-            [false, false]
-        );
-    })
-    .await;
-}
-
 /// An unchanged colleague series saved by the other colleague, in another zone, is a no-op:
 /// nothing re-materialized, nothing sent.
 #[tokio::test]
@@ -1062,7 +803,6 @@ async fn an_unchanged_colleague_series_saved_from_another_zone_changes_nothing()
         let config = Config::from_args([
             "test",
             "--resend-api-key=test_api_key",
-            "--recurring-sessions-rescheduled-email-template-id=series_rescheduled_tpl",
             "--frontend-base-url=https://app.example.com",
             &format!("--resend-base-url={}", server.url()),
         ]);
@@ -1095,6 +835,233 @@ async fn an_unchanged_colleague_series_saved_from_another_zone_changes_nothing()
             .expect("the sessions read");
         assert_eq!(ids(&stored), ids(&sessions));
         sends.assert_async().await;
+        assert!(emails(&db).await.is_empty(), "nothing is written");
+    })
+    .await;
+}
+
+/// Enough to compose an email, and no provider.
+fn composing() -> Config {
+    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
+}
+
+/// A weekly three-session series `creator` scheduled from a week out in `relationship_id`,
+/// each session with a move pending from an hour earlier, and its sessions.
+async fn series_with_pending_moves(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+    creator: Id,
+) -> (Model, Vec<coaching_sessions::Model>) {
+    let (series, sessions) = create_with_sessions(
+        db,
+        &Config::default(),
+        relationship_id,
+        creator,
+        days_ahead(7),
+        weekly(3),
+        None,
+    )
+    .await
+    .expect("the series is created");
+    for session in &sessions {
+        coaching_session_pending_reschedule::record_change(
+            db,
+            session.id,
+            Schedule {
+                date: session.date - TimeDelta::hours(1),
+                duration_minutes: session.duration_minutes,
+            },
+            Schedule::from(session),
+            Utc::now().naive_utc(),
+            coaching_session_pending_reschedule::LEASE,
+        )
+        .await
+        .expect("the move is pending");
+    }
+    (series, sessions)
+}
+
+/// Moves `sessions[from]` and every session after it an hour later, as `actor`.
+async fn move_following(
+    db: &DatabaseConnection,
+    config: &Config,
+    series: &Model,
+    sessions: &[coaching_sessions::Model],
+    from: usize,
+    actor: Id,
+) -> Result<Rescheduled, Error> {
+    reschedule_following(
+        db,
+        config,
+        series.id,
+        actor,
+        FollowingReschedule {
+            coaching_session_id: sessions[from].id,
+            start_at: sessions[from].date + TimeDelta::hours(1),
+            duration: None,
+            recurrence: None,
+        },
+    )
+    .await
+}
+
+/// Whether each of `sessions` still has a move pending.
+async fn all_pending(db: &DatabaseConnection, sessions: &[coaching_sessions::Model]) -> Vec<bool> {
+    stream::iter(sessions)
+        .then(|session| pending(db, session.id))
+        .collect()
+        .await
+}
+
+/// A "this and following" reschedule writes both participants' emails, restamps both their
+/// notices on the moved sessions and settles each move, all in its transaction.
+#[tokio::test]
+async fn a_following_reschedule_that_tells_both_stamps_and_settles_every_move() {
+    within_time_limit(async {
+        let db = database().await;
+        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
+        let (series, sessions) = series_with_pending_moves(&db, relationship_id, coach_id).await;
+        let relationship = relationship_of(&db, &sessions[0]).await;
+        let before = all_notices(&db, &sessions).await;
+
+        move_following(&db, &composing(), &series, &sessions, 0, coach_id)
+            .await
+            .expect("the sessions move");
+
+        assert_eq!(
+            emails(&db)
+                .await
+                .iter()
+                .map(|(row, _)| (row.kind.as_str(), row.recipient_user_id))
+                .collect::<Vec<_>>(),
+            [
+                ("series_rescheduled", relationship.coachee_id),
+                ("series_rescheduled", relationship.coach_id),
+            ]
+        );
+        assert_eq!(all_pending(&db, &sessions).await, [false; 3]);
+        for (before, after) in before.iter().zip(all_notices(&db, &sessions).await) {
+            for user_id in [relationship.coach_id, relationship.coachee_id] {
+                assert!(after[&user_id] > before[&user_id], "{user_id} is restamped");
+            }
+        }
+    })
+    .await;
+}
+
+/// A coach who left the organization gets no email, so only the coachee is restamped, and
+/// each move settles: the coach owns the schedule, so the coachee was all it owed.
+#[tokio::test]
+async fn a_following_reschedule_restamps_only_the_participants_it_writes_to() {
+    within_time_limit(async {
+        let db = database().await;
+        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
+        let relationship = coaching_relationship::find_by_id(&db, relationship_id)
+            .await
+            .expect("the relationship reads");
+        let (series, sessions) = series_with_pending_moves(&db, relationship_id, coach_id).await;
+        remove_roles(&db, coach_id, relationship.organization_id).await;
+        let before = all_notices(&db, &sessions).await;
+
+        move_following(&db, &composing(), &series, &sessions, 0, coach_id)
+            .await
+            .expect("the sessions move");
+
+        assert_eq!(all_pending(&db, &sessions).await, [false; 3]);
+        let coachee_id = relationship.coachee_id;
+        for (before, after) in before.iter().zip(all_notices(&db, &sessions).await) {
+            assert!(
+                after[&coachee_id] > before[&coachee_id],
+                "the coachee is restamped"
+            );
+            assert_eq!(
+                after[&coach_id], before[&coach_id],
+                "the coach who left is not"
+            );
+        }
+    })
+    .await;
+}
+
+/// A reschedule that composes no email leaves its moves pending for the sweep's own email,
+/// and stamps nobody.
+#[tokio::test]
+async fn a_following_reschedule_that_composes_no_email_leaves_its_moves_pending() {
+    within_time_limit(async {
+        let db = database().await;
+        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
+        let (series, sessions) = series_with_pending_moves(&db, relationship_id, coach_id).await;
+        let before = all_notices(&db, &sessions).await;
+
+        move_following(&db, &Config::default(), &series, &sessions, 0, coach_id)
+            .await
+            .expect("the sessions move");
+
+        assert!(emails(&db).await.is_empty());
+        assert_eq!(all_pending(&db, &sessions).await, [true; 3]);
+        assert_eq!(all_notices(&db, &sessions).await, before);
+    })
+    .await;
+}
+
+/// The emails are written in the reschedule's transaction, so a failed write refuses the
+/// whole request and changes nothing.
+#[tokio::test]
+async fn a_following_reschedule_whose_emails_fail_to_write_changes_nothing() {
+    within_time_limit(async {
+        let db = database().await;
+        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
+        let (series, sessions) = series_with_pending_moves(&db, relationship_id, coach_id).await;
+        let before = all_notices(&db, &sessions).await;
+        db.execute_unprepared("DROP TABLE email_outbox")
+            .await
+            .expect("the outbox is dropped");
+
+        move_following(&db, &composing(), &series, &sessions, 0, coach_id)
+            .await
+            .expect_err("the write fails");
+
+        assert_eq!(
+            find_by_id(&db, series.id).await.expect("the series reads"),
+            series
+        );
+        assert_eq!(
+            entity_api::coaching_session::find_by_series_id(&db, series.id)
+                .await
+                .expect("the sessions read"),
+            sessions
+        );
+        assert_eq!(all_pending(&db, &sessions).await, [true; 3]);
+        assert_eq!(all_notices(&db, &sessions).await, before);
+    })
+    .await;
+}
+
+/// A move from the first upcoming session reads as the whole series rescheduled; one that
+/// leaves earlier upcoming sessions behind reads as part of it.
+#[tokio::test]
+async fn a_following_reschedule_names_the_whole_series_only_when_nothing_upcoming_stays() {
+    within_time_limit(async {
+        for (from, subject) in [
+            (0, "rescheduled your series"),
+            (1, "changed part of your series"),
+        ] {
+            let db = database().await;
+            let (relationship_id, coach_id) = scheduling_relationship(&db).await;
+            let (series, sessions) =
+                series_with_pending_moves(&db, relationship_id, coach_id).await;
+
+            move_following(&db, &composing(), &series, &sessions, from, coach_id)
+                .await
+                .expect("the sessions move");
+
+            let (_, to_coachee) = emails(&db).await.into_iter().next().expect("an email");
+            assert!(
+                to_coachee.subject.ends_with(subject),
+                "from {from}: {}",
+                to_coachee.subject
+            );
+        }
     })
     .await;
 }
