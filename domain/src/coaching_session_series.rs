@@ -1448,10 +1448,17 @@ mod tests {
 
     /// Where the first statement containing `needle` ran among `statements`.
     fn position(statements: &[Statement], needle: &str) -> usize {
-        statements
-            .iter()
-            .position(|stmt| stmt.sql.contains(needle))
-            .unwrap_or_else(|| panic!("no {needle}: {statements:?}"))
+        first(
+            &statements.iter().map(|stmt| &stmt.sql).collect::<Vec<_>>(),
+            needle,
+        )
+    }
+
+    /// Where the first of `sql` containing `needle` ran.
+    fn first<S: AsRef<str> + std::fmt::Debug>(sql: &[S], needle: &str) -> usize {
+        sql.iter()
+            .position(|q| q.as_ref().contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
     }
 
     /// Asserts `statements` wrote the outbox once, to `to` alone, after every session lock and
@@ -1802,11 +1809,7 @@ mod tests {
             .flat_map(|txn| txn.statements())
             .map(|stmt| stmt.sql.clone())
             .collect();
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let begin = at("BEGIN");
         let sessions_insert = at(r#"INSERT INTO "refactor_platform"."coaching_sessions""#);
         let stamps = at(r#"INSERT INTO "refactor_platform"."coaching_session_notices""#);
@@ -2579,13 +2582,7 @@ mod tests {
             .await
             .expect("the delete succeeds");
 
-        let statements = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .cloned()
-            .collect();
-        (statements, mailbox.recipients())
+        (statements(db), mailbox.recipients())
     }
 
     /// A series delete writes its cancellations after the session locks and the series row,
@@ -2598,11 +2595,7 @@ mod tests {
 
         assert!(sent.is_empty(), "no provider is called");
         let sql = statements.iter().map(|stmt| &stmt.sql).collect::<Vec<_>>();
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let session_locks = sql
             .iter()
             .enumerate()
@@ -2965,11 +2958,7 @@ mod tests {
 
         // Session locks, then the series row, then the leftovers, then their content: the
         // rule is read locked, and nothing can land on a leftover after it is checked.
-        let position = |needle: &str| {
-            sql.iter()
-                .position(|s| s.contains(needle))
-                .unwrap_or_else(|| panic!("no statement with {needle}: {sql:?}"))
-        };
+        let position = |needle: &str| first(&sql, needle);
         let last_advisory_lock = sql
             .iter()
             .rposition(|s| s.contains("pg_advisory_xact_lock"))
@@ -3408,11 +3397,7 @@ mod tests {
 
         assert!(mailbox.recipients().is_empty(), "no provider is called");
         let sql = written_sql(db);
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
+        let at = |needle: &str| first(&sql, needle);
         let session_locks = sql
             .iter()
             .enumerate()
