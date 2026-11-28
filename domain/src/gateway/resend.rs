@@ -9,10 +9,8 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, Serializer};
 use service::config::Config;
 
-use crate::email_composition::calendar_attachment;
 use crate::email_outbox::{Attachment as OutboxAttachment, Mailer, OutgoingEmail, Receipt};
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::gateway::ical::Method;
 
 /// Path appended to the configured base URL when sending emails.
 const SEND_EMAIL_PATH: &str = "/emails";
@@ -169,20 +167,10 @@ pub struct SendEmailRequest {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<TemplateRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
     /// Sent as the `Idempotency-Key` header: Resend delivers one email per key within 24
     /// hours, so a retry after an ambiguous failure cannot send it twice.
     #[serde(skip)]
     pub idempotency_key: Option<String>,
-}
-
-/// A base64-inline email attachment for the Resend payload.
-#[derive(Debug, Serialize, Eq, PartialEq)]
-pub struct Attachment {
-    pub filename: String,
-    pub content_type: String,
-    pub content: String,
 }
 
 /// Builder for constructing SendEmailRequest with fluent API
@@ -191,7 +179,6 @@ pub struct SendEmailRequestBuilder {
     to: Vec<EmailRecipient>,
     template_id: Option<String>,
     variables: HashMap<String, serde_json::Value>,
-    attachments: Vec<Attachment>,
     idempotency_key: Option<String>,
 }
 
@@ -214,7 +201,6 @@ impl SendEmailRequestBuilder {
             to: Vec::new(),
             template_id: None,
             variables: HashMap::new(),
-            attachments: Vec::new(),
             idempotency_key: None,
         }
     }
@@ -265,34 +251,6 @@ impl SendEmailRequestBuilder {
         self
     }
 
-    /// Attach an .ics calendar invite (base64-inline). The content_type carries the iCal
-    /// METHOD so clients treat it as an invite/cancellation.
-    ///
-    /// Filenames are numbered from the second attachment on. An email may carry more than
-    /// one `.ics` (a series reschedule also cancels any standalone event a legacy member
-    /// left behind), and clients key attachments by name, so identically-named parts risk
-    /// being collapsed into one.
-    pub fn add_ics_attachment(mut self, ics_body: &str, method: &Method) -> Self {
-        // Counts the calendar parts specifically, not every attachment, so the numbering
-        // stays correct if a send ever carries an attachment of another kind.
-        let calendar_parts = self
-            .attachments
-            .iter()
-            .filter(|attachment| attachment.filename.ends_with(".ics"))
-            .count();
-        let OutboxAttachment {
-            filename,
-            content_type,
-            content,
-        } = calendar_attachment(calendar_parts, ics_body, method);
-        self.attachments.push(Attachment {
-            filename,
-            content_type,
-            content,
-        });
-        self
-    }
-
     /// Name this email so Resend sends it at most once, however often it is retried.
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.idempotency_key = Some(key.into());
@@ -330,18 +288,11 @@ impl SendEmailRequestBuilder {
             None => None,
         };
 
-        let attachments = if self.attachments.is_empty() {
-            None
-        } else {
-            Some(self.attachments)
-        };
-
         Ok(SendEmailRequest {
             from,
             to: self.to,
             subject: None,
             template,
-            attachments,
             idempotency_key: self.idempotency_key,
         })
     }
@@ -638,8 +589,6 @@ async fn build_auth_headers(config: &Config) -> Result<reqwest::header::HeaderMa
 
 #[cfg(test)]
 mod tests {
-    use base64::engine::general_purpose::STANDARD;
-    use base64::Engine;
     use service::config::Config;
 
     use super::*;
@@ -866,47 +815,6 @@ mod tests {
         assert!(
             format!("{err:?}").contains("Invalid email address"),
             "expected an invalid-email error, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_ics_attachment_request_serializes_base64_and_content_type() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test Recipient")
-            .template_id("t")
-            .add_ics_attachment("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", &Method::Request)
-            .build()
-            .await
-            .unwrap();
-
-        let actual: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert_eq!(actual["attachments"][0]["filename"], "invite.ics");
-        assert_eq!(
-            actual["attachments"][0]["content_type"],
-            "text/calendar; method=REQUEST; charset=UTF-8"
-        );
-        let expected_content = STANDARD.encode("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".as_bytes());
-        assert_eq!(actual["attachments"][0]["content"], expected_content);
-    }
-
-    #[tokio::test]
-    async fn test_ics_attachment_cancel_method_in_content_type() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test Recipient")
-            .template_id("t")
-            .add_ics_attachment("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", &Method::Cancel)
-            .build()
-            .await
-            .unwrap();
-
-        let actual: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert_eq!(
-            actual["attachments"][0]["content_type"],
-            "text/calendar; method=CANCEL; charset=UTF-8"
         );
     }
 

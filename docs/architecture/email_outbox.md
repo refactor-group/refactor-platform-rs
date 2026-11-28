@@ -137,8 +137,8 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    its `*_TEMPLATE_ID`. Sweeps that decide an email is owed (reminders, pending
    reschedules, owed invites) claim, render and enqueue in one transaction. The
    single-session cancellation, session scheduled and session rescheduled emails, the
-   session and series invites the pending reschedule sweep owes, and the series scheduled
-   and cancelled emails have moved. A session or series invite resent on request is
+   session and series invites the pending reschedule sweep owes, and every series email
+   (scheduled, rescheduled and cancelled) have moved. A session or series invite resent on request is
    composed the same way but handed to the `Mailer` directly, since its endpoint still
    reports whether it was delivered.
 3. Once every sender has moved, `gateway::resend::Client::send_email` and the template

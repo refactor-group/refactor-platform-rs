@@ -22,7 +22,6 @@ simplelog = { version = "0.12.2", features = ["paris"] }
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
 tokio = { version = "1.44", features = ["full"] }
-tower = "0.5.1"
 utoipa = { version = "5.5.0", features = ["axum_extras", "uuid", "chrono", "config"] }
 semver = { version = "1.0.23", features = ["serde"] }
 

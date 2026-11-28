@@ -263,8 +263,8 @@ written to the email outbox; without a frontend base URL none composes (see RS2)
 
 Rescheduling a series (`PUT /coaching_session_series/:id`) re-sends the recurring invite to both
 participants with the **same UID** (`<series_id>@myrefactor.com`) and a **bumped `SEQUENCE`**, so the
-recurring calendar event is replaced in place. Uses its own template, configured via
-`--recurring-sessions-rescheduled-email-template-id`.
+recurring calendar event is replaced in place. The email is composed in the backend and written to
+the email outbox in the reschedule's transaction; the outbox sweep sends it about a second later.
 
 Like a single-session edit, the series reschedule **does** short-circuit when nothing changed: a request
 whose rule matches the stored one re-materializes nothing, burns no `SEQUENCE`, and sends no invite
@@ -297,9 +297,11 @@ whose rule matches the stored one re-materializes nothing, burns no `SEQUENCE`, 
 2. **Expect:** no email is sent (there is nothing to invite anyone to), and the reschedule itself still
    succeeds. No crash, no empty invite.
 
-### RS4: Series reschedule with no template configured (sad path)
-1. Run the backend **without** `--recurring-sessions-rescheduled-email-template-id`, then reschedule a series.
-2. **Expect:** the reschedule succeeds and `ical_sequence` bumps; the email fails best-effort and is logged.
+### RS4: Series reschedule with no frontend URL configured (sad path)
+1. Run the backend **without** `--frontend-base-url` (outside production, which refuses to start
+   without it), then reschedule a series.
+2. **Expect:** the reschedule succeeds and `ical_sequence` bumps; no email is written to the outbox, and
+   the skipped email is logged.
 
 ### RS5: Re-submitting an unchanged series rule changes nothing (sad path)
 This is the destructive case: a series reschedule deletes and recreates future sessions, so an

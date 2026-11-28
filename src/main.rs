@@ -28,6 +28,7 @@ use events::EventPublisher;
 use log::*;
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_auth::webhook::svix::Validator as SvixValidator;
+use openssl_sys as _; // vendors OpenSSL for Postgres TLS on Linux
 use service::{config::Config, logging::Logger};
 use std::process;
 use std::sync::Arc;

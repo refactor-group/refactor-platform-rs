@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series cancellation in the one that deletes the series, and the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, and the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -55,6 +55,7 @@ All email sending is **best-effort** — failures never block the primary operat
 
 - **Session scheduled**: Its reads run before the create's transaction; a failed read or render is logged and costs only the email. Only the outbox write can fail the create.
 - **Series scheduled**: Its reads run before the create's transaction. Inside it, after the inserts and notice stamps, each member's email is written with the series invite; the subject names the other participant and the first session's day, and the copy tells the scheduler "You scheduled...". A failed read or render costs only the email; only the outbox write can fail the create.
+- **Series rescheduled**: Its reads run before the reschedule's transaction. Inside it, after the session locks, the series row and the moved or new sessions, each member's email is written with the series invite at its bumped `SEQUENCE` and a `CANCEL` for each legacy member's standalone event it replaced, plus a superseded session-cancelled email per such event for a participant without a series email, in one write; the subject tells the rescheduler "You rescheduled..." for the whole series and "You changed part of..." when earlier upcoming sessions keep their schedule. A "this and following" reschedule also restamps the notice of each participant written to and settles each move that told everyone it owed, in the same transaction. A failed read or render costs only the email; only the outbox write can fail the reschedule.
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Controllers use `if let Err(e) = ... { warn!(...) }`
 - **Welcome email**: Uses `?` propagation for config errors (missing API key/template ID is a deployment issue worth surfacing). HTTP delivery is still fire-and-forget via `tokio::spawn()`.
@@ -65,7 +66,6 @@ Encapsulates config resolution so `send_*` functions don't leak config details t
 
 | Implementor | Env Var |
 |---|---|
-| `RecurringSessionsRescheduled` | `RECURRING_SESSIONS_RESCHEDULED_EMAIL_TEMPLATE_ID` |
 | `ActionAssigned` | `ACTION_ASSIGNED_EMAIL_TEMPLATE_ID` |
 | `AddedToOrganization` | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` |
 | `SessionReminder` | `SESSION_REMINDER_EMAIL_TEMPLATE_ID` |
@@ -82,8 +82,6 @@ Session and series lifecycle emails carry an `invite.ics` attachment, base64-inl
 The anchor timezone is the schedule owner's `users.timezone` (the coach for a coaching relationship; for colleagues, whoever scheduled the session or series), with a real IANA `VTIMEZONE` block spliced in so strict clients render local time rather than floating time. When the zone is UTC or unrecognized, times are emitted as UTC with no `TZID`.
 
 A series keeps the zone it was published in (`rule.timezone`). A save that keeps the stored start, recurrence and duration, for the whole series or for "this and following", changes nothing and keeps that zone, whoever saves it; this holds for coaching too, so a coach who has since changed timezone does not republish an unchanged series in the new zone. Any other change republishes in the schedule owner's zone as it is now.
-
-Single sessions and series use separate templates for both reschedule and cancel. Resend templates have no conditional syntax, and the two paths supply different variables, so one template cannot render both shapes.
 
 A series is a single recurring event with one `UID`, so rescheduling or cancelling one replaces or removes the whole event, including occurrences already in the past. Those sessions remain in the database; only the calendar view of them is lost.
 
@@ -180,11 +178,15 @@ unannounced change, or as soon as the session starts within that cap.
   rows unsent, since a pending row suppresses the session's reminder.
 
 Every other session email stays immediate: creation, this-and-following edits, series
-edits, cancellations, and resends. Creation and cancellation write theirs to the outbox
-in the same transaction. Once one of those reaches the coachee, the pending
-reschedule is settled against the schedule that was sent, under the session's row lock:
-it is dropped if the session still matches, otherwise the newer change stays pending,
-now from what was sent.
+edits, cancellations, and resends. Creation, series edits and cancellation write theirs to
+the outbox in the same transaction. A "this and following" edit settles each move whose
+email was written to everyone it owed in that transaction, under the rows it locked; a move
+it did not tell everyone stays pending for the sweep's own email. A resend that reaches
+everyone it owed settles the pending reschedule against the schedule that was sent, under
+the session's row lock: it is dropped if the session still matches, otherwise the newer
+change stays pending, now from what was sent. An owed series invite settles each upcoming
+session's pending reschedule in its transaction when its one participant was everyone the
+change owed.
 
 ### Invites re-sent after a relationship changes kind
 
@@ -233,7 +235,6 @@ Session dates are stored as UTC. The `format_session_date_time()` helper convert
 |---|---|
 | `RESEND_API_KEY` | API authentication |
 | `WELCOME_EMAIL_TEMPLATE_ID` | Welcome email template |
-| `RECURRING_SESSIONS_RESCHEDULED_EMAIL_TEMPLATE_ID` | Series reschedule template |
 | `ACTION_ASSIGNED_EMAIL_TEMPLATE_ID` | Action assigned template |
 | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` | Added-to-organization template |
 | `SESSION_REMINDER_EMAIL_TEMPLATE_ID` | Upcoming-session reminder template. Unset disables the reminder job |
