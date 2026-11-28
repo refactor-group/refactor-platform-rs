@@ -126,17 +126,29 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
 - **Series scheduled**: the series create writes each member's email in its transaction,
   after the inserts and notice stamps, carrying the series invite (`RRULE`, `SEQUENCE` 0).
   Its dates are the first and last session's own start in the recipient's zone.
+- **Series rescheduled**: a whole reschedule writes each member's email in its transaction,
+  after its session locks, the series row and the new sessions, carrying the series invite
+  at its bumped `SEQUENCE` and a `CANCEL` for each standalone event a legacy member it
+  replaced left. "Before" names the earliest session it replaced. A "this and following"
+  reschedule writes a snapshot of the series as it now stands, plus the series it split from
+  and a `CANCEL` for each override it no longer addresses; it reads as part of the series when
+  the series split or earlier upcoming sessions keep their schedule, else as the whole series.
+  In the same transaction it restamps the notice of each participant written to on the moved
+  sessions and settles each move that told everyone it owed; any other is left for the
+  sweep's own email. Either way a participant without a series email, both when nothing was
+  moved, gets a superseded session-cancelled email per upcoming standalone event, in the same
+  single write.
 - **Owed series invites**: the pending reschedule sweep writes one participant's series
   scheduled email, a snapshot of the series as it stands, in a transaction that bumps the
   series' `SEQUENCE` (taking its row lock), raises its members to it and settles the owed
-  row. Without `FRONTEND_BASE_URL` the row is settled unsent.
+  row, and settles each upcoming session's pending reschedule when that participant was
+  everyone it owed. Without `FRONTEND_BASE_URL` the row is settled unsent.
 - **Resent invites**: `POST /coaching_sessions/{id}/resend_invite` and
   `POST /coaching_session_series/{id}/resend_invite` render the same emails and hand them to
   the `Mailer` at once, so they can still answer whether they were delivered. With no email
   provider they answer 502 without bumping `SEQUENCE`.
-Production refuses to start without `FRONTEND_BASE_URL`, next to the email provider check. The standalone-event cancellations that series edits owe
-still follow the series rescheduled emails, which send after their own transaction, so they
-are enqueued in a transaction of their own right after it until those emails move.
+
+Production refuses to start without `FRONTEND_BASE_URL`, next to the email provider check.
 
 ## Tests
 

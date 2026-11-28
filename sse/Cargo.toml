@@ -10,7 +10,6 @@ events = { path = "../events" }
 # SSE and async
 axum = "0.7.7"
 tokio = { version = "1.44.2", features = ["sync"] }
-async-stream = "0.3"
 async-trait = "0.1.83"
 
 # Concurrency

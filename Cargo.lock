@@ -1495,7 +1495,6 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
- "service",
  "sha2 0.10.9",
  "slugify",
  "tokio",
@@ -1589,7 +1588,6 @@ name = "events"
 version = "1.0.0-beta4"
 dependencies = [
  "async-trait",
- "serde",
  "serde_json",
  "uuid",
 ]
@@ -2836,7 +2834,6 @@ version = "1.0.0-beta4"
 dependencies = [
  "async-trait",
  "chrono",
- "meeting-auth",
  "mockall",
  "serde",
  "serde_json",
@@ -2890,11 +2887,8 @@ name = "migration"
 version = "1.0.0-beta4"
 dependencies = [
  "chrono",
- "entity",
- "entity_api",
  "password-auth",
  "sea-orm-migration",
- "service",
  "tokio",
  "uuid",
 ]
@@ -4737,7 +4731,6 @@ dependencies = [
  "serial_test",
  "simplelog",
  "tokio",
- "tower 0.5.3",
  "utoipa",
  "utoipa-config",
 ]
@@ -5329,7 +5322,6 @@ dependencies = [
 name = "sse"
 version = "1.0.0-beta4"
 dependencies = [
- "async-stream",
  "async-trait",
  "axum",
  "dashmap 6.2.1",

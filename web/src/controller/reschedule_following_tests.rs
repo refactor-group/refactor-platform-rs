@@ -61,10 +61,12 @@ impl Fixture {
         db.append_query_results([rows])
     }
 
-    /// Planned, then the transaction's session locks and its locked re-reads.
-    fn locked(&self, series: &Series, rows: &[Session], locks: usize) -> Call {
+    /// Planned with `members` still holding a role, then the transaction's session locks and
+    /// its locked re-reads.
+    fn locked(&self, series: &Series, rows: &[Session], members: &[Id], locks: usize) -> Call {
         self.planned(series, rows).then(|db| {
-            db.append_exec_results(vec![exec_ok(); 1 + locks])
+            self.still_members(db, members)
+                .append_exec_results(vec![exec_ok(); 1 + locks])
                 .append_query_results([vec![series.clone()]])
                 .append_query_results([rows.to_vec()])
         })
@@ -131,8 +133,11 @@ async fn a_reschedule_that_changes_nothing_returns_the_series_and_its_sessions()
     let series = f.series(start_in(7));
     let rows = f.members(&series);
 
-    let (status, body) =
-        post_json(f.locked(&series, &rows, 2), move_to(&rows[1], rows[1].date)).await;
+    let (status, body) = post_json(
+        f.locked(&series, &rows, &f.both(), 2),
+        move_to(&rows[1], rows[1].date),
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["series"]["id"], json!(series.id));
@@ -152,9 +157,8 @@ async fn leaving_out_a_session_with_content_is_a_409_naming_it() {
     let f = Fixture::new();
     let series = f.series(start_in(7));
     let rows = f.members(&series);
-    let call = f.locked(&series, &rows, 3).then(|db| {
-        f.still_members(db, &f.both())
-            .append_query_results([vec![session_id_row(rows[1].id), session_id_row(rows[2].id)]])
+    let call = f.locked(&series, &rows, &f.both(), 3).then(|db| {
+        db.append_query_results([vec![session_id_row(rows[1].id), session_id_row(rows[2].id)]])
             .append_query_results([vec![session_id_row(rows[2].id)]])
     });
 
@@ -178,9 +182,7 @@ async fn m3_05_a_reschedule_with_a_coachee_no_longer_in_the_organization_is_a_40
     let f = Fixture::new();
     let series = f.series(start_in(7));
     let rows = f.members(&series);
-    let call = f
-        .locked(&series, &rows, 2)
-        .then(|db| f.still_members(db, &[f.coach.id]));
+    let call = f.locked(&series, &rows, &[f.coach.id], 2);
 
     let (status, body) = post_json(
         call,

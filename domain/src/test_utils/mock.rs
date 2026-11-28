@@ -111,8 +111,6 @@ impl Mailbox {
         Config::from_args([
             "test".to_string(),
             "--resend-api-key=test_api_key".to_string(),
-            "--recurring-sessions-rescheduled-email-template-id=series_reschedule_template"
-                .to_string(),
             "--frontend-base-url=https://app.example.com".to_string(),
             "--tiptap-auth-key=test-auth-key".to_string(),
             format!("--tiptap-url={url}"),
@@ -123,16 +121,6 @@ impl Mailbox {
     /// The `to` address of every email sent so far.
     pub(crate) fn recipients(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
-    }
-
-    /// Asserts at least one email went out and every one went to `email` alone.
-    pub(crate) fn assert_only_to(&self, email: &str) {
-        let recipients = self.recipients();
-        assert!(!recipients.is_empty(), "nothing was sent");
-        assert!(
-            recipients.iter().all(|to| to.contains(email)),
-            "only {email} may be mailed: {recipients:?}"
-        );
     }
 }
 

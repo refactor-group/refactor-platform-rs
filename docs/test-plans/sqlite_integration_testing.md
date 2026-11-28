@@ -183,7 +183,11 @@ extractor cannot break one.
   rewrites only that row's date, slot, series and duration, keeps its notes attached, and
   leaves its neighbours alone. The content check flags a session with a note, action,
   agreement or live topic, and nothing else. The series' sessions are walked by date with
-  ties broken by id.
+  ties broken by id. A real reschedule writes both participants' emails, restamps their
+  notice on the moved sessions and settles each move in its transaction; it reads as the
+  whole series only when no earlier upcoming session stays; one that composes no email
+  leaves its moves pending and stamps nobody; and one whose emails fail to write changes
+  nothing.
 - **Working hours on user update** (`domain/src/user_sqlite_tests.rs`): updating only one
   working-hours field keeps the stored other one, and an update whose start would fall
   after the stored end writes nothing, not even the other fields sent with it.
@@ -215,9 +219,9 @@ extractor cannot break one.
 - **Removed members**: moving a session whose coachee left the organization is refused and
   writes nothing, while retitling or deleting it still succeeds
   (`domain/src/coaching_session_update_sqlite_tests.rs`). A "this and following"
-  reschedule that skips a removed coachee settles the moved sessions' pending reschedules
-  without stamping notice, one that reached the coachee settles and stamps it, and a failed
-  send records nothing (`domain/src/coaching_session_series_sqlite_tests.rs`). Accepting a
+  reschedule that skips a coach who left settles the moved sessions' pending reschedules and
+  restamps only the coachee's notice (`domain/src/coaching_session_series_sqlite_tests.rs`).
+  Accepting a
   suggested action assigned to a removed coachee is refused
   (`domain/src/transcript_suggestion/review_sqlite_tests.rs`). The organization
   relationship list reports `participants[].is_member` for each participant, including to
@@ -233,8 +237,11 @@ extractor cannot break one.
 - **Composed cancellations in the outbox** (`domain/src/emails_sqlite_tests.rs`): deleting
   an upcoming session writes both participants' cancellations with the delete, coachee
   first, in the relationship's conversation, each the composed email for its reader; a
-  refused delete writes none; and a reschedule that leaves no future sessions still writes
-  the cancellation of a legacy member's standalone event, outranking its last invite.
+  refused delete writes none; a series reschedule writes both members' emails with it,
+  carrying the bumped invite and a legacy member's `CANCEL`, and a superseded cancellation
+  for a coach who left, and one whose commit fails writes nothing; and a reschedule that
+  leaves no future sessions still writes the cancellation of a legacy member's standalone
+  event, outranking its last invite.
 - **Account delete with coaching history** (`domain/src/user_delete_sqlite_tests.rs`): an
   account in any relationship that has a session is refused with `user_has_coaching_history`
   and the count of such relationships, and nothing is deleted. An account whose relationships
