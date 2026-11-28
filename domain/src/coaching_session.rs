@@ -12,7 +12,9 @@ use crate::coaching_session_hydration::{
 };
 use crate::coaching_session_image;
 use crate::coaching_sessions::Model;
-use crate::emails::{self, Agenda, Calendar, Cancellation, SessionNotice};
+use crate::emails::{
+    self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
+};
 use crate::error::{reason, DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
 use crate::events::{DomainEvent, EventPublisher};
 use crate::gateway::mailer;
@@ -743,6 +745,55 @@ pub(crate) async fn enqueue_owed_invite(
             .await?;
     }
     settle_owed_invite(txn, claimed).await
+}
+
+/// Writes `due`'s reminder to the outbox, keeping its claim, in one transaction that locks the
+/// session as an edit does. A session that moved after the claim has its claim released
+/// instead, for a later tick to decide afresh, and a claim another sweep has since taken, or
+/// a session since deleted, writes nothing. A recipient their relationship does not remind
+/// keeps the claim, and one no longer in the organization has it released, so re-adding them
+/// restores the reminder. A reminder that fails to render or write is an error, so the
+/// caller can release the claim.
+pub(crate) async fn enqueue_reminder(
+    db: &DatabaseConnection,
+    config: &Config,
+    due: &DueReminder,
+) -> Result<(), Error> {
+    let (id, recipient_id, claim_id) = (due.session.id, due.recipient_id, due.claim_id);
+    // Loaded outside the transaction, which then only locks, renders and writes.
+    let notice = match ReminderNotice::load(db, config, &due.session, recipient_id).await? {
+        Reminder::Owed(notice) => notice,
+        Reminder::NotReminded => {
+            info!("[session-reminder] session {id} not sent: user {recipient_id} is not reminded in its relationship");
+            return Ok(());
+        }
+        Reminder::NotAMember => {
+            info!("[session-reminder] session {id} not sent: user {recipient_id} is no longer a member of its organization");
+            return Ok(release_reminder_claim(db, id, recipient_id, claim_id).await?);
+        }
+    };
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    // The edit's row lock, taken before the claim's and the outbox's conversation lock.
+    let locked = match coaching_session::find_by_id_for_update(&txn, id).await {
+        Err(e) if e.error_kind == EntityApiErrorKind::RecordNotFound => return Ok(()),
+        locked => locked?,
+    };
+    if !coaching_session::lock_reminder_claim(&txn, id, recipient_id, claim_id).await? {
+        info!("[session-reminder] another claim took over session {id} for user {recipient_id}");
+        txn.rollback()
+            .await
+            .map_err(entity_api::error::Error::from)?;
+        return Ok(());
+    }
+    if locked.date == due.claimed_for_start {
+        notice.enqueue(&txn, &locked).await?;
+    } else {
+        info!("[session-reminder] session {id} moved after its claim; leaving it to a later tick");
+        release_reminder_claim(&txn, id, recipient_id, claim_id).await?;
+    }
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+    Ok(())
 }
 
 /// Settles `claimed` on `txn` and commits, or rolls back, writing nothing, when another sweep

@@ -1,8 +1,10 @@
 # Manual Test Plan: Upcoming-Session Reminder Emails
 
-Covers the `session-reminder` background sweep: a reminder email sent to the coachee a
-configurable lead time (default 24 hours) ahead of a coaching session, plus the claim
-bookkeeping that keeps it exactly-once across replicas and re-arms it on a reschedule.
+Covers the `session-reminder` background sweep: a composed reminder email written to the
+email outbox for each participant the relationship reminds (a coaching relationship's
+coachee, both colleagues) a configurable lead time (default 24 hours) ahead of a session,
+plus the claim bookkeeping that keeps it exactly-once across replicas and re-arms it on a
+reschedule.
 
 Related: PR #395.
 
@@ -17,7 +19,9 @@ process start rather than one interval later. Each tick:
    never told, so the session is reminded.
 2. Claims them by upserting into `coaching_session_reminders`, keyed
    `(coaching_session_id, user_id)`, storing the session's `date` in `sent_for_start`.
-3. Emails the coachee for each claimed pair, then reports `processed N item(s)`.
+3. For each claimed pair, in one transaction: locks the session, checks the claim still
+   holds, writes the reminder to `email_outbox` and keeps the claim. Then it reports
+   `processed N item(s)`. The `email-outbox` sweep delivers the row within about a second.
 
 The claim is the write itself. The unique index arbitrates between replicas, and the
 `WHERE` on the `DO UPDATE` means an already-current pair is not returned, so a reminder
@@ -27,14 +31,14 @@ Storing the session's start rather than a "sent at" timestamp is what makes a re
 re-arm the reminder: the moved session no longer matches its own claim and falls back
 into scope with no reschedule-path code involved.
 
-Recipients today are coachees only. The table is keyed by recipient so coaches can be
-added later without migrating claimed rows.
+Recipients are the coachee of a coaching relationship and both colleagues of a colleague
+one; the table is keyed by recipient, so each has their own claim.
 
 ## Config
 
 | Variable | Default | Effect |
 |---|---|---|
-| `SESSION_REMINDER_EMAIL_TEMPLATE_ID` | none | Unset disables the job entirely |
+| `FRONTEND_BASE_URL` | none | Unset disables the job entirely: no reminder can be composed |
 | `SESSION_REMINDER_LEAD_HOURS` | `24` | How far ahead the reminder goes out, clamped to >= 1 |
 | `SESSION_REMINDER_POLL_MINUTES` | `15` | Sweep cadence, clamped to >= 1 |
 
@@ -61,7 +65,7 @@ http.server.HTTPServer(('127.0.0.1', 4555), H).serve_forever()
 ```
 
 Touching `/tmp/resend_fail` flips it to failing, which is how the sad paths below force a
-delivery error. A `RESEND_API_KEY` must be present or the client refuses to build; the
+delivery error at the outbox sweep. A `RESEND_API_KEY` must be present or the client refuses to build; the
 mock never checks its value.
 
 ## Setup
@@ -74,7 +78,7 @@ mock never checks its value.
 ```
 RESEND_BASE_URL=http://localhost:4555 \
 RESEND_API_KEY=re_mock_capture_key \
-SESSION_REMINDER_EMAIL_TEMPLATE_ID=tmpl_reminder_mock \
+FRONTEND_BASE_URL=http://localhost:3000 \
 SESSION_REMINDER_LEAD_HOURS=1 \
 SESSION_REMINDER_POLL_MINUTES=1 \
   ./target/debug/refactor_platform_rs -l INFO --port 4001
@@ -98,8 +102,11 @@ DELETE FROM refactor_platform.coaching_session_reminders;
 Seed a session 30 minutes out (inside a 1 hour lead), then wait one tick.
 
 - **Expect** log `[session-reminder] processed 1 item(s)`.
-- **Expect** one capture in `/tmp/resend_capture.jsonl` addressed to the coachee, not the
-  coach, with `template_id` = the configured id.
+- **Expect** one `email_outbox` row of kind `session_reminder`, `subject_key`
+  `coaching_relationship/<relationship id>`, addressed to the coachee, not the coach.
+- **Expect** one capture in `/tmp/resend_capture.jsonl` addressed to the coachee, with no
+  template: a rendered subject `Your coaching session with <coach> is coming up`, `html`
+  and `text` bodies, and no attachment.
 - **Expect** one row in `coaching_session_reminders` whose `user_id` is the coachee and
   whose `sent_for_start` equals the session's `date`.
 
@@ -233,25 +240,27 @@ with `LIMIT 2` against a set of due sessions.
 
 ## Sad paths
 
-### S1. No template id means the job never runs
+### S1. No frontend URL means the job never runs
 
-Restart with `SESSION_REMINDER_EMAIL_TEMPLATE_ID` unset.
+Restart with `FRONTEND_BASE_URL` unset.
 
-- **Expect** startup log `SESSION_REMINDER_EMAIL_TEMPLATE_ID not set` and no
-  `[session-reminder] scheduled every Ns` line.
-- **Expect** no claim rows written and no captures, ever. The feature is dark, not
+- **Expect** one startup warning `[session-reminder] FRONTEND_BASE_URL is not set,
+  reminders disabled` and no `[session-reminder] scheduled every Ns` line.
+- **Expect** no claim rows written and no outbox rows, ever. The feature is dark, not
   broken: nothing else in the app changes behavior.
 
-### S2. A delivery failure releases the claim and retries
+### S2. A delivery failure is the outbox's to retry
 
 `touch /tmp/resend_fail` so the mock returns 500, then seed a session inside the window.
 
-- **Expect** log `[session-reminder] delivery failed for session <id> to user <id>`.
-- **Expect** no claim row left behind. A stamped row would mean the reminder is silently
-  dropped forever.
-- `rm /tmp/resend_fail`, then wait a tick.
-- **Expect** the reminder is sent on the retry, proving one transient Resend failure costs
-  a tick rather than the whole reminder.
+- **Expect** the claim row kept and one `session_reminder` outbox row, which the
+  `email-outbox` sweep retries with backoff.
+- `rm /tmp/resend_fail`, then wait for the outbox backoff.
+- **Expect** the reminder delivered once, and no second outbox row on later reminder ticks.
+
+A failed write to the outbox itself (for example a dropped table) rolls back and releases
+the claim, so the next tick retries it; that path is covered by
+`domain/src/jobs/session_reminder_sqlite_tests.rs::a_failed_write_releases_the_claim_and_writes_nothing`.
 
 ### S3. Deleting a session removes its claim
 
@@ -273,9 +282,9 @@ Seed one session an hour in the past and one starting exactly now.
 Start a second backend on another port against the same database, both with a 1 minute
 cadence, then seed a session inside the window.
 
-- **Expect** exactly one email total across both processes.
+- **Expect** exactly one outbox row and one email total across both processes.
 - **Expect** one claim row. Whichever replica loses the `ON CONFLICT` race gets no row
-  back from `RETURNING` and sends nothing.
+  back from `RETURNING` and writes nothing.
 
 S11 covers the harder half of this: two replicas that both legitimately claim the same
 pair at different starts, where the loser must not undo the winner's work.
@@ -318,47 +327,24 @@ This is the case with the longest exposure if it regresses. Unlike the scheduled
 cancelled emails, which fire once on a user action, the sweep would keep mailing a removed
 member session, coach, and meeting details for every future session indefinitely.
 
-Then the harder half, a removal that lands **after** the claim. A tick claims its whole
-batch up front and then delivers one recipient at a time, so a claim can be minutes old by
-the time its send runs. Make the mock hang (`time.sleep(20)` in `do_POST`), seed two
-sessions inside the window for different coachees, and remove the second coachee from the
-organization while the first send is still in flight.
+Then the harder half, a removal that lands **after** the claim. Membership is read again
+for each claimed pair just before its transaction, so a coachee removed between the claim
+and their turn in the batch is skipped: no outbox row, and their claim row is gone, so
+re-adding them before the session restores their reminder rather than leaving it marked as
+already sent. The log records them as no longer a member, not as a failure. Covered by
+`domain/src/jobs/session_reminder_sqlite_tests.rs::a_recipient_no_longer_a_member_is_skipped_and_released`.
 
-- **Expect** the first coachee is mailed and the second is not.
-- **Expect** the log records the second as skipped, not as a delivery failure.
-- **Expect** the second session's claim row is gone, so re-adding them before the session
-  restores their reminder rather than leaving it marked as already sent.
+### S11. A claim taken over writes nothing
 
-The window cannot be closed completely: any check precedes its send, and no transaction
-spans an outbound HTTP request. The check is the last statement before the request, so the
-exposure is one request rather than one batch. Anything awaited between that check and the
-send widens it again, which is worth watching for in review since no test can catch it.
-
-### S11. A slow send cannot clobber a newer claim
-
-The claim is written before delivery, so a send can still be in flight when the session
-moves and another replica reclaims the pair. Reproducing the interleaving by hand needs
-two replicas and a reschedule landing inside one delivery:
-
-1. Point replica A at the mock Resend and make it hang (add a `time.sleep(20)` to the
-   mock's `do_POST`), so its send stays in flight.
-2. Seed a session inside the window and let replica A claim it.
-3. While A is still sending, reschedule that session.
-4. Start replica B, whose startup sweep claims the pair at the new start and sends.
-5. Let A finish.
-
-- **Expect** exactly two emails total: A's for the old start, B's for the new one.
-- **Expect** the surviving claim row holds the **new** start, the one B sent.
-- **Expect** no third email on any later tick. A finishing last must not write its older
-  start back over B's claim, which would leave the pair due and resend what B already
-  delivered.
-
-Repeat the whole sequence rescheduling **back to the original start** in step 3, so B's
-claim holds the same start A is carrying. The outcome must be identical: ownership is a
-per-claim token, not the start, so a repeated start does not let A match B's claim.
-
-The same applies when A's send *fails*: A must not delete a claim B has since made.
-Repeat with `/tmp/resend_fail` in place for A only, and expect B's claim row to survive.
+Each claimed pair's transaction locks the session, then its claim row by `claim_id`, before
+writing. A claim another replica has since replaced (after a reschedule, say) no longer
+matches, so the older holder writes nothing and leaves the newer claim alone. A moved
+session releases the claim instead of writing, so the next tick decides afresh against the
+current start. Reproducing the interleaving by hand needs two replicas and a reschedule
+landing between one replica's claim and its transaction, which is too narrow to hit
+reliably; it is covered by
+`domain/src/jobs/session_reminder_sqlite_tests.rs::a_claim_taken_over_writes_nothing_and_leaves_the_newer_claim`
+and `::a_session_moved_after_its_claim_writes_nothing_and_releases_it`.
 
 ### S12. A coachee who is only a global SuperAdmin is still reminded
 
@@ -408,9 +394,8 @@ Run the migration's `down`.
 
 ## Automating this
 
-H1 through H5 and S2 through S5 are all reachable from SQL seeding plus log and capture
-assertions. H5 needs the coachee's notice row controlled rather than stamped at insert, so
-seed it explicitly instead of relying on insertion time, so they automate cleanly against the mock Resend. S1, S6, and S7 require a
+H1 through H5 and S2 through S5 are all reachable from SQL seeding plus outbox, log and
+capture assertions. H5 needs the coachee's notice row controlled rather than stamped at
+insert, so seed it explicitly. S1, S6, and S7 require a
 process restart with different env, so they suit a shell-driven matrix rather than an
-in-process test. S8 and S9 need a database that has not had the migration applied. S11 cannot be driven from
-outside the process without the mock-side delay it describes.
+in-process test. S8 and S9 need a database that has not had the migration applied.

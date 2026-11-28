@@ -25,9 +25,6 @@ pub const DEFAULT_RESEND_BASE_URL: &str = "https://api.resend.com";
 /// Default URL path for session-scheduled email links.
 const DEFAULT_SESSION_SCHEDULED_EMAIL_URL_PATH: &str = "/coaching-sessions/{session_id}";
 
-/// Default URL path for action-assigned email links.
-const DEFAULT_ACTION_ASSIGNED_EMAIL_URL_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
-
 /// Default URL path for magic link setup page.
 const DEFAULT_MAGIC_LINK_EMAIL_URL_PATH: &str = "/setup/{token}";
 
@@ -95,7 +92,6 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "welcome_email_template_id",
     "frontend_base_url",
     "session_scheduled_email_url_path",
-    "action_assigned_email_url_path",
     "magic_link_email_url_path",
     "magic_link_expiry_seconds",
     "password_reset_email_template_id",
@@ -103,7 +99,6 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "password_reset_token_expiry_seconds",
     "added_to_organization_email_template_id",
     "added_to_organization_email_url_path",
-    "session_reminder_email_template_id",
     "session_reminder_lead_hours",
     "session_reminder_poll_minutes",
     "session_reschedule_settle_seconds",
@@ -328,14 +323,6 @@ pub struct Config {
     /// Use `{session_id}` as a placeholder for the coaching session ID.
     #[arg(long, env, default_value = "/coaching-sessions/{session_id}")]
     session_scheduled_email_url_path: String,
-    /// URL path template for action-assigned email links.
-    /// Use `{session_id}` as a placeholder for the coaching session ID.
-    #[arg(
-        long,
-        env,
-        default_value = "/coaching-sessions/{session_id}?tab=actions"
-    )]
-    action_assigned_email_url_path: String,
     /// URL path template for magic link setup page.
     /// Use `{token}` as a placeholder for the magic link token.
     #[arg(long, env, default_value = DEFAULT_MAGIC_LINK_EMAIL_URL_PATH)]
@@ -358,10 +345,6 @@ pub struct Config {
     /// Use `{organization_id}` as a placeholder for the organization ID.
     #[arg(long, env, default_value = DEFAULT_ADDED_TO_ORGANIZATION_EMAIL_URL_PATH)]
     added_to_organization_email_url_path: String,
-    /// The Resend template ID for upcoming-session reminder emails.
-    /// Leaving this unset disables the reminder job entirely.
-    #[arg(long, env)]
-    session_reminder_email_template_id: Option<String>,
     /// How far ahead of a session its reminder email goes out, in hours.
     #[arg(long, env, default_value_t = DEFAULT_SESSION_REMINDER_LEAD_HOURS)]
     session_reminder_lead_hours: u64,
@@ -784,10 +767,6 @@ impl Config {
             "session_scheduled_email_url_path",
             &self.session_scheduled_email_url_path,
         );
-        self.debug_field(
-            "action_assigned_email_url_path",
-            &self.action_assigned_email_url_path,
-        );
         self.debug_field("magic_link_email_url_path", &self.magic_link_email_url_path);
         self.debug_field("magic_link_expiry_seconds", &self.magic_link_expiry_seconds);
         self.debug_field(
@@ -809,10 +788,6 @@ impl Config {
         self.debug_field(
             "added_to_organization_email_url_path",
             &self.added_to_organization_email_url_path,
-        );
-        self.debug_field(
-            "session_reminder_email_template_id",
-            &self.session_reminder_email_template_id,
         );
         self.debug_field(
             "session_reminder_lead_hours",
@@ -921,16 +896,6 @@ impl Config {
         }
     }
 
-    /// Returns the URL path template for action-assigned email links.
-    /// Falls back to the default if the configured value is empty.
-    pub fn action_assigned_email_url_path(&self) -> &str {
-        if self.action_assigned_email_url_path.is_empty() {
-            DEFAULT_ACTION_ASSIGNED_EMAIL_URL_PATH
-        } else {
-            &self.action_assigned_email_url_path
-        }
-    }
-
     /// Returns the URL path template for magic link setup page.
     /// Falls back to the default if the configured value is empty.
     pub fn magic_link_email_url_path(&self) -> &str {
@@ -979,14 +944,6 @@ impl Config {
         } else {
             &self.added_to_organization_email_url_path
         }
-    }
-
-    /// Returns the Resend template ID for upcoming-session reminder emails, if configured.
-    ///
-    /// `None` disables the reminder sweep: with no template there is nothing to send,
-    /// and a job that wakes only to log a config error every few minutes is noise.
-    pub fn session_reminder_email_template_id(&self) -> Option<String> {
-        self.session_reminder_email_template_id.clone()
     }
 
     /// Returns how far ahead of a session its reminder is sent.
@@ -1246,8 +1203,8 @@ impl fmt::Display for ApiVersion {
 
 #[cfg(test)]
 mod tests {
-    /// The failure this catches: a reminder configured with the welcome template's id still
-    /// sends, and Resend rejects it for a variable only the welcome template declares.
+    /// The failure this catches: a password reset configured with the welcome template's id
+    /// still sends, and Resend rejects it for a variable only the welcome template declares.
     /// Nothing before the send can tell the two slugs apart.
     #[test]
     fn shared_template_ids_reports_a_slug_pasted_into_the_wrong_variable() {
@@ -1255,7 +1212,7 @@ mod tests {
             .try_get_matches_from([
                 "refactor-platform-rs",
                 "--welcome-email-template-id=welcome-to-refactor",
-                "--session-reminder-email-template-id=welcome-to-refactor",
+                "--password-reset-email-template-id=welcome-to-refactor",
             ])
             .expect("args parse");
 
@@ -1272,7 +1229,7 @@ mod tests {
             shared[0].1,
             vec![
                 "WELCOME_EMAIL_TEMPLATE_ID",
-                "SESSION_REMINDER_EMAIL_TEMPLATE_ID"
+                "PASSWORD_RESET_EMAIL_TEMPLATE_ID"
             ],
             "both variables must be named, since either could be the wrong one"
         );
@@ -1287,7 +1244,7 @@ mod tests {
             .try_get_matches_from([
                 "refactor-platform-rs",
                 "--welcome-email-template-id=welcome-to-refactor",
-                "--session-reminder-email-template-id=upcoming-coaching-session-reminder",
+                "--password-reset-email-template-id=reset-your-password",
             ])
             .expect("args parse");
 

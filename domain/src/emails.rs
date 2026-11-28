@@ -21,7 +21,9 @@ use crate::{
         action::ActionAssigned,
         calendar_attachments, compose,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
-        session::{CancelReason, SessionCancelled, SessionRescheduled, SessionScheduled},
+        session::{
+            CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
+        },
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
     email_outbox::{self, Attachment, Envelope, Mailer, Receipt, Subject},
@@ -97,20 +99,6 @@ fn frontend_base_url(config: &Config) -> Result<String, Error> {
         source: None,
         error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
     })
-}
-
-/// Reuses the scheduled email's URL path: the reminder links to the same session page.
-struct SessionReminder;
-impl EmailNotification for SessionReminder {
-    fn template_id(config: &Config) -> Option<String> {
-        config.session_reminder_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "session reminder"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.session_scheduled_email_url_path().to_owned())
-    }
 }
 
 struct WelcomeEmail;
@@ -370,13 +358,6 @@ pub(crate) async fn send_password_reset_email(
     email_config.client.send_email(email_request).await
 }
 
-/// Format a NaiveDateTime (assumed UTC) in the recipient's timezone.
-/// Falls back to UTC formatting if the timezone string is invalid.
-fn format_session_date_time(date: NaiveDateTime, timezone: &str) -> (String, String) {
-    let When { date, time, .. } = session_when(date, timezone);
-    (date, time)
-}
-
 /// A start (assumed UTC) in the recipient's timezone, as composed emails show it.
 /// Falls back to UTC, marked as such, if the timezone string is invalid.
 fn session_when(date: NaiveDateTime, timezone: &str) -> When {
@@ -401,14 +382,6 @@ where
         day: local.format("%a, %b %-d").to_string(),
         time: format!("{}{zone_suffix}", local.format("%-I:%M %p")),
     }
-}
-
-/// One-line start, e.g. `Tuesday, February 9, 2027 at 4:00 PM`, in the recipient's
-/// timezone. The connector lives inside the value because Resend templates cannot
-/// suppress literal text around a variable.
-fn format_session_when(date: NaiveDateTime, timezone: &str) -> String {
-    let (date_str, time_str) = format_session_date_time(date, timezone);
-    format!("{date_str} at {time_str}")
 }
 
 /// True when an edit changes something the invite carries, so the calendar needs a fresh
@@ -457,13 +430,9 @@ pub(crate) struct Audience<'a> {
 }
 
 /// One addressee of a per-recipient send, plus the other party as that recipient sees them.
-/// These always travel together and are meaningless apart: `other_user_role` labels
-/// `other_user`, not the recipient.
 struct Recipient<'a> {
     user: &'a users::Model,
     other_user: &'a users::Model,
-    /// How the copy refers to the other party.
-    other_user_role: coaching_relationship_kind::Role,
     /// How the copy refers to the session, from the relationship's kind.
     session_label: &'static str,
     /// The plural of `session_label`, for the series copy.
@@ -479,6 +448,20 @@ impl Recipient<'_> {
             session_label: self.session_label,
             session_label_plural: self.session_label_plural,
             organization_name: organization.name.clone(),
+        }
+    }
+
+    /// This recipient's facts in `organization`, carrying `calendar`.
+    fn copy(
+        &self,
+        organization: &organizations::Model,
+        calendar: Vec<Attachment>,
+    ) -> RecipientCopy {
+        RecipientCopy {
+            parties: self.parties(organization),
+            recipient_id: self.user.id,
+            timezone: self.user.timezone.clone(),
+            calendar,
         }
     }
 }
@@ -601,23 +584,6 @@ impl ResolvedEmailConfig {
             template_id,
             session_url_builder,
         })
-    }
-
-    /// Build a full session URL from the resolved base URL and path template.
-    ///
-    /// Returns a config error if this notification type does not support
-    /// session URLs (i.e., its `url_path_template` returned `None`).
-    fn build_session_url(&self, session_id: &Id) -> Result<String, Error> {
-        self.session_url_builder
-            .as_ref()
-            .map(|b| b.build(SESSION_ID_PLACEHOLDER, &session_id.to_string()))
-            .ok_or_else(|| {
-                error!("Cannot build session URL: notification type has no URL template");
-                Error {
-                    source: None,
-                    error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
-                }
-            })
     }
 }
 
@@ -788,7 +754,6 @@ impl<'a> Participants<'a> {
                 Recipient {
                     user: self.coachee,
                     other_user: self.coach,
-                    other_user_role: coach_role,
                     session_label: rules.session_label(),
                     session_label_plural: rules.session_label_plural(),
                 },
@@ -798,7 +763,6 @@ impl<'a> Participants<'a> {
                 Recipient {
                     user: self.coach,
                     other_user: self.coachee,
-                    other_user_role: coachee_role,
                     session_label: rules.session_label(),
                     session_label_plural: rules.session_label_plural(),
                 },
@@ -899,171 +863,6 @@ fn build_session_ics(
         (Some(series_id), Some(_)) => build_occurrence(series_id, description),
         _ => build_standalone(description),
     }
-}
-
-/// Whether a reminder attempt actually mailed anyone.
-///
-/// A skip is not a failure: the recipient is no longer entitled to the session's details,
-/// or their relationship does not remind them, so there is nothing to retry and nothing to
-/// report as broken.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReminderOutcome {
-    Sent,
-    RecipientNoLongerAMember,
-    RecipientNotReminded,
-}
-
-/// Send the upcoming-session reminder to `recipient_id`, the participant the sweep claimed it for.
-///
-/// Unlike the other `notify_*` entry points this returns `Result` rather than swallowing
-/// failures. Its caller is the reminder sweep, not a controller: the sweep has already
-/// claimed the session row and needs the outcome to decide whether to hand that claim
-/// back for a later retry. Logging and discarding the error here would silently drop the
-/// reminder instead.
-///
-/// Only a participant whose seat the relationship's rules remind gets one; for coaching
-/// that is the coachee, since the coach already holds the invite from the scheduled send.
-/// The `coach_*` and `other_user_*` variables name the other participant.
-///
-/// No `.ics` rides along: the calendar event was delivered when the session was
-/// scheduled, and re-sending the same `UID`/`SEQUENCE` pair is a no-op for a calendar
-/// client at best and a duplicate event at worst.
-pub async fn send_session_reminder(
-    db: &DatabaseConnection,
-    config: &Config,
-    session: &coaching_sessions::Model,
-    recipient_id: Id,
-) -> Result<ReminderOutcome, Error> {
-    let relationship =
-        coaching_relationship::find_by_id(db, session.coaching_relationship_id).await?;
-
-    // By seat, not `seat()`: a self-coached coachee also holds the coach seat.
-    let rules = relationship.kind.rules();
-    let Some(seat) = [
-        (Seat::CoachId, relationship.coach_id),
-        (Seat::CoacheeId, relationship.coachee_id),
-    ]
-    .into_iter()
-    .find(|&(seat, user_id)| user_id == recipient_id && rules.is_reminded(seat))
-    .map(|(seat, _)| seat) else {
-        return Ok(ReminderOutcome::RecipientNotReminded);
-    };
-
-    let coach = user::find_by_id_without_roles(db, relationship.coach_id).await?;
-    let coachee = user::find_by_id_without_roles(db, relationship.coachee_id).await?;
-    let organization = organization::find_by_id(db, relationship.organization_id).await?;
-    let [coachee_copy, coach_copy] = Participants {
-        coach: &coach,
-        coachee: &coachee,
-        kind: relationship.kind,
-    }
-    .copies();
-    let (_, to) = match seat {
-        Seat::CoachId => coach_copy,
-        Seat::CoacheeId => coachee_copy,
-    };
-
-    info!(
-        "Initiating session reminder email for session {} (recipient: {})",
-        session.id, to.user.id
-    );
-
-    let email_config = ResolvedEmailConfig::new::<SessionReminder>(config).await?;
-
-    // Deliberately the last statement before the send, and re-checked rather than trusted
-    // from the claim: a tick claims a whole batch up front and delivers one at a time, so
-    // a claim can be minutes old by the time its turn arrives. Anything awaited between
-    // this answer and the request widens the window a revocation can slip through, so
-    // keep the loads above it. The gap that remains, between this answer and Resend
-    // accepting the request, is inherent rather than unfinished: no transaction spans an
-    // outbound call, and holding a lock across one would trade a rare stale email for
-    // pool exhaustion.
-    if !recipient_still_notified(db, &relationship, to.user.id).await? {
-        return Ok(ReminderOutcome::RecipientNoLongerAMember);
-    }
-
-    send_session_reminder_email(&email_config, &to, session, &organization).await?;
-
-    Ok(ReminderOutcome::Sent)
-}
-
-/// Whether this recipient is still in the relationship's notify set.
-///
-/// The notify set is the same rule the relationship's other notifications use, so a
-/// reminder cannot outlive someone's access to the notes and actions they would otherwise
-/// hear about.
-async fn recipient_still_notified(
-    db: &DatabaseConnection,
-    relationship: &coaching_relationships::Model,
-    recipient_id: Id,
-) -> Result<bool, Error> {
-    Ok(notify_member_ids(db, relationship)
-        .await?
-        .contains(&recipient_id))
-}
-
-/// Build and send the reminder to `to.user`, naming the session's other participant.
-async fn send_session_reminder_email(
-    email_config: &ResolvedEmailConfig,
-    to: &Recipient<'_>,
-    session: &coaching_sessions::Model,
-    organization: &organizations::Model,
-) -> Result<(), Error> {
-    let Recipient {
-        user: recipient,
-        other_user: other,
-        other_user_role,
-        session_label,
-        session_label_plural,
-    } = *to;
-    let (session_date, session_time) = format_session_date_time(session.date, &recipient.timezone);
-    let session_duration =
-        crate::duration::Duration::from_minutes_unchecked(session.duration_minutes).to_string();
-
-    let email_request = SendEmailRequestBuilder::new()
-        .from(FROM_ADDRESS)
-        .to_with_name(
-            &recipient.email,
-            format!("{} {}", recipient.first_name, recipient.last_name),
-        )
-        .template_id(&email_config.template_id)
-        .add_variable("first_name", recipient.first_name.as_str())
-        .add_variable("other_user_first_name", other.first_name.as_str())
-        .add_variable("other_user_last_name", other.last_name.as_str())
-        .add_variable("other_user_role", other_user_role.as_str())
-        .add_variable("session_label", session_label)
-        .add_variable("session_label_plural", session_label_plural)
-        .add_variable("organization_name", organization.name.as_str())
-        .add_variable("session_date", session_date.as_str())
-        .add_variable("session_time", session_time.as_str())
-        .add_variable(
-            "session_when",
-            format_session_when(session.date, &recipient.timezone),
-        )
-        .add_variable("session_duration", session_duration.as_str())
-        .add_variable(
-            "session_url",
-            email_config.build_session_url(&session.id)?.as_str(),
-        )
-        // Both omitted rather than blanked when unset, so the template's
-        // `fallback_value` fires instead of rendering an empty line.
-        .add_optional_variable("session_title", session.title.as_deref())
-        .add_optional_variable("meeting_url", session.meeting_url.as_deref())
-        .idempotency_key(reminder_idempotency_key(session, recipient.id))
-        .build()
-        .await?;
-
-    email_config.client.send_email(email_request).await
-}
-
-/// One key per reminder: the job retries a send that timed out after Resend accepted it,
-/// and a moved session needs a new reminder, so the scheduled time is part of the key.
-fn reminder_idempotency_key(session: &coaching_sessions::Model, recipient_id: Id) -> String {
-    format!(
-        "session-reminder/{}/{recipient_id}/{}",
-        session.id,
-        session.date.format("%Y%m%dT%H%M%S")
-    )
 }
 
 /// One key per resent invite: a resend bumps `SEQUENCE`, so each is its own email, while a
@@ -1358,6 +1157,23 @@ impl SessionCopy {
             calendar: self.copy.calendar,
         }
     }
+
+    /// The session-reminder email about `session`, lasting `duration` and opened at `url`.
+    pub(crate) fn reminder(
+        self,
+        session: &coaching_sessions::Model,
+        duration: String,
+        url: String,
+    ) -> SessionReminder {
+        SessionReminder {
+            parties: self.copy.parties,
+            title: session.title.clone(),
+            when: self.when,
+            duration,
+            url,
+            meeting_url: session.meeting_url.clone(),
+        }
+    }
 }
 
 /// The email `email_for` builds for each participant `audience` may reach, coachee first,
@@ -1377,12 +1193,7 @@ fn recipient_envelopes<E: Email>(
         .iter()
         .filter(|(_, to)| audience.member_ids.contains(&to.user.id))
         .filter_map(|(_, to)| {
-            let email = email_for(RecipientCopy {
-                parties: to.parties(organization),
-                recipient_id: to.user.id,
-                timezone: to.user.timezone.clone(),
-                calendar: calendar.to_vec(),
-            });
+            let email = email_for(to.copy(organization, calendar.to_vec()));
             envelope(
                 brand,
                 &email,
@@ -1528,6 +1339,14 @@ impl Calendar<'_> {
     }
 }
 
+/// Where an action-assigned email opens: its session's actions tab.
+const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
+
+/// Whether `config` composes emails, the check every composed email's load makes first.
+pub(crate) fn can_compose(config: &Config) -> bool {
+    Composing::of(config).is_ok()
+}
+
 /// What every composed email needs from config: the brand, and where a session's page is.
 struct Composing {
     brand: Brand,
@@ -1551,6 +1370,14 @@ impl Composing {
                 path_template: path_template.to_owned(),
             },
         })
+    }
+
+    /// How long `session` lasts and where it opens, as its emails show them.
+    fn length_and_link(&self, session: &coaching_sessions::Model) -> (String, String) {
+        (
+            crate::duration::Duration::from_minutes_unchecked(session.duration_minutes).to_string(),
+            self.page.session(session.id),
+        )
     }
 }
 
@@ -1683,7 +1510,7 @@ impl SessionNotice {
         session: &coaching_sessions::Model,
         scheduler_id: Id,
     ) -> impl Fn(SessionCopy) -> SessionScheduled {
-        let (duration, url) = self.length_and_link(session);
+        let (duration, url) = self.composing.length_and_link(session);
         move |copy| copy.scheduled(scheduler_id, duration.clone(), url.clone())
     }
 
@@ -1694,17 +1521,9 @@ impl SessionNotice {
         session: &coaching_sessions::Model,
         announced: NaiveDateTime,
     ) -> impl Fn(SessionCopy) -> SessionRescheduled {
-        let (duration, url) = self.length_and_link(session);
+        let (duration, url) = self.composing.length_and_link(session);
         let previous = (announced != session.date).then_some(announced);
         move |copy| copy.rescheduled(previous, duration.clone(), url.clone())
-    }
-
-    /// How long `session` lasts and where it opens, as its emails show them.
-    fn length_and_link(&self, session: &coaching_sessions::Model) -> (String, String) {
-        (
-            crate::duration::Duration::from_minutes_unchecked(session.duration_minutes).to_string(),
-            self.composing.page.session(session.id),
-        )
     }
 
     /// Renders the email `email_for` builds for each participant this notice reaches, about
@@ -1902,7 +1721,7 @@ impl AssignmentNotice {
             return None;
         }
         async {
-            let composing = Composing::at(config, config.action_assigned_email_url_path())?;
+            let composing = Composing::at(config, ACTION_PAGE_PATH)?;
             // One after another, so assigning holds one pooled connection.
             let parties = InviteParties::load(db, relationship).await?;
             let members = notify_member_ids(db, relationship).await?;
@@ -1981,6 +1800,99 @@ async fn goal_title(db: &DatabaseConnection, id: Option<Id>) -> Option<String> {
         .inspect_err(|e| warn!("Failed to read goal {id:?} for an action assigned email: {e:?}"))
         .ok()?
         .title
+}
+
+/// Whether a claimed reminder is owed, and what it names when it is.
+pub(crate) enum Reminder {
+    Owed(Box<ReminderNotice>),
+    /// Their relationship does not remind them.
+    NotReminded,
+    /// They are no longer in the relationship's organization.
+    NotAMember,
+}
+
+/// What one participant's reminder of a session names, loaded before the transaction that
+/// writes it, so that transaction only renders and writes it.
+pub(crate) struct ReminderNotice {
+    composing: Composing,
+    parties: InviteParties,
+    relationship_id: Id,
+    /// The seat the reminder is for, which picks the copy.
+    seat: Seat,
+}
+
+impl ReminderNotice {
+    /// Loads what `session`'s reminder to `recipient_id` names, or why none is owed. Reads
+    /// nothing when no email can be composed.
+    pub(crate) async fn load(
+        db: &DatabaseConnection,
+        config: &Config,
+        session: &coaching_sessions::Model,
+        recipient_id: Id,
+    ) -> Result<Reminder, Error> {
+        let composing = Composing::of(config)?;
+        let relationship =
+            coaching_relationship::find_by_id(db, session.coaching_relationship_id).await?;
+        let Some(seat) = reminded_seat(&relationship, recipient_id) else {
+            return Ok(Reminder::NotReminded);
+        };
+        if !notify_member_ids(db, &relationship)
+            .await?
+            .contains(&recipient_id)
+        {
+            return Ok(Reminder::NotAMember);
+        }
+        Ok(Reminder::Owed(Box::new(Self {
+            composing,
+            parties: InviteParties::load(db, &relationship).await?,
+            relationship_id: relationship.id,
+            seat,
+        })))
+    }
+
+    /// Writes the reminder of `session`, as the writing transaction holds it, on `txn`, in the
+    /// relationship's conversation. Fails when it does not render, so it is retried.
+    pub(crate) async fn enqueue(
+        &self,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+    ) -> Result<(), Error> {
+        let [(_, coachee), (_, coach)] = self.parties.participants().copies();
+        let to = match self.seat {
+            Seat::CoachId => coach,
+            Seat::CoacheeId => coachee,
+        };
+        let (duration, url) = self.composing.length_and_link(session);
+        let reminder = SessionCopy::of(to.copy(&self.parties.organization, Vec::new()), session)
+            .reminder(session, duration, url);
+        let envelopes = envelope(
+            &self.composing.brand,
+            &reminder,
+            Subject::CoachingRelationship(self.relationship_id),
+            to.user.id,
+        )
+        .into_iter()
+        .collect();
+        write(
+            txn,
+            require_all(&[to.user.id], envelopes, SessionReminder::KIND)?,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// The seat of `relationship` that `user_id` holds and its rules remind, checked by seat
+/// since a self-coached coachee also holds the coach seat.
+fn reminded_seat(relationship: &coaching_relationships::Model, user_id: Id) -> Option<Seat> {
+    let rules = relationship.kind.rules();
+    [
+        (Seat::CoachId, relationship.coach_id),
+        (Seat::CoacheeId, relationship.coachee_id),
+    ]
+    .into_iter()
+    .find(|&(seat, id)| id == user_id && rules.is_reminded(seat))
+    .map(|(seat, _)| seat)
 }
 
 /// A series' upcoming sessions in start order, never empty: what its emails count and date.

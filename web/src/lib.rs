@@ -169,13 +169,8 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
     ));
     scheduler.spawn(email_outbox::Sweep::from_config(&app_state.config).await?);
     scheduler.spawn(email_outbox::Purge);
-    match session_reminder::Sweep::from_config(&app_state.config) {
-        Some(sweep) => {
-            scheduler.spawn(sweep);
-        }
-        None => info!(
-            "SESSION_REMINDER_EMAIL_TEMPLATE_ID not set — upcoming-session reminders disabled"
-        ),
+    if let Some(sweep) = session_reminder::Sweep::from_config(&app_state.config) {
+        scheduler.spawn(sweep);
     }
     match coaching_session_image_purge::Purge::from_config(&app_state.config) {
         Some(purge) => {

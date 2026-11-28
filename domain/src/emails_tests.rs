@@ -132,17 +132,6 @@ fn create_config_with_mock(server_url: &str) -> Config {
     ])
 }
 
-fn create_full_config_with_mock(server_url: &str) -> Config {
-    Config::from_args([
-        "test",
-        "--resend-api-key=test_api_key_123",
-        "--welcome-email-template-id=template_123",
-        "--session-reminder-email-template-id=session_reminder_template_001",
-        "--frontend-base-url=https://app.example.com",
-        &format!("--resend-base-url={server_url}"),
-    ])
-}
-
 /// Both participants' cancellations of `session`, the way a delete builds them.
 fn cancelled_envelopes(
     coach: &users::Model,
@@ -617,12 +606,6 @@ fn colleagues_copies_name_each_other_colleague() {
 
     for (role, to) in participants.copies() {
         assert_eq!(role.as_str(), "colleague", "{}", to.user.email);
-        assert_eq!(
-            to.other_user_role.as_str(),
-            "colleague",
-            "{}",
-            to.user.email
-        );
     }
 }
 
@@ -1429,7 +1412,7 @@ fn test_relationship() -> entity::coaching_relationships::Model {
 #[cfg(feature = "mock")]
 #[tokio::test]
 async fn test_session_cancelled_no_longer_short_circuits_a_legacy_series_member() {
-    let config = create_full_config_with_mock("http://localhost:1");
+    let config = create_config_with_mock("http://localhost:1");
 
     let mut session = create_test_session();
     session.coaching_session_series_id = Some(Id::new_v4());
@@ -1556,7 +1539,7 @@ impl DeleteFixture {
 
         crate::coaching_session::delete(
             &db,
-            &create_full_config_with_mock("http://localhost:1"),
+            &create_config_with_mock("http://localhost:1"),
             self.session.id,
             self.coach.id,
         )
@@ -1682,7 +1665,6 @@ fn action_copy(recipient: &users::Model, other: &users::Model) -> RecipientCopy 
         parties: Recipient {
             user: recipient,
             other_user: other,
-            other_user_role: coaching_relationship_kind::Role::Coach,
             session_label: "coaching session",
             session_label_plural: "coaching sessions",
         }
@@ -1764,81 +1746,6 @@ fn an_action_assigned_copy_names_its_assigner_and_undated_due() {
     assert_eq!(by_other.goal.as_deref(), Some("Grow"));
     assert_eq!(by_other.parties.other.full_name, "Alex Smith");
     assert_eq!(assigned(assignee.id).by, Actor::You);
-}
-
-// ── build_session_url Unit Tests ────────────────────────────────────
-
-/// Helper to construct a `ResolvedEmailConfig` with an optional
-/// `SessionUrlBuilder`, without needing a real Resend client.
-async fn create_test_email_config(
-    server_url: &str,
-    url_builder: Option<SessionUrlBuilder>,
-) -> ResolvedEmailConfig {
-    let config = create_config_with_mock(server_url);
-    ResolvedEmailConfig {
-        client: ResendClient::new(&config).await.unwrap(),
-        template_id: "test_template".to_string(),
-        session_url_builder: url_builder,
-    }
-}
-
-#[tokio::test]
-async fn test_build_session_url_success() {
-    let server = setup_test_server().await;
-    let email_config = create_test_email_config(
-        &server.url(),
-        Some(SessionUrlBuilder {
-            base_url: "https://app.example.com".to_string(),
-            path_template: "/coaching-sessions/{session_id}".to_string(),
-        }),
-    )
-    .await;
-
-    let session_id = Id::new_v4();
-    let result = email_config.build_session_url(&session_id);
-
-    assert!(result.is_ok());
-    assert_eq!(
-        result.unwrap(),
-        format!("https://app.example.com/coaching-sessions/{session_id}")
-    );
-}
-
-#[tokio::test]
-async fn test_build_session_url_custom_path_template() {
-    let server = setup_test_server().await;
-    let email_config = create_test_email_config(
-        &server.url(),
-        Some(SessionUrlBuilder {
-            base_url: "https://app.example.com".to_string(),
-            path_template: "/sessions/{session_id}?tab=actions".to_string(),
-        }),
-    )
-    .await;
-
-    let session_id = Id::new_v4();
-    let result = email_config.build_session_url(&session_id).unwrap();
-
-    assert_eq!(
-        result,
-        format!("https://app.example.com/sessions/{session_id}?tab=actions")
-    );
-}
-
-#[tokio::test]
-async fn test_build_session_url_no_url_builder() {
-    let server = setup_test_server().await;
-    let email_config = create_test_email_config(&server.url(), None).await;
-
-    let result = email_config.build_session_url(&Id::new_v4());
-
-    assert!(result.is_err());
-    if let Err(e) = result {
-        match e.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Config) => {}
-            _ => panic!("Expected Config error, got: {:?}", e.error_kind),
-        }
-    }
 }
 
 // ── Recurring Sessions Scheduled Email Tests ───────────────────────
@@ -3010,242 +2917,81 @@ fn a_stale_override_cancel_addresses_the_occurrence_it_overrode() {
     );
 }
 
-// ── format_session_date_time Unit Tests ────────────────────────────
+// ── session_when Unit Tests ─────────────────────────────────────────
 
-#[test]
-fn test_format_session_date_time_utc() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 4)
+/// 2026-03-04 15:00 UTC.
+fn march_4_at_3pm() -> chrono::NaiveDateTime {
+    NaiveDate::from_ymd_opt(2026, 3, 4)
         .unwrap()
         .and_hms_opt(15, 0, 0)
-        .unwrap();
-    let (date_str, time_str) = format_session_date_time(date, "UTC");
-    assert_eq!(date_str, "Wednesday, March 4, 2026");
-    assert_eq!(time_str, "3:00 PM");
+        .unwrap()
 }
 
 #[test]
-fn test_format_session_date_time_eastern() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 4)
-        .unwrap()
-        .and_hms_opt(15, 0, 0)
-        .unwrap();
-    let (date_str, time_str) = format_session_date_time(date, "America/New_York");
-    assert_eq!(date_str, "Wednesday, March 4, 2026");
-    assert_eq!(time_str, "10:00 AM");
+fn test_session_when_utc() {
+    let when = session_when(march_4_at_3pm(), "UTC");
+    assert_eq!(when.date, "Wednesday, March 4, 2026");
+    assert_eq!(when.time, "3:00 PM");
 }
 
 #[test]
-fn test_format_session_date_time_invalid_timezone_falls_back_to_utc() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 4)
-        .unwrap()
-        .and_hms_opt(15, 0, 0)
-        .unwrap();
-    let (date_str, time_str) = format_session_date_time(date, "Invalid/Timezone");
-    assert_eq!(date_str, "Wednesday, March 4, 2026");
-    assert_eq!(time_str, "3:00 PM UTC");
+fn test_session_when_eastern() {
+    let when = session_when(march_4_at_3pm(), "America/New_York");
+    assert_eq!(when.date, "Wednesday, March 4, 2026");
+    assert_eq!(when.time, "10:00 AM");
 }
 
 #[test]
-fn test_format_session_date_time_date_rolls_over_with_timezone() {
+fn test_session_when_invalid_timezone_falls_back_to_utc() {
+    let when = session_when(march_4_at_3pm(), "Invalid/Timezone");
+    assert_eq!(when.date, "Wednesday, March 4, 2026");
+    assert_eq!(when.time, "3:00 PM UTC");
+}
+
+#[test]
+fn test_session_when_date_rolls_over_with_timezone() {
     // 2026-03-07 23:00 UTC → 2026-03-08 08:00 in Asia/Tokyo (UTC+9)
     let date = NaiveDate::from_ymd_opt(2026, 3, 7)
         .unwrap()
         .and_hms_opt(23, 0, 0)
         .unwrap();
-    let (date_str, time_str) = format_session_date_time(date, "Asia/Tokyo");
-    assert_eq!(date_str, "Sunday, March 8, 2026");
-    assert_eq!(time_str, "8:00 AM");
+    let when = session_when(date, "Asia/Tokyo");
+    assert_eq!(when.date, "Sunday, March 8, 2026");
+    assert_eq!(when.time, "8:00 AM");
 }
 
-/// Full-payload match on the reminder: exact JSON, so it also proves the reminder
-/// carries no `.ics` (the invite already went out with the scheduled email) and that
-/// `session_title` / `meeting_url` are omitted — not blanked — when the session has
-/// neither. Times render in the coachee's zone: 2026-03-04 15:00 UTC is 10:00 AM EST.
-#[tokio::test]
-async fn test_send_session_reminder_email_variables() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "Asia/Tokyo");
+/// A reminder shows the start at the offset the recipient's zone keeps on that day: New
+/// York moves to EDT on 2026-03-08, so 15:00 UTC before it and 14:00 UTC after it are both
+/// 10:00 AM there.
+#[test]
+fn a_reminder_shows_the_start_in_the_recipients_zone_across_a_dst_change() {
     let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "America/New_York");
-    let session = create_test_session();
-    let org = create_test_organization();
+    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
+    let at = |day: u32, hour: u32| {
+        let session = coaching_sessions::Model {
+            date: NaiveDate::from_ymd_opt(2026, 3, day)
+                .unwrap()
+                .and_hms_opt(hour, 0, 0)
+                .unwrap(),
+            ..create_test_session()
+        };
+        let when = SessionCopy::of(action_copy(&coachee, &coach), &session)
+            .reminder(&session, String::new(), String::new())
+            .when;
+        (when.date, when.time)
+    };
 
-    let mock = server
-        .mock("POST", "/emails")
-        // The key reaches Resend, so a retry of this reminder cannot send it twice.
-        .match_header(
-            "idempotency-key",
-            format!(
-                "session-reminder/{}/{}/20260304T150000",
-                session.id, coachee.id
-            )
-            .as_str(),
+    assert_eq!(
+        at(7, 15),
+        (
+            "Saturday, March 7, 2026".to_string(),
+            "10:00 AM".to_string()
         )
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Jane Doe\" <jane@example.com>"],
-            "template": {
-                "id": "session_reminder_template_001",
-                "variables": {
-                    "first_name": "Jane",
-                    "other_user_first_name": "Alex",
-                    "other_user_last_name": "Smith",
-                    "other_user_role": "coach",
-                    "session_label": "coaching session",
-                    "session_label_plural": "coaching sessions",
-                    "organization_name": "Acme Corp",
-                    "session_date": "Wednesday, March 4, 2026",
-                    "session_time": "10:00 AM",
-                    "session_when": "Wednesday, March 4, 2026 at 10:00 AM",
-                    "session_duration": "1 hour",
-                    "session_url": format!("https://app.example.com/coaching-sessions/{}", session.id),
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_msg_reminder"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let email_config = ResolvedEmailConfig::new::<SessionReminder>(&config)
-        .await
-        .unwrap();
-
-    send_session_reminder_email(
-        &email_config,
-        &Recipient {
-            user: &coachee,
-            other_user: &coach,
-            other_user_role: coaching_relationship_kind::Role::Coach,
-            session_label: "coaching session",
-            session_label_plural: "coaching sessions",
-        },
-        &session,
-        &org,
-    )
-    .await
-    .unwrap();
-
-    mock.assert_async().await;
-}
-
-/// The coach is not a recipient. Only one request reaches Resend, and it is addressed
-/// to the coachee — a second send would trip `expect(1)`.
-#[tokio::test]
-async fn test_send_session_reminder_email_goes_only_to_the_coachee() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-            "to": ["\"Jane Doe\" <jane@example.com>"],
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_msg_reminder"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let email_config = ResolvedEmailConfig::new::<SessionReminder>(&config)
-        .await
-        .unwrap();
-
-    send_session_reminder_email(
-        &email_config,
-        &Recipient {
-            user: &coachee,
-            other_user: &coach,
-            other_user_role: coaching_relationship_kind::Role::Coach,
-            session_label: "coaching session",
-            session_label_plural: "coaching sessions",
-        },
-        &create_test_session(),
-        &create_test_organization(),
-    )
-    .await
-    .unwrap();
-
-    mock.assert_async().await;
-}
-
-/// A session that has a title and a meeting link carries both, so the template can
-/// render a join button and name the session.
-#[tokio::test]
-async fn test_send_session_reminder_email_carries_title_and_meeting_url() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let coach = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let session = coaching_sessions::Model {
-        title: Some("Quarterly check-in".to_string()),
-        meeting_url: Some("https://meet.google.com/abc-defg-hij".to_string()),
-        ..create_test_session()
-    };
-
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-            "template": {
-                "variables": {
-                    "session_title": "Quarterly check-in",
-                    "meeting_url": "https://meet.google.com/abc-defg-hij",
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_msg_reminder"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let email_config = ResolvedEmailConfig::new::<SessionReminder>(&config)
-        .await
-        .unwrap();
-
-    send_session_reminder_email(
-        &email_config,
-        &Recipient {
-            user: &coachee,
-            other_user: &coach,
-            other_user_role: coaching_relationship_kind::Role::Coach,
-            session_label: "coaching session",
-            session_label_plural: "coaching sessions",
-        },
-        &session,
-        &create_test_organization(),
-    )
-    .await
-    .unwrap();
-
-    mock.assert_async().await;
-}
-
-/// Config resolution fails before any recipient is contacted when the template is unset,
-/// which is what keeps a misconfigured deploy from sending template-less mail.
-#[tokio::test]
-async fn test_session_reminder_missing_template_id() {
-    let config = Config::from_args([
-        "test",
-        "--resend-api-key=test_api_key_123",
-        "--frontend-base-url=https://app.example.com",
-    ]);
-    assert!(config.session_reminder_email_template_id().is_none());
-
-    let Err(err) = ResolvedEmailConfig::new::<SessionReminder>(&config).await else {
-        panic!("expected a Config error when the reminder template is unset");
-    };
-
-    match err.error_kind {
-        DomainErrorKind::Internal(InternalErrorKind::Config) => {}
-        other => panic!("Expected Config error, got: {other:?}"),
-    }
+    );
+    assert_eq!(
+        at(9, 14),
+        ("Monday, March 9, 2026".to_string(), "10:00 AM".to_string())
+    );
 }
 
 // ───── colleague wording ─────
@@ -3618,7 +3364,7 @@ async fn invite_zone_is_the_series_zone_for_an_occurrence_only() {
 #[cfg(feature = "mock")]
 #[tokio::test]
 async fn occurrence_cancel_uses_the_stored_series_zone() {
-    let config = create_full_config_with_mock("http://localhost:1");
+    let config = create_config_with_mock("http://localhost:1");
     let series = chicago_series();
     let coach = relocated_coach();
     let coachee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
@@ -3776,29 +3522,4 @@ fn snapshot_of_a_stored_late_month_series_still_builds() {
     assert!(ics.contains("RRULE:FREQ=MONTHLY;WKST=MO;COUNT=4"), "{ics}");
     assert!(!ics.contains("EXDATE"), "{ics}");
     assert!(!ics.contains("RECURRENCE-ID"), "{ics}");
-}
-
-#[test]
-fn reminder_idempotency_key_changes_when_the_session_moves() {
-    let session = create_test_session();
-    let recipient_id = Id::new_v4();
-    let moved = coaching_sessions::Model {
-        date: session.date + chrono::Duration::hours(1),
-        ..session.clone()
-    };
-
-    assert_ne!(
-        reminder_idempotency_key(&session, recipient_id),
-        reminder_idempotency_key(&moved, recipient_id)
-    );
-}
-
-#[test]
-fn reminder_idempotency_key_differs_per_recipient() {
-    let session = create_test_session();
-
-    assert_ne!(
-        reminder_idempotency_key(&session, Id::new_v4()),
-        reminder_idempotency_key(&session, Id::new_v4())
-    );
 }

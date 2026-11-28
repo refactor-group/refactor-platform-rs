@@ -167,10 +167,6 @@ pub struct SendEmailRequest {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<TemplateRef>,
-    /// Sent as the `Idempotency-Key` header: Resend delivers one email per key within 24
-    /// hours, so a retry after an ambiguous failure cannot send it twice.
-    #[serde(skip)]
-    pub idempotency_key: Option<String>,
 }
 
 /// Builder for constructing SendEmailRequest with fluent API
@@ -179,7 +175,6 @@ pub struct SendEmailRequestBuilder {
     to: Vec<EmailRecipient>,
     template_id: Option<String>,
     variables: HashMap<String, serde_json::Value>,
-    idempotency_key: Option<String>,
 }
 
 /// Response from Resend's `POST /emails` endpoint.
@@ -201,7 +196,6 @@ impl SendEmailRequestBuilder {
             to: Vec::new(),
             template_id: None,
             variables: HashMap::new(),
-            idempotency_key: None,
         }
     }
 
@@ -233,27 +227,6 @@ impl SendEmailRequestBuilder {
     /// Add a template variable for interpolation by Resend.
     pub fn add_variable<V: TemplateValue>(mut self, key: impl Into<String>, value: V) -> Self {
         self.variables.insert(key.into(), value.into());
-        self
-    }
-
-    /// Add a template variable only when `value` is `Some`.
-    ///
-    /// `None` omits the key from the payload so Resend's template
-    /// `fallback_value` can fire — sending an empty string would defeat it.
-    pub fn add_optional_variable<V: TemplateValue>(
-        mut self,
-        key: impl Into<String>,
-        value: Option<V>,
-    ) -> Self {
-        if let Some(v) = value {
-            self.variables.insert(key.into(), v.into());
-        }
-        self
-    }
-
-    /// Name this email so Resend sends it at most once, however often it is retried.
-    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
-        self.idempotency_key = Some(key.into());
         self
     }
 
@@ -293,7 +266,6 @@ impl SendEmailRequestBuilder {
             to: self.to,
             subject: None,
             template,
-            idempotency_key: self.idempotency_key,
         })
     }
 }
@@ -333,31 +305,23 @@ impl Client {
             request.to.len()
         );
 
-        let posted = self
-            .post(&request, request.idempotency_key.as_deref())
-            .await
-            .map_err(|e| {
-                warn!("Failed to send email request: {e:?}");
-                Error {
-                    source: Some(Box::new(e)),
-                    error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                        "Failed to send email request".to_string(),
-                    )),
-                }
-            })?;
+        let posted = self.post(&request, None).await.map_err(|e| {
+            warn!("Failed to send email request: {e:?}");
+            Error {
+                source: Some(Box::new(e)),
+                error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
+                    "Failed to send email request".to_string(),
+                )),
+            }
+        })?;
 
         match posted {
             Posted::Sent(id) => {
                 info!("Email sent successfully to {to_emails:?}, id: {id:?}");
                 Ok(())
             }
-            Posted::AlreadySent => {
-                info!(
-                    "Email to {to_emails:?} was already sent under idempotency key {:?}",
-                    request.idempotency_key
-                );
-                Ok(())
-            }
+            // Only a post under a key reads a conflict as already sent.
+            Posted::AlreadySent => Ok(()),
             Posted::Refused {
                 status,
                 retry_after,
@@ -879,69 +843,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_client_send_email_sends_the_idempotency_key_as_a_header_only() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("POST", "/emails")
-            .match_header("idempotency-key", "reminder/1")
-            .match_body(mockito::Matcher::PartialJson(
-                serde_json::json!({ "from": "sender@example.com" }),
-            ))
-            .with_status(200)
-            .with_body(r#"{"id":"email_abc"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, mut request) = client_and_request(&server.url()).await;
-        request.idempotency_key = Some("reminder/1".to_string());
-        let body = serde_json::to_value(&request).unwrap();
-        client.send_email(request).await.unwrap();
-
-        mock.assert_async().await;
-        assert!(body.get("idempotency_key").is_none(), "{body}");
-    }
-
-    /// Sends `request` against a server answering 409 with the given Resend error `name`.
-    async fn send_against_conflict(name: &str, key: Option<&str>) -> Result<(), Error> {
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/emails")
-            .with_status(409)
-            .with_body(format!(
-                r#"{{"statusCode":409,"name":"{name}","message":"conflict"}}"#
-            ))
-            .create_async()
-            .await;
-        let (client, mut request) = client_and_request(&server.url()).await;
-        request.idempotency_key = key.map(str::to_string);
-        client.send_email(request).await
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_counts_a_changed_body_under_a_used_key_as_sent() {
-        let result = send_against_conflict("invalid_idempotent_request", Some("reminder/1")).await;
-
-        assert!(result.is_ok(), "{result:?}");
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_without_a_key_keeps_that_conflict_an_error() {
-        let result = send_against_conflict("invalid_idempotent_request", None).await;
-
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_keeps_a_concurrent_request_an_error() {
-        let result =
-            send_against_conflict("concurrent_idempotent_requests", Some("reminder/1")).await;
-
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_without_a_key_omits_the_header() {
+    async fn test_client_send_email_omits_the_idempotency_key_header() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
             .mock("POST", "/emails")
