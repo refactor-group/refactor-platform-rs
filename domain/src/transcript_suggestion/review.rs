@@ -19,6 +19,7 @@ use super::{
 use crate::action::{self, ActionWithAssignees};
 use crate::coaching_relationship::{self, ensure_assignees_are_members};
 use crate::coaching_relationship_kind::Seat;
+use crate::emails::AssignmentNotice;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::status::Status as ActionStatus;
@@ -26,7 +27,7 @@ use crate::transcript_analysis::Status as AnalysisStatus;
 use crate::transcript_export::LabeledSegment;
 use crate::{
     actions, coaching_relationship_kind, coaching_relationships, coaching_session,
-    coaching_sessions, emails, goal, transcript_analysis, transcription, users, Id,
+    coaching_sessions, goal, transcript_analysis, transcription, users, Id,
 };
 
 /// Most suggestions one list returns: a database bound well above what real sessions collect (at
@@ -317,8 +318,9 @@ fn undated_reason(proposal: &ActionProposal, default_due: &DefaultDue) -> Option
 /// Creates the suggested action, applying `edits` when given, and marks the suggestion accepted.
 ///
 /// The accepting user owns the action. Without a due date it gets `default_due`. The action and
-/// the transition commit together, so a suggestion accepted twice creates one action. An assignee
-/// no longer in the organization refuses it with a 409.
+/// the transition commit together, so a suggestion accepted twice creates one action, and with
+/// them each assignee's assignment email. An assignee no longer in the organization refuses it
+/// with a 409.
 pub async fn accept_action(
     db: &DatabaseConnection,
     publisher: &EventPublisher,
@@ -348,6 +350,14 @@ pub async fn accept_action(
         status: ActionStatus::NotStarted,
         ..proposed.action
     };
+    let notice = AssignmentNotice::of(
+        db,
+        config,
+        &relationship,
+        model.goal_id,
+        &proposed.assignee_ids,
+    )
+    .await;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let created = entity_api::action::create_with_assignees(
@@ -373,13 +383,17 @@ pub async fn accept_action(
             .map_err(entity_api::error::Error::from)?;
         return Err(conflict("Only a pending suggestion can be accepted."));
     }
+    AssignmentNotice::enqueue(
+        notice.as_ref(),
+        &txn,
+        &created.action,
+        &created.assignee_ids,
+        user.id,
+    )
+    .await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     action::publish_action_changed(db, publisher, &created, true).await;
-    if created.has_assignees() {
-        emails::notify_action_assigned(db, config, &created.assignee_ids, user, &created.action)
-            .await;
-    }
     notify::<Actions>(db, publisher, suggestion.coaching_session_id).await;
     Ok(created)
 }

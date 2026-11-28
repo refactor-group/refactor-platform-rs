@@ -29,6 +29,7 @@ domain/src/email_composition/
   mod.rs       Email, compose, Brand, Person, When, Parties, Actor, templates!
   session.rs   SessionScheduled, SessionRescheduled, SessionCancelled, SessionReminder
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
+  action.rs    ActionAssigned
 ```
 
 Each email is a struct of facts already formatted for its recipient: dates in their zone,
@@ -143,6 +144,14 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   series' `SEQUENCE` (taking its row lock), raises its members to it and settles the owed
   row, and settles each upcoming session's pending reschedule when that participant was
   everyone it owed. Without `FRONTEND_BASE_URL` the row is settled unsent.
+- **Action assigned**: the action create, the assignee update and the suggestion accept each
+  write the email of every assignee they add who is still a member, in their transaction
+  after the action and its assignees. An `AssignmentNotice` loads the parties, who is still a
+  member and the goal's title before the transaction; inside it each copy is rendered from
+  the action as written, its due date in the assignee's zone, and links to the session's
+  actions tab (`ACTION_ASSIGNED_EMAIL_URL_PATH`). The copy names who assigned it, or tells an
+  assignee who assigned it to themselves "You assigned yourself an action". It carries no
+  calendar part.
 - **Resent invites**: `POST /coaching_sessions/{id}/resend_invite` and
   `POST /coaching_session_series/{id}/resend_invite` render the same emails and hand them to
   the `Mailer` at once, so they can still answer whether they were delivered. With no email
@@ -152,9 +161,9 @@ Production refuses to start without `FRONTEND_BASE_URL`, next to the email provi
 
 ## Tests
 
-- `email_composition/session_tests.rs`, `series_tests.rs`: one snapshot of the subject,
-  preheader and text per email and per branch that changes its copy, plus a test per
-  optional fact shown both ways.
+- `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`: one snapshot
+  of the subject, preheader and text per email and per branch that changes its copy, plus a
+  test per optional fact shown both ways.
 - `email_composition/tests.rs`: one HTML snapshot (the session-scheduled email) as the
   layout's contract; escaping of user text; every HTML link present in the text; what
   `compose` addresses and attaches; the inlined stylesheet keeping its `@media` rules.

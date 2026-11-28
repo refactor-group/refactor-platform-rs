@@ -11,7 +11,9 @@ use mockito::{Matcher, Mock, Server, ServerGuard};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
+use crate::action::Reassignment;
 use crate::coaching_session::{Frequency, Recurrence};
+use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::error::ExternalErrorKind;
 use crate::events::EventPublisher;
@@ -27,7 +29,6 @@ fn sending(server: &ServerGuard) -> Config {
     Config::from_args([
         "test",
         "--resend-api-key=test_api_key",
-        "--action-assigned-email-template-id=action_assigned_tpl",
         "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={}", server.url()),
         "--tiptap-auth-key=test-auth-key",
@@ -1166,41 +1167,252 @@ async fn a_series_create_whose_commit_fails_writes_no_invite() {
     .await;
 }
 
-/// MAIL-11: an action assigned to both participants mails only the one holding a role.
-#[tokio::test]
-async fn action_assigned_reaches_only_an_assignee_holding_a_role() {
-    within_time_limit(async {
-        let (db, seeded) = seeded_with(Members::CoachOnly).await;
-        let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
-        let now = Utc::now().fixed_offset();
-        let action = actions::Model {
+/// Creates an action in `seeded`'s session as its coach, assigned to `assignees`, serving
+/// `goal_id`, due at `due_by`.
+async fn create_action(
+    db: &DatabaseConnection,
+    seeded: &Seeded,
+    assignees: &[Id],
+    goal_id: Option<Id>,
+    due_by: Option<chrono::DateTime<chrono::FixedOffset>>,
+) -> Result<crate::action::ActionWithAssignees, Error> {
+    let now = Utc::now().fixed_offset();
+    crate::action::create_with_assignees(
+        db,
+        &EventPublisher::new(),
+        &composing(),
+        &seeded.relationship,
+        actions::Model {
             id: Id::new_v4(),
             coaching_session_id: seeded.session.id,
-            goal_id: None,
+            goal_id,
             user_id: seeded.coach.id,
             body: Some("Write it down".into()),
-            due_by: None,
+            due_by,
             status: entity::status::Status::NotStarted,
             status_changed_at: now,
             created_at: now,
             updated_at: now,
-        };
+        },
+        &seeded.coach,
+        Some(assignees.to_vec()),
+    )
+    .await
+}
 
-        notify_action_assigned(
+/// Creating an action writes each assignee's email with the create, coachee first, in their
+/// relationship's conversation, each naming its reader's due day, the goal and who assigned it.
+#[tokio::test]
+async fn creating_an_action_writes_each_assignees_email_with_the_create() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let goal_id = seed_goal(
             &db,
-            &sending(&server),
-            &[seeded.coach.id, seeded.coachee.id],
-            &seeded.coach,
-            &action,
+            seeded.relationship.id,
+            seeded.session.id,
+            seeded.coach.id,
         )
         .await;
+        let goal_title = goal::find_by_id(&db, goal_id)
+            .await
+            .expect("the goal reads")
+            .title;
+        let organization = organization::find_by_id(&db, seeded.relationship.organization_id)
+            .await
+            .expect("the organization reads");
+        let due_by = (Utc::now() + TimeDelta::days(3)).fixed_offset();
+
+        create_action(
+            &db,
+            &seeded,
+            &[seeded.coach.id, seeded.coachee.id],
+            Some(goal_id),
+            Some(due_by),
+        )
+        .await
+        .expect("the action is created");
+
+        let rows = outbox(&db).await;
+        let conversation = |user: Id| Subject::User(user).key();
+        assert_eq!(
+            rows.iter()
+                .map(|(row, _)| (
+                    row.kind.as_str(),
+                    row.subject_key.as_str(),
+                    row.recipient_user_id
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "action_assigned",
+                    conversation(seeded.coachee.id).as_str(),
+                    seeded.coachee.id
+                ),
+                (
+                    "action_assigned",
+                    conversation(seeded.coach.id).as_str(),
+                    seeded.coach.id
+                ),
+            ]
+        );
+        let brand = Brand::from_config(&composing()).expect("the brand is configured");
+        for ((_, stored), (reader, other, by)) in rows.iter().zip([
+            (&seeded.coachee, &seeded.coach, Actor::Other),
+            (&seeded.coach, &seeded.coachee, Actor::You),
+        ]) {
+            let expected = compose(
+                &ActionAssigned {
+                    parties: Parties {
+                        recipient: Person::from(reader),
+                        other: Person::from(other),
+                        session_label: "coaching session",
+                        session_label_plural: "coaching sessions",
+                        organization_name: organization.name.clone(),
+                    },
+                    by,
+                    body: "Write it down".into(),
+                    due: Some(session_when(due_by.naive_utc(), &reader.timezone)),
+                    goal: goal_title.clone(),
+                    url: format!(
+                        "https://app.example.com/coaching-sessions/{}?tab=actions",
+                        seeded.session.id
+                    ),
+                },
+                &brand,
+            )
+            .expect("the expected email composes");
+            assert!(
+                *stored == expected,
+                "{} got a different email",
+                reader.email
+            );
+        }
+    })
+    .await;
+}
+
+/// MAIL-11: an action assigned to both participants writes an email only for the one holding
+/// a role.
+#[tokio::test]
+async fn an_assignee_holding_no_role_gets_no_action_assigned_email() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::CoachOnly).await;
+
+        create_action(
+            &db,
+            &seeded,
+            &[seeded.coach.id, seeded.coachee.id],
+            None,
+            None,
+        )
+        .await
+        .expect("the action is created");
 
         assert_eq!(
-            sent.addressees(),
-            BTreeSet::from([seeded.coach.email.clone()])
+            outbox_kinds(&db).await,
+            [(seeded.coach.email.clone(), "action_assigned".to_string())]
         );
+    })
+    .await;
+}
+
+/// An update writes emails only for the assignees it adds, with the update.
+#[tokio::test]
+async fn updating_an_action_writes_emails_only_for_the_assignees_it_adds() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let created = create_action(&db, &seeded, &[seeded.coach.id], None, None)
+            .await
+            .expect("the action is created");
+
+        crate::action::update_with_assignees(
+            &db,
+            &EventPublisher::new(),
+            &composing(),
+            created.action.id,
+            created.action.clone(),
+            &seeded.coach,
+            Some(Reassignment {
+                relationship: &seeded.relationship,
+                assignee_ids: vec![seeded.coach.id, seeded.coachee.id],
+            }),
+        )
+        .await
+        .expect("the action is updated");
+
+        assert_eq!(
+            outbox_kinds(&db).await,
+            [
+                (seeded.coach.email.clone(), "action_assigned".to_string()),
+                (seeded.coachee.email.clone(), "action_assigned".to_string()),
+            ]
+        );
+    })
+    .await;
+}
+
+/// An update repeating an action's assignees writes no email: who was added is read under the
+/// action's row lock.
+#[tokio::test]
+async fn updating_an_action_with_the_assignees_it_has_writes_no_email() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let assignees = vec![seeded.coach.id, seeded.coachee.id];
+        let created = create_action(&db, &seeded, &assignees, None, None)
+            .await
+            .expect("the action is created");
+        let written = outbox(&db).await.len();
+
+        crate::action::update_with_assignees(
+            &db,
+            &EventPublisher::new(),
+            &composing(),
+            created.action.id,
+            created.action.clone(),
+            &seeded.coach,
+            Some(Reassignment {
+                relationship: &seeded.relationship,
+                assignee_ids: assignees.clone(),
+            }),
+        )
+        .await
+        .expect("the action is updated");
+
+        assert_eq!(outbox(&db).await.len(), written);
+    })
+    .await;
+}
+
+/// An action create whose commit fails, after its emails are written, leaves no email and no
+/// action: the commit is refused by a foreign key the action insert breaks, which SQLite
+/// checks only at commit.
+#[tokio::test]
+async fn an_action_create_whose_commit_fails_writes_no_email() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        for statement in [
+            "CREATE TABLE refactor_platform.commit_guard_parent (id TEXT PRIMARY KEY)",
+            "CREATE TABLE refactor_platform.commit_guard (parent_id TEXT \
+             REFERENCES commit_guard_parent (id) DEFERRABLE INITIALLY DEFERRED)",
+            "CREATE TEMP TRIGGER an_action_fails_the_commit \
+             AFTER INSERT ON refactor_platform.actions \
+             BEGIN INSERT INTO commit_guard VALUES ('missing'); END",
+        ] {
+            db.execute_unprepared(statement)
+                .await
+                .expect("the commit guard is created");
+        }
+
+        create_action(&db, &seeded, &[seeded.coachee.id], None, None)
+            .await
+            .expect_err("the commit fails");
+
+        assert!(outbox(&db).await.is_empty());
+        assert!(actions::Entity::find()
+            .all(&db)
+            .await
+            .expect("the actions read")
+            .is_empty());
     })
     .await;
 }

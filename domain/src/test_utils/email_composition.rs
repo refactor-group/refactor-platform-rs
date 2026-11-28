@@ -3,9 +3,9 @@
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::{
-    calendar_attachments, compose, Actor, Bodies, Brand, Email, Parties, Person, SeriesCancelled,
-    SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled,
-    SessionScheduled, When,
+    calendar_attachments, compose, ActionAssigned, Actor, Bodies, Brand, Email, Parties, Person,
+    SeriesCancelled, SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder,
+    SessionRescheduled, SessionScheduled, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -148,6 +148,17 @@ pub(crate) fn series_rescheduled_from_session() -> SeriesRescheduled {
     }
 }
 
+pub(crate) fn action_assigned() -> ActionAssigned {
+    ActionAssigned {
+        parties: parties(),
+        by: Actor::Other,
+        body: "Draft the hiring plan".into(),
+        due: Some(march_4()),
+        goal: Some("Grow the team".into()),
+        url: format!("{SESSION_URL}?tab=actions"),
+    }
+}
+
 /// Every kind's sample, and the series reschedule from one session on, composed with
 /// `brand`, beside its name.
 pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
@@ -166,6 +177,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
             compose(&series_rescheduled_from_session(), brand).expect("the sample composes"),
         ),
         composed(&series_cancelled(), brand),
+        composed(&action_assigned(), brand),
     ]
 }
 

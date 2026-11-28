@@ -1,0 +1,19 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Action assigned{% endblock %}
+
+{% block content -%}
+{% match email.by -%}
+{% when Actor::You -%}
+You assigned yourself an action.
+{% when Actor::Other -%}
+{{ email.parties.other.full_name }} assigned you an action.
+{% endmatch %}
+Action: {{ email.body }}
+Due: {% if let Some(due) = email.due %}{{ due.date }}{% else %}No due date{% endif %}
+{% if let Some(goal) = email.goal -%}
+Goal: {{ goal }}
+{% endif %}
+View action:
+{{ email.url }}
+{%- endblock %}

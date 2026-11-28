@@ -137,7 +137,6 @@ fn create_full_config_with_mock(server_url: &str) -> Config {
         "test",
         "--resend-api-key=test_api_key_123",
         "--welcome-email-template-id=template_123",
-        "--action-assigned-email-template-id=action_template_789",
         "--session-reminder-email-template-id=session_reminder_template_001",
         "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={server_url}"),
@@ -1677,246 +1676,94 @@ async fn test_a_scheduled_notice_without_a_frontend_reads_nothing() {
 
 // ── Action Assigned Email Tests ────────────────────────────────────
 
-#[tokio::test]
-async fn test_send_action_assigned_email_success() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let assignee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let session_id = Id::new_v4();
-    let org = create_test_organization();
-
-    let session_url = format!("https://app.example.com/coaching-sessions/{session_id}?tab=actions");
-    let due_by: DateTime<FixedOffset> = NaiveDate::from_ymd_opt(2026, 3, 7)
-        .unwrap()
-        .and_hms_opt(17, 0, 0)
-        .unwrap()
-        .and_utc()
-        .fixed_offset();
-
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Jane Doe\" <jane@example.com>"],
-            "template": {
-                "id": "action_template_789",
-                "variables": {
-                    "first_name": "Jane",
-                    "action_body": "Read chapters 3-5 of Radical Candor",
-                    "due_date": "Saturday, March 7, 2026",
-                    "assigner_first_name": "Alex",
-                    "assigner_last_name": "Smith",
-                    "organization_name": "Acme Corp",
-                    "goal": "Improve communication",
-                    "session_url": session_url,
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let ctx = ActionEmailContext {
-        action_body: "Read chapters 3-5 of Radical Candor",
-        due_by: Some(due_by),
-        session_id,
-        organization: &org,
-        goal: Some("Improve communication"),
-    };
-
-    let result = send_action_assigned_email(&config, &[assignee], &assigner, &ctx).await;
-    assert!(result.is_ok());
-}
-
-#[tokio::test]
-async fn test_send_action_assigned_email_no_due_date() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let assignee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let session_id = Id::new_v4();
-    let org = create_test_organization();
-
-    let session_url = format!("https://app.example.com/coaching-sessions/{session_id}?tab=actions");
-
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Jane Doe\" <jane@example.com>"],
-            "template": {
-                "id": "action_template_789",
-                "variables": {
-                    "first_name": "Jane",
-                    "action_body": "Follow up with team",
-                    "due_date": "No due date set",
-                    "assigner_first_name": "Alex",
-                    "assigner_last_name": "Smith",
-                    "organization_name": "Acme Corp",
-                    "session_url": session_url,
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let ctx = ActionEmailContext {
-        action_body: "Follow up with team",
-        due_by: None,
-        session_id,
-        organization: &org,
-        goal: None,
-    };
-
-    let result = send_action_assigned_email(&config, &[assignee], &assigner, &ctx).await;
-    assert!(result.is_ok());
-}
-
-#[tokio::test]
-async fn test_send_action_assigned_email_multiple_assignees() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
-
-    let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let assignee1 = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let assignee2 = create_test_user_with("Bob", "Jones", "bob@example.com", "UTC");
-    let session_id = Id::new_v4();
-    let org = create_test_organization();
-
-    let session_url = format!("https://app.example.com/coaching-sessions/{session_id}?tab=actions");
-
-    // Each assignee must get their OWN email with their OWN first_name and
-    // recipient address. Body-match per recipient so a regression that sends
-    // both emails to the same person (or with swapped variables) fails here.
-    let _mock_jane = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Jane Doe\" <jane@example.com>"],
-            "template": {
-                "id": "action_template_789",
-                "variables": {
-                    "first_name": "Jane",
-                    "action_body": "Complete the survey",
-                    "due_date": "No due date set",
-                    "assigner_first_name": "Alex",
-                    "assigner_last_name": "Smith",
-                    "organization_name": "Acme Corp",
-                    "session_url": session_url.clone(),
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let _mock_bob = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Bob Jones\" <bob@example.com>"],
-            "template": {
-                "id": "action_template_789",
-                "variables": {
-                    "first_name": "Bob",
-                    "action_body": "Complete the survey",
-                    "due_date": "No due date set",
-                    "assigner_first_name": "Alex",
-                    "assigner_last_name": "Smith",
-                    "organization_name": "Acme Corp",
-                    "session_url": session_url.clone(),
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let ctx = ActionEmailContext {
-        action_body: "Complete the survey",
-        due_by: None,
-        session_id,
-        organization: &org,
-        goal: None,
-    };
-
-    let result =
-        send_action_assigned_email(&config, &[assignee1, assignee2], &assigner, &ctx).await;
-    assert!(result.is_ok());
-}
-
-#[tokio::test]
-async fn test_send_action_assigned_email_missing_template_id() {
-    let server = setup_test_server().await;
-    let config = Config::from_args([
-        "test",
-        "--resend-api-key=test_api_key_123",
-        &format!("--resend-base-url={}", server.url()),
-        "--frontend-base-url=https://app.example.com",
-    ]);
-
-    let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let assignee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
-    let session_id = Id::new_v4();
-    let org = create_test_organization();
-
-    let ctx = ActionEmailContext {
-        action_body: "Some action",
-        due_by: None,
-        session_id,
-        organization: &org,
-        goal: None,
-    };
-
-    let result = send_action_assigned_email(&config, &[assignee], &assigner, &ctx).await;
-
-    assert!(result.is_err());
-    if let Err(e) = result {
-        match e.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Config) => {}
-            _ => panic!("Expected Config error, got: {:?}", e.error_kind),
+/// `recipient`'s copy of an action-assigned email, with `other` as the other participant.
+fn action_copy(recipient: &users::Model, other: &users::Model) -> RecipientCopy {
+    RecipientCopy {
+        parties: Recipient {
+            user: recipient,
+            other_user: other,
+            other_user_role: coaching_relationship_kind::Role::Coach,
+            session_label: "coaching session",
+            session_label_plural: "coaching sessions",
         }
+        .parties(&create_test_organization()),
+        recipient_id: recipient.id,
+        timezone: recipient.timezone.clone(),
+        calendar: Vec::new(),
     }
 }
 
-#[tokio::test]
-async fn test_send_action_assigned_email_empty_assignees_sends_nothing() {
-    let mut server = setup_test_server().await;
-    let config = create_full_config_with_mock(&server.url());
+/// An action due at `due_by`, with `body`.
+fn action_due(body: &str, due_by: Option<DateTime<chrono::FixedOffset>>) -> actions::Model {
+    let now = Utc::now().fixed_offset();
+    actions::Model {
+        id: Id::new_v4(),
+        coaching_session_id: Id::new_v4(),
+        goal_id: None,
+        user_id: Id::new_v4(),
+        body: Some(body.into()),
+        due_by,
+        status: crate::status::Status::NotStarted,
+        status_changed_at: now,
+        created_at: now,
+        updated_at: now,
+    }
+}
 
+/// A due date is the assignee's calendar day, at the offset their zone keeps on that day:
+/// New York moves to EDT at 2026-03-08 07:00 UTC, so 04:30 UTC is still the 7th before it
+/// and already the 9th's 00:30 after it, whatever offset the due date was stored with.
+#[test]
+fn an_action_is_due_on_the_assignees_own_day_across_a_dst_change() {
+    let assignee = create_test_user_with("Jane", "Doe", "jane@example.com", "America/New_York");
     let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let session_id = Id::new_v4();
-    let org = create_test_organization();
-
-    // Expect exactly zero calls — no assignees means no emails
-    let _mock = server
-        .mock("POST", "/emails")
-        .expect(0)
-        .create_async()
-        .await;
-
-    let ctx = ActionEmailContext {
-        action_body: "Some action",
-        due_by: None,
-        session_id,
-        organization: &org,
-        goal: None,
+    let due_on = |stored: &str| {
+        let due_by = DateTime::parse_from_rfc3339(stored).expect("a valid due date");
+        action_copy(&assignee, &assigner)
+            .action_assigned(
+                &action_due("Read", Some(due_by)),
+                assigner.id,
+                None,
+                String::new(),
+            )
+            .due
+            .map(|due| due.date)
     };
 
-    let result = send_action_assigned_email(&config, &[], &assigner, &ctx).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        due_on("2026-03-08T04:30:00+00:00").as_deref(),
+        Some("Saturday, March 7, 2026")
+    );
+    assert_eq!(
+        due_on("2026-03-09T00:30:00-04:00").as_deref(),
+        Some("Monday, March 9, 2026")
+    );
+}
+
+/// An undated action has no due date, and the copy names who assigned it as its reader sees
+/// them.
+#[test]
+fn an_action_assigned_copy_names_its_assigner_and_undated_due() {
+    let assignee = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
+    let assigner = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
+    let action = action_due("Read", None);
+
+    let assigned = |by: Id| {
+        action_copy(&assignee, &assigner).action_assigned(
+            &action,
+            by,
+            Some("Grow".into()),
+            "https://app.example.com/s".into(),
+        )
+    };
+
+    let by_other = assigned(assigner.id);
+    assert_eq!(by_other.by, Actor::Other);
+    assert_eq!(by_other.due, None);
+    assert_eq!(by_other.body, "Read");
+    assert_eq!(by_other.goal.as_deref(), Some("Grow"));
+    assert_eq!(by_other.parties.other.full_name, "Alex Smith");
+    assert_eq!(assigned(assignee.id).by, Actor::You);
 }
 
 // ── build_session_url Unit Tests ────────────────────────────────────

@@ -1,0 +1,30 @@
+---
+source: domain/src/email_composition/action_tests.rs
+expression: "copy(&ActionAssigned { by: Actor::You, ..action_assigned() })"
+---
+Subject: You assigned yourself an action
+Preheader: Due Wednesday, March 4, 2026.
+
+Action assigned
+
+Hi Jane,
+
+You assigned yourself an action.
+
+Action: Draft the hiring plan
+Due: Wednesday, March 4, 2026
+Goal: Grow the team
+
+View action:
+https://app.example.com/coaching-sessions/1?tab=actions
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

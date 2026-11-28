@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, and the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, and the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -10,7 +10,7 @@ Transactional emails are sent via [Resend](https://resend.com/). Most still use 
 | Session Scheduled | Coaching session created | Coach + coachee |
 | Session Reminder | Periodic sweep, 24h before the session starts | Coachee |
 | Session Rescheduled | Periodic sweep, once a single session's edited schedule settles | Coach + coachee |
-| Action Assigned | Action created/updated with assignees | All assignees |
+| Action Assigned | Action created, suggestion accepted, or assignees added | Each new assignee |
 
 Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
@@ -25,28 +25,19 @@ All email logic lives in `domain/src/emails.rs`, organized into two tiers:
 ```mermaid
 flowchart TD
     subgraph web["Controllers"]
-        AC["action_controller::create() / update()"]
         UC["user_controller::create()"]
     end
 
     subgraph domain["domain/src/emails.rs"]
-        NA["notify_action_assigned()"]
         NW["notify_welcome_email()"]
-    end
-
-    subgraph entity_api["Entity API Lookups"]
-        EF["users, relationships, orgs, sessions, goals"]
     end
 
     subgraph gateway["Resend Gateway"]
         MS["tokio::spawn — fire-and-forget"]
     end
 
-    AC -->|best-effort| NA
     UC --> NW
-
-    NA --> EF
-    NA & NW --> MS
+    NW --> MS
 ```
 
 ## Error Handling
@@ -57,7 +48,7 @@ All email sending is **best-effort** — failures never block the primary operat
 - **Series scheduled**: Its reads run before the create's transaction. Inside it, after the inserts and notice stamps, each member's email is written with the series invite; the subject names the other participant and the first session's day, and the copy tells the scheduler "You scheduled...". A failed read or render costs only the email; only the outbox write can fail the create.
 - **Series rescheduled**: Its reads run before the reschedule's transaction. Inside it, after the session locks, the series row and the moved or new sessions, each member's email is written with the series invite at its bumped `SEQUENCE` and a `CANCEL` for each legacy member's standalone event it replaced, plus a superseded session-cancelled email per such event for a participant without a series email, in one write; the subject tells the rescheduler "You rescheduled..." for the whole series and "You changed part of..." when earlier upcoming sessions keep their schedule. A "this and following" reschedule also restamps the notice of each participant written to and settles each move that told everyone it owed, in the same transaction. A failed read or render costs only the email; only the outbox write can fail the reschedule.
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
-- **Action assigned**: Controllers use `if let Err(e) = ... { warn!(...) }`
+- **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Welcome email**: Uses `?` propagation for config errors (missing API key/template ID is a deployment issue worth surfacing). HTTP delivery is still fire-and-forget via `tokio::spawn()`.
 
 ## EmailNotification Trait
@@ -66,7 +57,6 @@ Encapsulates config resolution so `send_*` functions don't leak config details t
 
 | Implementor | Env Var |
 |---|---|
-| `ActionAssigned` | `ACTION_ASSIGNED_EMAIL_TEMPLATE_ID` |
 | `AddedToOrganization` | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` |
 | `SessionReminder` | `SESSION_REMINDER_EMAIL_TEMPLATE_ID` |
 
@@ -235,7 +225,6 @@ Session dates are stored as UTC. The `format_session_date_time()` helper convert
 |---|---|
 | `RESEND_API_KEY` | API authentication |
 | `WELCOME_EMAIL_TEMPLATE_ID` | Welcome email template |
-| `ACTION_ASSIGNED_EMAIL_TEMPLATE_ID` | Action assigned template |
 | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` | Added-to-organization template |
 | `SESSION_REMINDER_EMAIL_TEMPLATE_ID` | Upcoming-session reminder template. Unset disables the reminder job |
 | `SESSION_REMINDER_LEAD_HOURS` | How far ahead of a session its reminder is sent (default: `24`) |

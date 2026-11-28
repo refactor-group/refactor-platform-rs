@@ -101,7 +101,6 @@ The platform uses Resend for transactional emails. To configure email functional
 1. **Environment Variables** (for Docker):
    - `RESEND_API_KEY`: Your Resend API key
    - `WELCOME_EMAIL_TEMPLATE_ID`: The template ID for welcome emails
-   - `ACTION_ASSIGNED_EMAIL_TEMPLATE_ID`: The template ID for action-assigned notification emails
    - `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID`: The template ID for added-to-organization notification emails
    - `ADDED_TO_ORGANIZATION_EMAIL_URL_PATH`: URL path for the link in added-to-organization emails (default: `/dashboard`)
    - `SESSION_REMINDER_EMAIL_TEMPLATE_ID`: The template ID for the reminder sent to a coachee ahead of an upcoming session. Leaving it unset disables the reminder job entirely.
@@ -112,7 +111,6 @@ The platform uses Resend for transactional emails. To configure email functional
 2. **Command Line Arguments** (for direct execution):
    - `--resend-api-key`: Your Resend API key
    - `--welcome-email-template-id`: The template ID for welcome emails
-   - `--action-assigned-email-template-id`: The template ID for action-assigned emails
    - `--frontend-base-url`: Base URL for email links
 
 Example:
@@ -120,7 +118,6 @@ Example:
 ```bash
 export RESEND_API_KEY="your-api-key"
 export WELCOME_EMAIL_TEMPLATE_ID="your-template-id"
-export ACTION_ASSIGNED_EMAIL_TEMPLATE_ID="your-template-id"
 export FRONTEND_BASE_URL="https://myrefactor.com"
 ```
 

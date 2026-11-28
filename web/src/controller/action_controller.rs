@@ -2,10 +2,10 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use domain::action::ActionWithAssignees;
+use domain::action::{ActionWithAssignees, Reassignment};
 use domain::{
     action as ActionApi, actions::Model, coaching_relationship as CoachingRelationshipApi,
-    coaching_relationships, emails as EmailsApi, goal as GoalApi, users, Id,
+    coaching_relationships, goal as GoalApi, Id,
 };
 use log::*;
 use sea_orm::DatabaseConnection;
@@ -37,24 +37,12 @@ pub struct ActionRequest {
     pub assignee_ids: Option<Vec<Id>>,
 }
 
-impl ActionRequest {
-    /// Returns true if the request explicitly includes an `assignee_ids` field.
-    /// Note: this only signals that the assignee list should be *replaced*, not
-    /// that notifications should be sent — the caller must diff against the
-    /// previous assignee set to determine which users (if any) are newly added.
-    pub fn have_assignees_changed(&self) -> bool {
-        self.assignee_ids.is_some()
-    }
-}
-
-/// Refuses assignees who are not the relationship's coach or coachee, an added assignee no
-/// longer in its organization, and a goal from another relationship, before anything is
-/// written. `previous` are the action's current assignees, which are not re-checked.
+/// Refuses assignees who are not the relationship's coach or coachee, and a goal from another
+/// relationship, before anything is written.
 async fn validate_links(
     db: &DatabaseConnection,
     relationship: &coaching_relationships::Model,
     request: &ActionRequest,
-    previous: &[Id],
 ) -> Result<(), Error> {
     let assignees_in_relationship = request
         .assignee_ids
@@ -66,15 +54,6 @@ async fn validate_links(
             "assignee_ids must name participants in the action's relationship.",
         ));
     }
-
-    let added: Vec<Id> = request
-        .assignee_ids
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|id| !previous.contains(id))
-        .collect();
-    CoachingRelationshipApi::ensure_assignees_are_members(db, relationship, &added).await?;
 
     let Some(goal_id) = request.action.goal_id else {
         return Ok(());
@@ -121,27 +100,24 @@ pub async fn create(
             Ok((_, relationship)) => relationship,
             Err(rejection) => return Ok(rejection.into_response()),
         };
-    validate_links(app_state.db_conn_ref(), &relationship, &request, &[]).await?;
+    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
+    CoachingRelationshipApi::ensure_assignees_are_members(
+        app_state.db_conn_ref(),
+        &relationship,
+        request.assignee_ids.as_deref().unwrap_or_default(),
+    )
+    .await?;
 
     let action = ActionApi::create_with_assignees(
         app_state.db_conn_ref(),
         app_state.event_publisher.as_ref(),
+        &app_state.config,
+        &relationship,
         request.action,
-        user.id,
+        &user,
         request.assignee_ids,
     )
     .await?;
-
-    if action.has_assignees() {
-        EmailsApi::notify_action_assigned(
-            app_state.db_conn_ref(),
-            &app_state.config,
-            &action.assignee_ids,
-            &user,
-            &action.action,
-        )
-        .await;
-    }
 
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), action)).into_response())
 }
@@ -182,30 +158,6 @@ pub async fn read(
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), action)))
 }
 
-/// Notify newly added assignees via email.
-/// Compares the post-update assignee list against `previous_ids` and
-/// only notifies users who were not previously assigned.
-async fn notify_added_assignees(
-    app_state: &AppState,
-    action: &ActionWithAssignees,
-    assigner: &users::Model,
-    previous_ids: &[Id],
-) {
-    let new_assignees = action.added_assignees(previous_ids);
-    if new_assignees.is_empty() {
-        return;
-    }
-
-    EmailsApi::notify_action_assigned(
-        app_state.db_conn_ref(),
-        &app_state.config,
-        &new_assignees,
-        assigner,
-        &action.action,
-    )
-    .await;
-}
-
 #[utoipa::path(
     put,
     path = "/actions/{id}",
@@ -241,34 +193,24 @@ pub async fn update(
     let id = action.id;
     debug!("PUT Update Action with id: {id}");
 
-    // Current assignees, read before the update: only those added are checked and notified.
-    let previous_assignee_ids = match request.have_assignees_changed() {
-        true => Some(ActionApi::find_assignee_ids(app_state.db_conn_ref(), id).await?),
-        false => None,
-    };
-    validate_links(
-        app_state.db_conn_ref(),
-        &relationship,
-        &request,
-        previous_assignee_ids.as_deref().unwrap_or_default(),
-    )
-    .await?;
+    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
 
+    let reassignment = request.assignee_ids.map(|assignee_ids| Reassignment {
+        relationship: &relationship,
+        assignee_ids,
+    });
     let action = ActionApi::update_with_assignees(
         app_state.db_conn_ref(),
         app_state.event_publisher.as_ref(),
+        &app_state.config,
         id,
         request.action,
-        request.assignee_ids,
+        &user,
+        reassignment,
     )
     .await?;
 
     debug!("Updated Action: {action:?}");
-
-    // Best-effort email — only notify newly added assignees
-    if let Some(prev_ids) = &previous_assignee_ids {
-        notify_added_assignees(&app_state, &action, &user, prev_ids).await;
-    }
 
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), action)))
 }
