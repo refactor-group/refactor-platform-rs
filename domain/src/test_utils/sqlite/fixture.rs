@@ -254,6 +254,22 @@ pub async fn seed_session_starting_in(
     seed_session(db, relationship_id, None, whole_seconds(Utc::now() + after)).await
 }
 
+/// A session of `relationship_id` as a series creates or reschedules it: never opened, so it
+/// has no shared document yet. Seed it per test so list rows never see it.
+pub async fn seed_unopened_session(db: &DatabaseConnection, relationship_id: Id) -> Id {
+    let id = seed_content_free_session(db, relationship_id).await;
+    coaching_sessions::ActiveModel {
+        id: Set(id),
+        collab_document_name: Set(None),
+        hydrated_at: Set(None),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the session is unopened");
+    id
+}
+
 /// A relationship in `organization_id` with one session holding an action assigned to the
 /// coach, one to the coachee and one to nobody. Seed it per test so list rows never see it.
 pub async fn seed_relationship_with_actions(

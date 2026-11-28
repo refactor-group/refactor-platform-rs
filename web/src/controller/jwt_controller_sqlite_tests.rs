@@ -6,6 +6,7 @@
 //! `web/src/test_utils/README.md` describes the people and the database.
 
 use axum::http::{Method, StatusCode};
+use domain::test_utils::sqlite::fixture::seed_unopened_session;
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
 
@@ -30,6 +31,25 @@ async fn participants_get_a_token_for_the_sessions_document() {
             let document = reply.body["data"]["sub"].as_str().unwrap_or_default();
             assert!(document.contains(&s1.to_string()), "{caller:?}: {document}");
         }
+    })
+    .await;
+}
+
+/// A session nobody has opened yet, as a series reschedule leaves it, still gets a token for
+/// its document rather than an error.
+#[tokio::test]
+async fn a_token_for_an_unopened_session_names_its_document() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let session = seed_unopened_session(app.db(), app.fixture.r1).await;
+
+        let reply = app
+            .send(Caller::Coachee, Method::GET, &token_path(session), None)
+            .await;
+
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let document = reply.body["data"]["sub"].as_str().unwrap_or_default();
+        assert!(document.ends_with(&format!(".{session}-v0")), "{document}");
     })
     .await;
 }

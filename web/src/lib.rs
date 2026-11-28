@@ -322,6 +322,9 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
         router::define_routes(app_state)
             .layer(cors_layer)
             .layer(auth_layer)
+            .layer(axum::middleware::from_fn(
+                middleware::failure_log::log_failures,
+            ))
             // `into_make_service_with_connect_info` (not just `into_make_service`)
             // injects `ConnectInfo<SocketAddr>` into every request's extensions.
             // Required by `tower_governor`'s `SmartIpKeyExtractor`: when none of
