@@ -1,4 +1,5 @@
 use crate::actions::Model;
+use crate::coaching_relationship;
 use crate::coaching_relationships;
 use crate::coaching_session;
 use crate::emails::AssignmentNotice;
@@ -205,6 +206,7 @@ pub async fn update_with_assignees(
         None => None,
     };
 
+    let relationship = reassignment.as_ref().map(|change| change.relationship);
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (action, previous) = entity_api::action::update_with_assignees(
         &txn,
@@ -214,14 +216,11 @@ pub async fn update_with_assignees(
     )
     .await?;
     // Who was added is decided from the assignees read under the row lock.
-    AssignmentNotice::enqueue(
-        notice.as_ref(),
-        &txn,
-        &action.action,
-        &action.added_assignees(&previous),
-        assigner.id,
-    )
-    .await?;
+    let added = action.added_assignees(&previous);
+    if let Some(relationship) = relationship {
+        coaching_relationship::ensure_assignees_are_members(&txn, relationship, &added).await?;
+    }
+    AssignmentNotice::enqueue(notice.as_ref(), &txn, &action.action, &added, assigner.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     publish_action_changed(db, event_publisher, &action, false).await;

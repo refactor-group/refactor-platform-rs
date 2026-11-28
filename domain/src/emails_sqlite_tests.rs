@@ -1233,7 +1233,7 @@ async fn creating_an_action_writes_each_assignees_email_with_the_create() {
         .expect("the action is created");
 
         let rows = outbox(&db).await;
-        let conversation = Subject::CoachingRelationship(seeded.relationship.id).key();
+        let conversation = |user: Id| Subject::User(user).key();
         assert_eq!(
             rows.iter()
                 .map(|(row, _)| (
@@ -1243,8 +1243,16 @@ async fn creating_an_action_writes_each_assignees_email_with_the_create() {
                 ))
                 .collect::<Vec<_>>(),
             [
-                ("action_assigned", conversation.as_str(), seeded.coachee.id),
-                ("action_assigned", conversation.as_str(), seeded.coach.id),
+                (
+                    "action_assigned",
+                    conversation(seeded.coachee.id).as_str(),
+                    seeded.coachee.id
+                ),
+                (
+                    "action_assigned",
+                    conversation(seeded.coach.id).as_str(),
+                    seeded.coach.id
+                ),
             ]
         );
         let brand = Brand::from_config(&composing()).expect("the brand is configured");

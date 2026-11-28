@@ -498,13 +498,13 @@ async fn accept_writes_each_assignees_email_once_with_the_action() {
                 )
             })
             .collect::<Vec<_>>();
-        let conversation = Subject::CoachingRelationship(f.relationship_id).key();
+        let conversation = |user: Id| Subject::User(user).key();
         assert_eq!(
             written,
             [
                 (
                     "action_assigned".to_string(),
-                    conversation.clone(),
+                    conversation(f.coachee.id),
                     f.coachee.id,
                     format!(
                         "{} assigned you an action",
@@ -513,7 +513,7 @@ async fn accept_writes_each_assignees_email_once_with_the_action() {
                 ),
                 (
                     "action_assigned".to_string(),
-                    conversation,
+                    conversation(f.coach.id),
                     f.coach.id,
                     "You assigned yourself an action".to_string(),
                 ),

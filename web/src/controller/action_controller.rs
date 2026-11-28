@@ -37,23 +37,12 @@ pub struct ActionRequest {
     pub assignee_ids: Option<Vec<Id>>,
 }
 
-impl ActionRequest {
-    /// Returns true if the request explicitly includes an `assignee_ids` field, which
-    /// replaces the assignee list. Which assignees it adds takes a diff against the previous
-    /// ones.
-    pub fn have_assignees_changed(&self) -> bool {
-        self.assignee_ids.is_some()
-    }
-}
-
-/// Refuses assignees who are not the relationship's coach or coachee, an added assignee no
-/// longer in its organization, and a goal from another relationship, before anything is
-/// written. `previous` are the action's current assignees, which are not re-checked.
+/// Refuses assignees who are not the relationship's coach or coachee, and a goal from another
+/// relationship, before anything is written.
 async fn validate_links(
     db: &DatabaseConnection,
     relationship: &coaching_relationships::Model,
     request: &ActionRequest,
-    previous: &[Id],
 ) -> Result<(), Error> {
     let assignees_in_relationship = request
         .assignee_ids
@@ -65,15 +54,6 @@ async fn validate_links(
             "assignee_ids must name participants in the action's relationship.",
         ));
     }
-
-    let added: Vec<Id> = request
-        .assignee_ids
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|id| !previous.contains(id))
-        .collect();
-    CoachingRelationshipApi::ensure_assignees_are_members(db, relationship, &added).await?;
 
     let Some(goal_id) = request.action.goal_id else {
         return Ok(());
@@ -120,7 +100,13 @@ pub async fn create(
             Ok((_, relationship)) => relationship,
             Err(rejection) => return Ok(rejection.into_response()),
         };
-    validate_links(app_state.db_conn_ref(), &relationship, &request, &[]).await?;
+    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
+    CoachingRelationshipApi::ensure_assignees_are_members(
+        app_state.db_conn_ref(),
+        &relationship,
+        request.assignee_ids.as_deref().unwrap_or_default(),
+    )
+    .await?;
 
     let action = ActionApi::create_with_assignees(
         app_state.db_conn_ref(),
@@ -207,18 +193,7 @@ pub async fn update(
     let id = action.id;
     debug!("PUT Update Action with id: {id}");
 
-    // Current assignees, read before the update: only those added are checked and emailed.
-    let previous_assignee_ids = match request.have_assignees_changed() {
-        true => Some(ActionApi::find_assignee_ids(app_state.db_conn_ref(), id).await?),
-        false => None,
-    };
-    validate_links(
-        app_state.db_conn_ref(),
-        &relationship,
-        &request,
-        previous_assignee_ids.as_deref().unwrap_or_default(),
-    )
-    .await?;
+    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
 
     let reassignment = request.assignee_ids.map(|assignee_ids| Reassignment {
         relationship: &relationship,

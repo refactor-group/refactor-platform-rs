@@ -1903,17 +1903,15 @@ impl AssignmentNotice {
         }
         async {
             let composing = Composing::at(config, config.action_assigned_email_url_path())?;
-            let (parties, members, goal) = try_join!(
-                InviteParties::load(db, relationship),
-                notify_member_ids(db, relationship).map_err(Error::from),
-                goal_title(db, goal_id),
-            )?;
+            // One after another, so assigning holds one pooled connection.
+            let parties = InviteParties::load(db, relationship).await?;
+            let members = notify_member_ids(db, relationship).await?;
             Ok::<_, Error>(Self {
                 composing,
                 parties,
                 relationship_id: relationship.id,
                 members,
-                goal,
+                goal: goal_title(db, goal_id).await,
             })
         }
         .await
@@ -1926,9 +1924,9 @@ impl AssignmentNotice {
         .ok()
     }
 
-    /// Writes the action-assigned email of `action`, which `assigner_id` assigned, to each of
-    /// `assignees` still in the organization, in their relationship's conversation, when
-    /// `notice` was loaded. Call it after the action's own writes, so the outbox's conversation
+    /// Writes the action-assigned email of `action`, which `assigner_id`, one of the
+    /// relationship's participants, assigned, to each of `assignees` still in the organization,
+    /// in each assignee's own conversation, when `notice` was loaded. Call it after the action's own writes, so the outbox's conversation
     /// lock is taken last. A copy that fails to render is logged and costs only the email; only
     /// the write fails `txn`.
     pub(crate) async fn enqueue(
@@ -1941,6 +1939,12 @@ impl AssignmentNotice {
         let Some(notice) = notice else {
             return Ok(());
         };
+        if !notice.parties.participants().ids().contains(&assigner_id) {
+            warn!(
+                "Skipping the action assigned emails: assigner {assigner_id} is not a participant"
+            );
+            return Ok(());
+        }
         let (reach, skipped): (Vec<Id>, Vec<Id>) =
             assignees.iter().partition(|id| notice.members.contains(id));
         skipped.iter().for_each(|id| {
@@ -1957,17 +1961,26 @@ impl AssignmentNotice {
             notice.relationship_id,
             &[],
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
-        );
+        )
+        .into_iter()
+        // Their own conversation, so they never wait behind a session's invites.
+        .map(|envelope| Envelope {
+            subject: Subject::User(envelope.recipient_id),
+            ..envelope
+        })
+        .collect();
         write(txn, emails).await.map(|_| ())
     }
 }
 
-/// The title of goal `id`, when there is one and it has a title.
-async fn goal_title(db: &DatabaseConnection, id: Option<Id>) -> Result<Option<String>, Error> {
-    match id {
-        Some(id) => Ok(goal::find_by_id(db, id).await?.title),
-        None => Ok(None),
-    }
+/// The title of goal `id`, when there is one and it has a title. A failed read is logged and
+/// leaves the goal out of the email.
+async fn goal_title(db: &DatabaseConnection, id: Option<Id>) -> Option<String> {
+    goal::find_by_id(db, id?)
+        .await
+        .inspect_err(|e| warn!("Failed to read goal {id:?} for an action assigned email: {e:?}"))
+        .ok()?
+        .title
 }
 
 /// A series' upcoming sessions in start order, never empty: what its emails count and date.
