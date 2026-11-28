@@ -30,11 +30,6 @@ pub struct ActionWithAssignees {
 }
 
 impl ActionWithAssignees {
-    /// Returns true if this action has at least one assignee.
-    pub fn has_assignees(&self) -> bool {
-        !self.assignee_ids.is_empty()
-    }
-
     /// Returns assignee IDs that are present in the current list
     /// but were not in `previous_ids` — i.e., the newly added assignees.
     pub fn added_assignees(&self, previous_ids: &[Id]) -> Vec<Id> {
@@ -86,7 +81,11 @@ fn status_changed_at(
     }
 }
 
-pub async fn update(db: &DatabaseConnection, id: Id, model: Model) -> Result<Model, Error> {
+pub async fn update<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    id: Id,
+    model: Model,
+) -> Result<Model, Error> {
     update_locked(db, id, move |action| ActiveModel {
         id: Unchanged(action.id),
         coaching_session_id: Unchanged(action.coaching_session_id),
@@ -124,8 +123,8 @@ pub async fn update_status(
 
 /// Writes `changes` to an action read under a row lock, so a concurrent status change
 /// can't land between `status_changed_at`'s comparison and this write.
-async fn update_locked(
-    db: &DatabaseConnection,
+async fn update_locked<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     id: Id,
     changes: impl FnOnce(Model) -> ActiveModel + Send + 'static,
 ) -> Result<Model, Error> {
@@ -238,31 +237,37 @@ pub async fn create_with_assignees<C: ConnectionTrait + TransactionTrait>(
 ///   If `Some`, replaces existing assignees.
 ///   If `None`, assignees remain unchanged.
 ///
+/// Returns the updated action with its assignees, and the assignees it had before, read
+/// under the action's row lock.
+///
 /// # Errors
 ///
 /// Returns `Error` if the action is not found or database operation fails.
-pub async fn update_with_assignees(
-    db: &DatabaseConnection,
+pub async fn update_with_assignees<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     id: Id,
     model: Model,
     assignee_ids: Option<Vec<Id>>,
-) -> Result<ActionWithAssignees, Error> {
+) -> Result<(ActionWithAssignees, Vec<Id>), Error> {
     let action = update(db, id, model).await?;
+    let previous = actions_user::find_user_ids_by_action_id(db, action.id).await?;
 
-    let assignee_ids = if let Some(ids) = assignee_ids {
-        let assignments = actions_user::set_assignees(db, action.id, ids).await?;
-        assignments
+    let assignee_ids = match assignee_ids {
+        Some(ids) => actions_user::set_assignees(db, action.id, ids)
+            .await?
             .into_iter()
             .map(|assignment| assignment.user_id)
-            .collect()
-    } else {
-        actions_user::find_user_ids_by_action_id(db, action.id).await?
+            .collect(),
+        None => previous.clone(),
     };
 
-    Ok(ActionWithAssignees {
-        action,
-        assignee_ids,
-    })
+    Ok((
+        ActionWithAssignees {
+            action,
+            assignee_ids,
+        },
+        previous,
+    ))
 }
 
 /// Finds an action by ID and includes its assignee IDs.
@@ -1396,18 +1401,6 @@ mod tests {
 
         let added = action.added_assignees(&[a, b]);
         assert_eq!(added, vec![c, d]);
-    }
-
-    #[test]
-    fn has_assignees_returns_true_when_non_empty() {
-        let action = action_with_assignees(vec![Id::new_v4()]);
-        assert!(action.has_assignees());
-    }
-
-    #[test]
-    fn has_assignees_returns_false_when_empty() {
-        let action = action_with_assignees(vec![]);
-        assert!(!action.has_assignees());
     }
 
     // ─── Batch Relationship Actions Tests ──────────────────────────────────

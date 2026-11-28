@@ -1,0 +1,29 @@
+---
+source: domain/src/email_composition/action_tests.rs
+expression: "copy(&ActionAssigned { due: None, goal: None, ..action_assigned() })"
+---
+Subject: Alex Smith assigned you an action
+Preheader: No due date set.
+
+Action assigned
+
+Hi Jane,
+
+Alex Smith assigned you an action.
+
+Action: Draft the hiring plan
+Due: No due date
+
+View action:
+https://app.example.com/coaching-sessions/1?tab=actions
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

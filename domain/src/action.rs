@@ -1,14 +1,16 @@
 use crate::actions::Model;
 use crate::coaching_relationships;
 use crate::coaching_session;
+use crate::emails::AssignmentNotice;
 use crate::error::{reason, Error};
 use crate::events::{DomainEvent, EventPublisher};
-use crate::Id;
+use crate::{users, Id};
 use entity_api::query::{IntoQueryFilterMap, QuerySort};
 use entity_api::status::Status;
 use entity_api::{actions, actions_user, query};
 use log::*;
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, TransactionTrait};
+use service::config::Config;
 
 // Mutations that emit SSE (create_with_assignees, update_with_assignees, update_status,
 // delete_by_id) are wrapped below; the rest are direct re-exports.
@@ -131,29 +133,97 @@ pub(crate) async fn publish_action_changed(
     event_publisher.publish(event).await;
 }
 
-/// Creates an action (with optional assignees) and publishes `ActionCreated` to both participants.
+/// Creates an action in `relationship` (with optional assignees) owned by `assigner`, writes
+/// each assignee's assignment email in the same transaction, and publishes `ActionCreated` to
+/// both participants.
 pub async fn create_with_assignees(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
+    config: &Config,
+    relationship: &coaching_relationships::Model,
     action_model: Model,
-    user_id: Id,
+    assigner: &users::Model,
     assignee_ids: Option<Vec<Id>>,
 ) -> Result<ActionWithAssignees, Error> {
+    let notice = AssignmentNotice::of(
+        db,
+        config,
+        relationship,
+        action_model.goal_id,
+        assignee_ids.as_deref().unwrap_or_default(),
+    )
+    .await;
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let action =
-        entity_api::action::create_with_assignees(db, action_model, user_id, assignee_ids).await?;
+        entity_api::action::create_with_assignees(&txn, action_model, assigner.id, assignee_ids)
+            .await?;
+    AssignmentNotice::enqueue(
+        notice.as_ref(),
+        &txn,
+        &action.action,
+        &action.assignee_ids,
+        assigner.id,
+    )
+    .await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+
     publish_action_changed(db, event_publisher, &action, true).await;
     Ok(action)
 }
 
-/// Updates an action (with optional assignee changes) and publishes `ActionUpdated`.
+/// A new assignee list for an action of `relationship`.
+pub struct Reassignment<'a> {
+    pub relationship: &'a coaching_relationships::Model,
+    pub assignee_ids: Vec<Id>,
+}
+
+/// Updates an action, and its assignees when `reassignment` is given, as `assigner`; writes
+/// the assignment email of each assignee it adds in the same transaction, and publishes
+/// `ActionUpdated`.
 pub async fn update_with_assignees(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
+    config: &Config,
     id: Id,
     model: Model,
-    assignee_ids: Option<Vec<Id>>,
+    assigner: &users::Model,
+    reassignment: Option<Reassignment<'_>>,
 ) -> Result<ActionWithAssignees, Error> {
-    let action = entity_api::action::update_with_assignees(db, id, model, assignee_ids).await?;
+    // Loaded for every requested assignee: who was added is known only under the row lock.
+    let notice = match &reassignment {
+        Some(change) => {
+            AssignmentNotice::of(
+                db,
+                config,
+                change.relationship,
+                model.goal_id,
+                &change.assignee_ids,
+            )
+            .await
+        }
+        None => None,
+    };
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let (action, previous) = entity_api::action::update_with_assignees(
+        &txn,
+        id,
+        model,
+        reassignment.map(|change| change.assignee_ids),
+    )
+    .await?;
+    // Who was added is decided from the assignees read under the row lock.
+    AssignmentNotice::enqueue(
+        notice.as_ref(),
+        &txn,
+        &action.action,
+        &action.added_assignees(&previous),
+        assigner.id,
+    )
+    .await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+
     publish_action_changed(db, event_publisher, &action, false).await;
     Ok(action)
 }
@@ -203,7 +273,9 @@ pub async fn delete_by_id(
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
-    use crate::test_utils::mock::{both_participants_are_members, recording_publisher};
+    use crate::test_utils::mock::{
+        both_participants_are_members, recording_publisher, user_with_email, Mailbox,
+    };
     use crate::{coaching_relationships, coaching_sessions};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
 
@@ -297,11 +369,112 @@ mod tests {
             .append_query_results([both_participants_are_members(&relationship)])
             .into_connection();
 
-        let result =
-            create_with_assignees(&db, &publisher, action.clone(), action.user_id, None).await;
+        let result = create_with_assignees(
+            &db,
+            &publisher,
+            &Config::default(),
+            &relationship,
+            action.clone(),
+            &user_with_email("owner@example.com"),
+            None,
+        )
+        .await;
 
         assert!(result.is_ok());
         assert_one_action_event(&events.lock().unwrap(), session_id, true);
+    }
+
+    /// A create assigning the coachee writes the email after the action and its assignee,
+    /// taking the outbox's conversation lock last before COMMIT, and calls no provider.
+    #[tokio::test]
+    async fn create_with_assignees_writes_the_email_last_in_its_transaction() {
+        let session_id = Id::new_v4();
+        let (session, relationship) = session_with_relationship(session_id);
+        let (coach, coachee) = (
+            user_with_email("coach@example.com"),
+            user_with_email("coachee@example.com"),
+        );
+        let relationship = coaching_relationships::Model {
+            coach_id: coach.id,
+            coachee_id: coachee.id,
+            ..relationship
+        };
+        let action = Model {
+            user_id: coach.id,
+            ..action_model(session_id)
+        };
+        let now = chrono::Utc::now().fixed_offset();
+        let organization = entity::organizations::Model {
+            id: relationship.organization_id,
+            name: "Acme".into(),
+            logo: None,
+            slug: "acme".into(),
+            created_at: now,
+            updated_at: now,
+            archived_at: None,
+            archived_by: None,
+        };
+        let assignment = entity::actions_users::Model {
+            id: Id::new_v4(),
+            action_id: action.id,
+            user_id: coachee.id,
+            created_at: now,
+            updated_at: now,
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[coach.clone()], [coachee.clone()]])
+            .append_query_results([[organization]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[action.clone()]])
+            .append_query_results([[assignment]])
+            .append_query_results([[(session, relationship.clone())]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_exec_results((0..10).map(|_| MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }))
+            .into_connection();
+        let (publisher, _) = recording_publisher();
+        let mailbox = Mailbox::new().await;
+
+        create_with_assignees(
+            &db,
+            &publisher,
+            &mailbox.config(),
+            &relationship,
+            action,
+            &coach,
+            Some(vec![coachee.id]),
+        )
+        .await
+        .expect("the create succeeds");
+
+        assert!(mailbox.recipients().is_empty(), "no provider is called");
+        let sql = db
+            .into_transaction_log()
+            .iter()
+            .flat_map(|txn| txn.statements())
+            .map(|stmt| stmt.sql.clone())
+            .collect::<Vec<_>>();
+        let at = |needle: &str| {
+            sql.iter()
+                .position(|q| q.contains(needle))
+                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
+        };
+        let begin = at("BEGIN");
+        let action_row = at(r#"INSERT INTO "refactor_platform"."actions""#);
+        let assignee_row = at(r#"INSERT INTO "refactor_platform"."actions_users""#);
+        let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
+        let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+        let commit = at("COMMIT");
+        assert!(
+            begin < action_row
+                && action_row < assignee_row
+                && assignee_row < outbox_lock
+                && outbox_lock < write
+                && write < commit,
+            "{sql:?}"
+        );
     }
 
     #[tokio::test]

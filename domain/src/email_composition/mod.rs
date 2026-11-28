@@ -18,9 +18,11 @@ use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::gateway::ical::Method;
 use crate::{users, Id};
 
+pub mod action;
 pub mod series;
 pub mod session;
 
+pub use action::ActionAssigned;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
 

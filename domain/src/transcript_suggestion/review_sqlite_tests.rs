@@ -18,7 +18,10 @@ use sea_orm::{
 };
 
 use super::*;
+use crate::email_composition::Person;
+use crate::email_outbox::Subject;
 use crate::events::{DomainEvent, EventHandler};
+use crate::test_utils::email_outbox::emails as outbox;
 use crate::test_utils::sqlite::fixture::make_colleagues;
 use crate::test_utils::sqlite::{
     coach_of, database, seed_membership, seed_organization, within_time_limit,
@@ -455,6 +458,67 @@ async fn accept_creates_exactly_one_action_owned_by_the_accepting_user() {
         assert_eq!(stored.resolved_by, Some(f.coachee.id));
         assert_eq!(stored.created_entity_id, Some(action.id));
         assert_eq!(recorder.suggestion_changes(), 1);
+    })
+    .await;
+}
+
+/// TRN-11: accepting a suggestion writes each assignee's action-assigned email with the accept,
+/// in their relationship's conversation, and a refused second accept writes none.
+#[tokio::test]
+async fn accept_writes_each_assignees_email_once_with_the_action() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let (publisher, _) = recording_publisher();
+        let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+        let p = proposal(
+            &f,
+            "Send the org chart",
+            vec![f.coach.id, f.coachee.id],
+            Some(due(3)),
+            None,
+        );
+        let s = suggest(&f, &p, Status::Pending, None).await;
+        let accept = |by| accept_action(&f.db, &publisher, &config, by, s.clone(), None, now());
+
+        accept(&f.coach).await.expect("the coach accepts");
+        // The stale pending model stands in for a racing second request.
+        accept(&f.coachee)
+            .await
+            .expect_err("the second accept is refused");
+
+        let written = outbox(&f.db)
+            .await
+            .into_iter()
+            .map(|(row, email)| {
+                (
+                    row.kind,
+                    row.subject_key,
+                    row.recipient_user_id,
+                    email.subject,
+                )
+            })
+            .collect::<Vec<_>>();
+        let conversation = Subject::CoachingRelationship(f.relationship_id).key();
+        assert_eq!(
+            written,
+            [
+                (
+                    "action_assigned".to_string(),
+                    conversation.clone(),
+                    f.coachee.id,
+                    format!(
+                        "{} assigned you an action",
+                        Person::from(&f.coach).full_name
+                    ),
+                ),
+                (
+                    "action_assigned".to_string(),
+                    conversation,
+                    f.coach.id,
+                    "You assigned yourself an action".to_string(),
+                ),
+            ]
+        );
     })
     .await;
 }

@@ -1,0 +1,23 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}{% if let Some(due) = email.due %}Due {{ due.date }}.{% else %}No due date set.{% endif %}{% endblock %}
+
+{% block title %}Action assigned{% endblock %}
+
+{% block content -%}
+{% match email.by -%}
+{% when Actor::You -%}
+<p>You assigned yourself an action.</p>
+{% when Actor::Other -%}
+<p><strong>{{ email.parties.other.full_name }}</strong> assigned you an action.</p>
+{% endmatch -%}
+{% call m::details() -%}
+{% call m::row("Action") %}{{ email.body }}{% endcall %}
+{% call m::row("Due") %}{% if let Some(due) = email.due %}{{ due.date }}{% else %}No due date{% endif %}{% endcall %}
+{% if let Some(goal) = email.goal -%}
+{% call m::row("Goal") %}{{ goal }}{% endcall %}
+{%- endif %}
+{%- endcall %}
+{% call m::button(email.url, "View action") %}{% endcall %}
+{% endblock %}

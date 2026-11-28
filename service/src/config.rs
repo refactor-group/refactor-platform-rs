@@ -93,7 +93,6 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "resend_base_url",
     "resend_api_key",
     "welcome_email_template_id",
-    "action_assigned_email_template_id",
     "frontend_base_url",
     "session_scheduled_email_url_path",
     "action_assigned_email_url_path",
@@ -318,9 +317,6 @@ pub struct Config {
     /// The Resend template ID for welcome emails.
     #[arg(long, env)]
     welcome_email_template_id: Option<String>,
-    /// The Resend template ID for action-assigned emails.
-    #[arg(long, env)]
-    action_assigned_email_template_id: Option<String>,
     /// The Resend template ID for added-to-organization emails.
     #[arg(long, env)]
     added_to_organization_email_template_id: Option<String>,
@@ -783,10 +779,6 @@ impl Config {
         self.debug_field("resend_base_url", &self.resend_base_url);
         self.debug_field("recall_ai_base_url", &self.recall_ai_base_url);
         self.debug_field("welcome_email_template_id", &self.welcome_email_template_id);
-        self.debug_field(
-            "action_assigned_email_template_id",
-            &self.action_assigned_email_template_id,
-        );
         self.debug_field("frontend_base_url", &self.frontend_base_url);
         self.debug_field(
             "session_scheduled_email_url_path",
@@ -912,11 +904,6 @@ impl Config {
     /// Returns the Resend template ID for welcome emails, if configured.
     pub fn welcome_email_template_id(&self) -> Option<String> {
         self.welcome_email_template_id.clone()
-    }
-
-    /// Returns the Resend template ID for action-assigned emails, if configured.
-    pub fn action_assigned_email_template_id(&self) -> Option<String> {
-        self.action_assigned_email_template_id.clone()
     }
 
     /// Returns the frontend application base URL used to construct links in emails.

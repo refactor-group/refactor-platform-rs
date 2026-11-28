@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::coaching_relationship::notify_member_ids;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -12,12 +12,13 @@ use service::config::Config;
 use crate::{
     actions, coaching_relationship,
     coaching_relationship_kind::{self, Kind, Seat},
-    coaching_relationships, coaching_session,
+    coaching_relationships,
     coaching_session_hydration::Hydrated,
     coaching_session_series,
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
+        action::ActionAssigned,
         calendar_attachments, compose,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{CancelReason, SessionCancelled, SessionRescheduled, SessionScheduled},
@@ -109,19 +110,6 @@ impl EmailNotification for SessionReminder {
     }
     fn url_path_template(config: &Config) -> Option<String> {
         Some(config.session_scheduled_email_url_path().to_owned())
-    }
-}
-
-struct ActionAssigned;
-impl EmailNotification for ActionAssigned {
-    fn template_id(config: &Config) -> Option<String> {
-        config.action_assigned_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "action assigned"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.action_assigned_email_url_path().to_owned())
     }
 }
 
@@ -887,78 +875,6 @@ where
     }
 }
 
-/// Context for an action-assigned email, bundling the action-specific data
-/// that the email needs for template variables.
-struct ActionEmailContext<'a> {
-    action_body: &'a str,
-    due_by: Option<DateTime<FixedOffset>>,
-    session_id: Id,
-    organization: &'a organizations::Model,
-    goal: Option<&'a str>,
-}
-
-/// Send action-assigned notification emails to all assignees.
-async fn send_action_assigned_email(
-    config: &Config,
-    assignees: &[users::Model],
-    assigner: &users::Model,
-    ctx: &ActionEmailContext<'_>,
-) -> Result<(), Error> {
-    info!(
-        "Initiating action assigned emails for {} assignee(s) (assigner: {})",
-        assignees.len(),
-        assigner.email
-    );
-
-    let email_config = ResolvedEmailConfig::new::<ActionAssigned>(config).await?;
-    let session_url = email_config.build_session_url(&ctx.session_id)?;
-
-    for assignee in assignees {
-        let due_date_str = match ctx.due_by {
-            Some(dt) => {
-                let (date_str, _) = format_session_date_time(dt.naive_utc(), &assignee.timezone);
-                date_str
-            }
-            None => "No due date set".to_string(),
-        };
-
-        let email_request = SendEmailRequestBuilder::new()
-            .from(FROM_ADDRESS)
-            .to_with_name(
-                &assignee.email,
-                format!("{} {}", assignee.first_name, assignee.last_name),
-            )
-            .template_id(&email_config.template_id)
-            .add_variable("first_name", assignee.first_name.as_str())
-            .add_variable("action_body", ctx.action_body)
-            .add_variable("due_date", due_date_str.as_str())
-            .add_variable("assigner_first_name", assigner.first_name.as_str())
-            .add_variable("assigner_last_name", assigner.last_name.as_str())
-            .add_variable("organization_name", ctx.organization.name.as_str())
-            .add_optional_variable("goal", ctx.goal)
-            .add_variable("session_url", session_url.as_str())
-            .build()
-            .await;
-
-        match email_request {
-            Ok(request) => {
-                if let Err(e) = email_config.client.send_email(request).await {
-                    warn!(
-                        "Failed to send action assigned email for {}: {e:?}",
-                        assignee.email
-                    );
-                }
-            }
-            Err(e) => warn!(
-                "Failed to build action assigned email for {}: {e:?}",
-                assignee.email
-            ),
-        }
-    }
-
-    Ok(())
-}
-
 /// The invite for one session.
 ///
 /// A session inside a series is addressed as an override of its occurrence, under the
@@ -1360,6 +1276,25 @@ impl RecipientCopy {
     fn when(&self, start: NaiveDateTime) -> When {
         session_when(start, &self.timezone)
     }
+
+    /// The action-assigned email about `action`, serving the goal titled `goal`, which
+    /// `assigner_id` assigned, opened at `url`. Its due date is shown in the recipient's zone.
+    pub(crate) fn action_assigned(
+        self,
+        action: &actions::Model,
+        assigner_id: Id,
+        goal: Option<String>,
+        url: String,
+    ) -> ActionAssigned {
+        ActionAssigned {
+            by: Actor::of(assigner_id, self.recipient_id),
+            body: action.body.clone().unwrap_or_default(),
+            due: action.due_by.map(|due| self.when(due.naive_utc())),
+            parties: self.parties,
+            goal,
+            url,
+        }
+    }
 }
 
 /// One participant's facts about a session, formatted for them, that each session email is
@@ -1603,12 +1538,17 @@ impl Composing {
     /// Read from `config`. Checked before any load, so a stack that composes no email loads
     /// nothing.
     fn of(config: &Config) -> Result<Self, Error> {
+        Self::at(config, config.session_scheduled_email_url_path())
+    }
+
+    /// Read from `config`, with a session's page at `path_template`.
+    fn at(config: &Config, path_template: &str) -> Result<Self, Error> {
         let base_url = frontend_base_url(config)?;
         Ok(Self {
             brand: Brand::new(&base_url),
             page: SessionUrlBuilder {
                 base_url,
-                path_template: config.session_scheduled_email_url_path().to_owned(),
+                path_template: path_template.to_owned(),
             },
         })
     }
@@ -1932,6 +1872,102 @@ async fn deliver_to(
         }
     })
     .await
+}
+
+/// What an action's assignment emails name, loaded before the transaction that assigns it, so
+/// that transaction only renders and writes them.
+pub(crate) struct AssignmentNotice {
+    composing: Composing,
+    parties: InviteParties,
+    relationship_id: Id,
+    /// The participants still in the organization, the only assignees it may reach.
+    members: Vec<Id>,
+    /// The title of the action's goal, when it has a titled one.
+    goal: Option<String>,
+}
+
+impl AssignmentNotice {
+    /// Loads what assigning an action in `relationship`, serving `goal_id`, to `assignees`
+    /// names, before the transaction that assigns it, since a failed read inside it would abort
+    /// it. `None` when there is no assignee, or when a load failed, which is logged and costs
+    /// only the email.
+    pub(crate) async fn of(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+        goal_id: Option<Id>,
+        assignees: &[Id],
+    ) -> Option<Self> {
+        if assignees.is_empty() {
+            return None;
+        }
+        async {
+            let composing = Composing::at(config, config.action_assigned_email_url_path())?;
+            let (parties, members, goal) = try_join!(
+                InviteParties::load(db, relationship),
+                notify_member_ids(db, relationship).map_err(Error::from),
+                goal_title(db, goal_id),
+            )?;
+            Ok::<_, Error>(Self {
+                composing,
+                parties,
+                relationship_id: relationship.id,
+                members,
+                goal,
+            })
+        }
+        .await
+        .inspect_err(|e| {
+            warn!(
+                "Failed to load the action assigned emails for relationship {}: {e:?}",
+                relationship.id
+            )
+        })
+        .ok()
+    }
+
+    /// Writes the action-assigned email of `action`, which `assigner_id` assigned, to each of
+    /// `assignees` still in the organization, in their relationship's conversation, when
+    /// `notice` was loaded. Call it after the action's own writes, so the outbox's conversation
+    /// lock is taken last. A copy that fails to render is logged and costs only the email; only
+    /// the write fails `txn`.
+    pub(crate) async fn enqueue(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        action: &actions::Model,
+        assignees: &[Id],
+        assigner_id: Id,
+    ) -> Result<(), Error> {
+        let Some(notice) = notice else {
+            return Ok(());
+        };
+        let (reach, skipped): (Vec<Id>, Vec<Id>) =
+            assignees.iter().partition(|id| notice.members.contains(id));
+        skipped.iter().for_each(|id| {
+            debug!("Skipping the action assigned email to {id}: not a member of the organization")
+        });
+        let url = notice.composing.page.session(action.coaching_session_id);
+        let emails = recipient_envelopes(
+            &notice.composing.brand,
+            &Audience {
+                participants: &notice.parties.participants(),
+                member_ids: &reach,
+            },
+            &notice.parties.organization,
+            notice.relationship_id,
+            &[],
+            |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
+        );
+        write(txn, emails).await.map(|_| ())
+    }
+}
+
+/// The title of goal `id`, when there is one and it has a title.
+async fn goal_title(db: &DatabaseConnection, id: Option<Id>) -> Result<Option<String>, Error> {
+    match id {
+        Some(id) => Ok(goal::find_by_id(db, id).await?.title),
+        None => Ok(None),
+    }
 }
 
 /// A series' upcoming sessions in start order, never empty: what its emails count and date.
@@ -3082,69 +3118,4 @@ fn orphan_cancel_envelopes<'s>(
             .unwrap_or_default()
         })
         .collect()
-}
-
-/// Returns the title of the goal linked to an action, if any.
-///
-/// `None` when the action has no `goal_id`, when the linked goal has no title,
-/// or when the lookup fails (best-effort: email delivery is never blocked).
-async fn get_action_goal_title(db: &DatabaseConnection, action: &actions::Model) -> Option<String> {
-    let goal_id = action.goal_id?;
-    goal::find_by_id(db, goal_id)
-        .await
-        .ok()
-        .and_then(|g| g.title)
-}
-
-/// Orchestrate sending action-assigned emails (best-effort).
-///
-/// Looks up the coaching session, relationship, organization, goals, and the assignees
-/// still in the organization, then sends each of them a notification email.
-/// Errors are logged internally — email delivery must never block or fail
-/// the calling operation.
-pub async fn notify_action_assigned(
-    db: &DatabaseConnection,
-    config: &Config,
-    assignee_ids: &[Id],
-    assigner: &users::Model,
-    action: &actions::Model,
-) {
-    let result: Result<(), Error> = async {
-        // Look up session → relationship → organization
-        let (_, relationship) =
-            coaching_session::find_by_id_with_coaching_relationship(db, action.coaching_session_id)
-                .await?;
-        let org = organization::find_by_id(db, relationship.organization_id).await?;
-
-        let goal_title = get_action_goal_title(db, action).await;
-
-        let member_ids = notify_member_ids(db, &relationship).await?;
-        let (notified, skipped): (Vec<Id>, Vec<Id>) =
-            assignee_ids.iter().partition(|id| member_ids.contains(id));
-        skipped.iter().for_each(|id| {
-            debug!("Skipping action assigned email to {id}: not a member of the organization")
-        });
-        if notified.is_empty() {
-            return Ok(());
-        }
-        let assignees = user::find_by_ids(db, &notified).await?;
-
-        let ctx = ActionEmailContext {
-            action_body: action.body.as_deref().unwrap_or(""),
-            due_by: action.due_by,
-            session_id: action.coaching_session_id,
-            organization: &org,
-            goal: goal_title.as_deref(),
-        };
-
-        send_action_assigned_email(config, &assignees, assigner, &ctx).await
-    }
-    .await;
-
-    if let Err(e) = result {
-        warn!(
-            "Failed to send action assigned emails for action {}: {e:?}",
-            action.id
-        );
-    }
 }
