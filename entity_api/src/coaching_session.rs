@@ -408,17 +408,17 @@ fn session_ids_in<E: EntityTrait>(column: E::Column, ids: &[Id]) -> Select<E> {
         .filter(column.is_in(ids.iter().copied()))
 }
 
-/// One claimed reminder: the session to send about, and who it goes to.
+/// One claimed reminder: the session it is about, and who it goes to.
 #[derive(Debug, Clone)]
 pub struct DueReminder {
     pub session: Model,
     pub recipient_id: Id,
     /// The start this caller stamped, used to tell whether the session moved between the
-    /// claim and the send.
+    /// claim and the write.
     pub claimed_for_start: NaiveDateTime,
-    /// Proves ownership of the claim to [`release_reminder_claim`], so a replica that has
-    /// since reclaimed the pair is not overwritten. Regenerated per claim, so unlike the
-    /// start it never repeats.
+    /// Proves ownership of the claim to [`lock_reminder_claim`] and
+    /// [`release_reminder_claim`], so a replica that has since reclaimed the pair is not
+    /// overwritten. Regenerated per claim, so unlike the start it never repeats.
     pub claim_id: Id,
 }
 
@@ -529,7 +529,7 @@ fn due_reminders_for(user_column: &str, kinds: &[String]) -> String {
 /// re-arms a reschedule, with no reschedule-path code involved.
 ///
 /// `limit` bounds one tick's batch; the rest stay due for the next one. Callers that fail
-/// to deliver should hand the claim back via [`release_reminder_claim`].
+/// to write the reminder should hand the claim back via [`release_reminder_claim`].
 pub async fn claim_due_reminders(
     db: &impl ConnectionTrait,
     now: NaiveDateTime,
@@ -593,14 +593,31 @@ pub async fn claim_due_reminders(
         .collect())
 }
 
-/// Hands a claimed reminder back so a later tick retries it.
+/// Whether `claim_id` still holds `recipient_id`'s reminder of the session, locking the claim
+/// until the transaction ends so it cannot be taken over before the reminder is written.
+pub async fn lock_reminder_claim(
+    db: &impl ConnectionTrait,
+    coaching_session_id: Id,
+    recipient_id: Id,
+    claim_id: Id,
+) -> Result<bool, Error> {
+    Ok(coaching_session_reminders::Entity::find()
+        .filter(coaching_session_reminders::Column::CoachingSessionId.eq(coaching_session_id))
+        .filter(coaching_session_reminders::Column::UserId.eq(recipient_id))
+        .filter(coaching_session_reminders::Column::ClaimId.eq(claim_id))
+        .lock_exclusive()
+        .one(db)
+        .await?
+        .is_some())
+}
+
+/// Hands a claimed reminder back so a later tick decides it afresh.
 ///
-/// Called when delivery fails after [`claim_due_reminders`] already claimed the pair.
-/// Deleting the row rather than leaving it stamped is deliberate: a transient Resend
-/// failure should cost a tick, not the whole reminder.
+/// Deleting the row rather than leaving it stamped is what lets a failed write cost a tick,
+/// not the whole reminder.
 ///
-/// Scoped to `claim_id` so a slow failing send cannot delete a claim another replica has
-/// since made and already delivered.
+/// Scoped to `claim_id` so a slow failing write cannot delete a claim another replica has
+/// since made and already written.
 pub async fn release_reminder_claim(
     db: &impl ConnectionTrait,
     coaching_session_id: Id,

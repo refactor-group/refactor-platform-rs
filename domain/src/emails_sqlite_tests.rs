@@ -1417,26 +1417,6 @@ async fn an_action_create_whose_commit_fails_writes_no_email() {
     .await;
 }
 
-/// JOB-01 and MAIL-10: a reminder's recipient is re-read as a member just before the send.
-#[tokio::test]
-async fn a_reminder_recipient_is_mailed_only_while_holding_a_role() {
-    within_time_limit(async {
-        let (db, seeded) = seeded_with(Members::CoachOnly).await;
-        let coachee = seeded.coachee.id;
-        let still_notified = || async {
-            recipient_still_notified(&db, &seeded.relationship, coachee)
-                .await
-                .expect("membership reads")
-        };
-
-        assert!(!still_notified().await);
-
-        seeded.grant_role(&db, coachee).await;
-        assert!(still_notified().await);
-    })
-    .await;
-}
-
 /// Resend answering 500 to `failing`'s address and 200 to `told`'s.
 async fn resend_failing_for(
     server: &mut ServerGuard,

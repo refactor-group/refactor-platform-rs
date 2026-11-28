@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, and the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -8,7 +8,7 @@ Transactional emails are sent via [Resend](https://resend.com/). Most still use 
 |---|---|---|
 | Welcome | User created | New user |
 | Session Scheduled | Coaching session created | Coach + coachee |
-| Session Reminder | Periodic sweep, 24h before the session starts | Coachee |
+| Session Reminder | Periodic sweep, 24h before the session starts | Coachee; both colleagues |
 | Session Rescheduled | Periodic sweep, once a single session's edited schedule settles | Coach + coachee |
 | Action Assigned | Action created, suggestion accepted, or assignees added | Each new assignee |
 
@@ -58,7 +58,6 @@ Encapsulates config resolution so `send_*` functions don't leak config details t
 | Implementor | Env Var |
 |---|---|
 | `AddedToOrganization` | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` |
-| `SessionReminder` | `SESSION_REMINDER_EMAIL_TEMPLATE_ID` |
 
 The composed session and series cancellations carry no link: the record is deleted by the
 time a recipient could click through.
@@ -77,38 +76,42 @@ A series is a single recurring event with one `UID`, so rescheduling or cancelli
 
 ## Session Reminders
 
-Unlike every other notification here, the reminder has no triggering request. It is sent
+Unlike every other notification here, the reminder has no triggering request. It is written
 by a periodic sweep (`domain::jobs::session_reminder`) that each tick claims the sessions
-whose start has entered the lead window and emails the coachee. See
-[Background Jobs](background_jobs.md) for the scheduler and the claim mechanism.
+whose start has entered the lead window, then writes each claimed reminder to the
+[email outbox](email_outbox.md). See [Background Jobs](background_jobs.md) for the scheduler
+and the claim mechanism.
 
 Three properties fall out of deriving "due" from the sessions table rather than from a
 queue of pre-scheduled sends:
 
 - A **rescheduled** session becomes due again on its own, because the claim stamp records
-  the start it was sent for and no longer matches.
-- A **cancelled** session simply stops being due — there is no orphaned job to cancel.
-- A session **booked inside the lead window** is due immediately and reminded on the next
-  tick, so a same-day booking still gets one heads-up.
+  the start it was written for and no longer matches.
+- A **cancelled** session simply stops being due: there is no orphaned job to cancel.
+- A session **booked on shorter notice than the lead** is not reminded, since the
+  scheduled email just told the recipient the same thing.
 
 The reminder goes to each participant the relationship's rules remind (`Rules::is_reminded`):
 the coachee only for coaching, since the coach already holds the invite from the scheduled send;
-both colleagues for a colleague relationship, each by their own notice and claim. It carries no `.ics` —
+both colleagues for a colleague relationship, each by their own notice and claim. It carries no `.ics`:
 the calendar event was delivered when the session was scheduled, and re-sending the same
 `UID`/`SEQUENCE` pair either does nothing or duplicates the event.
 
-Template variables: `first_name`, `other_user_first_name`, `other_user_last_name`,
-`other_user_role` (the other participant and what they are to the recipient: `coach` in a
-coachee's reminder, `colleague` in a colleague's), `session_label` (`coaching session` for
-coaching, `session` for colleagues), `session_label_plural` (`coaching sessions` or `sessions`),
-`organization_name`, `session_date`,
-`session_time`, `session_when`, `session_duration`, `session_url`, plus `session_title` and
-`meeting_url` when the session has them (omitted rather than blanked, so the template's
-`fallback_value` fires). The template should use the `other_user_*` names; see
-[Renamed template variables](#renamed-template-variables) for the old `coach_*` ones.
+Each claimed reminder is settled in its own transaction. What it names (both participants
+and the organization) loads first, on the pool. The transaction then locks the session as
+an edit does, checks the claim still holds, reads whether the recipient is still a member
+whose relationship reminds them, and writes the composed reminder (`SessionReminder`, in
+the recipient's own conversation so it never waits behind the relationship's other
+emails) while keeping the claim. A session that moved after its claim has the claim released instead, so
+a later tick decides afresh; a claim another sweep took over writes nothing. A recipient no
+longer in the organization has their claim released, so re-adding them restores the
+reminder; one their relationship does not remind keeps it. A reminder that fails to render
+or write releases its claim to retry next tick; a failed commit keeps it, since the reminder
+may have been written. The outbox owns delivery and its retries.
 
-Leaving `SESSION_REMINDER_EMAIL_TEMPLATE_ID` unset disables the job — nothing is
-scheduled, rather than a job that logs a config error every few minutes.
+The sweep is scheduled only when emails can be composed (`FRONTEND_BASE_URL` is set) and
+the lead time is valid; otherwise it logs one warning at startup naming the setting and is
+not scheduled.
 
 ## Renamed template variables
 
@@ -120,11 +123,9 @@ and a later release stops sending the old one. These old names are no longer sen
 |---|---|---|
 | Welcome | `coach_first_name` | `inviter_first_name` |
 | Welcome | `coach_full_name` | `inviter_full_name` |
-| Session Reminder | `coach_first_name` | `other_user_first_name` |
-| Session Reminder | `coach_full_name` | `other_user_first_name` and `other_user_last_name`, with `other_user_role` for the role word |
 
 Both welcome variables name whoever sent the invite, who may be an admin or a colleague
-rather than a coach. The session, series and reminder templates name the other participant
+rather than a coach. The session and series templates name the other participant
 by `other_user_role`, which is `colleague` in a colleague relationship, and name the session
 by `session_label` (`Rules::session_label`): `coaching session`, or `session` for colleagues.
 They also carry its plural, `session_label_plural` (`Rules::session_label_plural`):
@@ -217,7 +218,7 @@ scheduled the first upcoming session. Without a provider it is a 502 and nothing
 
 ## Timezone Handling
 
-Session dates are stored as UTC. The `format_session_date_time()` helper converts to each recipient's timezone (from `users.timezone`, an IANA string) using `chrono-tz`, falling back to UTC if invalid.
+Session dates are stored as UTC. `session_when()` converts them to each recipient's timezone (from `users.timezone`, an IANA string) using `chrono-tz`, falling back to UTC if invalid.
 
 ## Environment Variables
 
@@ -226,14 +227,12 @@ Session dates are stored as UTC. The `format_session_date_time()` helper convert
 | `RESEND_API_KEY` | API authentication |
 | `WELCOME_EMAIL_TEMPLATE_ID` | Welcome email template |
 | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` | Added-to-organization template |
-| `SESSION_REMINDER_EMAIL_TEMPLATE_ID` | Upcoming-session reminder template. Unset disables the reminder job |
 | `SESSION_REMINDER_LEAD_HOURS` | How far ahead of a session its reminder is sent (default: `24`) |
 | `SESSION_REMINDER_POLL_MINUTES` | How often the reminder sweep runs (default: `15`) |
 | `SESSION_RESCHEDULE_SETTLE_SECONDS` | How long a single session's schedule must be quiet before its reschedule is emailed (default: `60`, minimum `1`) |
 | `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS` | Longest a reschedule waits for its email after the first unannounced change (default: `300`, never below the settle period) |
-| `FRONTEND_BASE_URL` | Base URL for email links (e.g. `https://app.myrefactor.com`), and for the composed emails' logo and privacy link |
+| `FRONTEND_BASE_URL` | Base URL for email links (e.g. `https://app.myrefactor.com`), and for the composed emails' logo and privacy link. Unset disables the reminder sweep |
 | `SESSION_SCHEDULED_EMAIL_URL_PATH` | URL path template for session links (default: `/coaching-sessions/{session_id}`) |
-| `ACTION_ASSIGNED_EMAIL_URL_PATH` | URL path template for action links (default: `/coaching-sessions/{session_id}?tab=actions`) |
 | `ADDED_TO_ORGANIZATION_EMAIL_URL_PATH` | URL path for added-to-organization links, supports `{organization_id}` (default: `/dashboard`) |
 
 ## Key Files

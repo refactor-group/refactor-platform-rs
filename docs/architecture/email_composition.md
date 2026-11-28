@@ -149,9 +149,16 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   after the action and its assignees. An `AssignmentNotice` loads the parties, who is still a
   member and the goal's title before the transaction; inside it each copy is rendered from
   the action as written, its due date in the assignee's zone, and links to the session's
-  actions tab (`ACTION_ASSIGNED_EMAIL_URL_PATH`). The copy names who assigned it, or tells an
+  actions tab (`/coaching-sessions/{session_id}?tab=actions`). The copy names who assigned it, or tells an
   assignee who assigned it to themselves "You assigned yourself an action". It carries no
   calendar part.
+- **Session reminders**: the reminder sweep writes each claimed reminder in a transaction
+  that locks the session, checks the claim still holds and keeps it. A `ReminderNotice`
+  loads the parties before the transaction; inside it `Reminder::of` reads whether the
+  recipient is still a member their relationship reminds, and the reminder is rendered
+  from the session as locked, its start in the recipient's zone, in the recipient's own
+  conversation. It carries no calendar part. A
+  reminder that does not render fails the write, so its claim is released to retry.
 - **Resent invites**: `POST /coaching_sessions/{id}/resend_invite` and
   `POST /coaching_session_series/{id}/resend_invite` render the same emails and hand them to
   the `Mailer` at once, so they can still answer whether they were delivered. With no email

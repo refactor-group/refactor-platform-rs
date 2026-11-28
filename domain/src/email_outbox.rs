@@ -77,7 +77,7 @@ impl fmt::Debug for OutgoingEmail {
 /// The conversation an email is ordered within, per recipient.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
-    /// Every session and series email in one coaching relationship.
+    /// Every session and series email in one coaching relationship, except the reminder.
     CoachingRelationship(Id),
     /// Every other email about one user.
     User(Id),

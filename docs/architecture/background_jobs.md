@@ -124,14 +124,19 @@ reminded participant has their own claim. The example shows the coachee's seat; 
 statement has one such `SELECT` per seat the relationship's kind reminds
 (`Rules::is_reminded`), joined with `UNION`, so a colleague session reminds both people.
 
-Delivery happens *after* the claim commits, so a failed send would otherwise be lost. The
-reminder sweep therefore deletes the claim (`release_reminder_claim`) on failure, costing
-one tick instead of the whole reminder.
+The email is written *after* the claim commits, each claim in its own transaction that
+locks the session as an edit does, checks the claim still holds (`lock_reminder_claim`)
+and writes the reminder to the email outbox, so the claim is kept exactly when its email
+is written. A failure before the commit rolls that transaction back and deletes the claim
+(`release_reminder_claim`), costing one tick instead of the whole reminder. A failed commit
+keeps the claim, since the reminder may have been written, and a process that dies between
+the claim and its transaction loses that one reminder, as a crash between a claim and a
+send always did: each costs one reminder rather than risking two.
 
 The claim stores what was *claimed*, taken from the CTE snapshot, while the email is built
-from the session as reloaded a moment later. A reschedule landing between the two makes
+from the session as the transaction locked it. A reschedule landing between the two makes
 them disagree, and the new start may not have been announced yet (its pending reschedule
-committed after the snapshot). The sweep therefore sends nothing for that pair and
+committed after the snapshot). The transaction therefore writes nothing for that pair and
 releases the claim, so the next tick decides afresh against the current schedule.
 
 ### Lease-based claims
@@ -156,15 +161,15 @@ everyone owed, so the sweep does not announce the same move again. The reminder'
 claim does not fit here because the row is the work item itself and must be reclaimable,
 not a record of what was sent.
 
-`LIMIT` bounds one tick's batch, so a backlog — the first run after an outage, say —
-drains over several ticks instead of bursting against the Resend API.
+`LIMIT` bounds one tick's batch, so a backlog (the first run after an outage, say)
+drains over several ticks instead of in one burst of work.
 
 ## Registered jobs
 
 | Job | Interval | First run | What it does |
 |---|---|---|---|
 | `password-reset-sweep` | 24h | After interval | Deletes `password_reset_attempts` rows older than 30 days. Retention outlives the 24-hour daily-cap window; the rest is forensics. |
-| `session-reminder` | `SESSION_REMINDER_POLL_MINUTES` (default 15) | Immediately | Emails each participant the relationship's kind reminds (a coaching relationship's coachee, both colleagues) ahead of an upcoming session. Not scheduled at all when `SESSION_REMINDER_EMAIL_TEMPLATE_ID` is unset. |
+| `session-reminder` | `SESSION_REMINDER_POLL_MINUTES` (default 15) | Immediately | Writes the composed reminder of an upcoming session to the email outbox for each participant the relationship's kind reminds (a coaching relationship's coachee, both colleagues), keeping its claim in the same transaction. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset or `SESSION_REMINDER_LEAD_HOURS` is out of range. |
 | `email-outbox` | 1s | Immediately | Delivers due `email_outbox` rows, rendered emails, through the configured provider (Resend) under each row's idempotency key, retrying with backoff and failing rows past 20 hours. Always scheduled. In production the server refuses to start without a provider; elsewhere the sweep fails due rows unsent. See [`email_outbox.md`](email_outbox.md). |
 | `email-outbox-purge` | 1h | After interval | Deletes `email_outbox` rows finished more than 7 days ago. |
 | `coaching-session-pending-reschedule` | 15s | Immediately | Emails a single session's net reschedule once it settles (`SESSION_RESCHEDULE_SETTLE_SECONDS`, default 60, capped by `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS`, default 300). Writes the composed email to the email outbox, restamps each member's notice and settles the row in one transaction. Always scheduled: without `FRONTEND_BASE_URL` it drops due rows unsent, since a pending row suppresses the session's reminder. Also settles invites owed after a kind switch, a session's or a series', writing each to the email outbox with its `SEQUENCE` bump. |
@@ -190,5 +195,5 @@ The session-store expiry task in `web::init_server` stays hand-rolled: it is
 | `domain/src/jobs/coaching_session_pending_reschedule.rs` | Settled-reschedule email sweep |
 | `domain/src/jobs/email_outbox.rs` | Email outbox delivery sweep and purge |
 | `entity_api/src/coaching_session_pending_reschedule.rs` | `claim_due` / `complete` / `release` (lease-based claim) |
-| `entity_api/src/coaching_session.rs` | `claim_due_reminders` / `release_reminder_claim` |
+| `entity_api/src/coaching_session.rs` | `claim_due_reminders` / `lock_reminder_claim` / `release_reminder_claim` |
 | `web/src/lib.rs` | Registers the jobs at server start |

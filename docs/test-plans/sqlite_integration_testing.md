@@ -249,6 +249,14 @@ extractor cannot break one.
   the check, forced with a temporary trigger, is refused the same way rather than surfacing a
   foreign key fault. The tests recreate `user_role_changes` with SQLite defaults, since its id
   and timestamp defaults exist only in the migrations.
+- **The session reminder sweep**
+  (`domain/src/jobs/session_reminder_sqlite_tests.rs`): from the row a claim leaves (the
+  claim itself is Postgres-only SQL), a coachee's reminder is written to the outbox in their
+  own conversation naming their coach and keeps its claim; both colleagues get
+  one each naming the other; a coach of a coaching session gets none and keeps the claim; a
+  recipient no longer a member gets none and is released; a session moved after its claim
+  writes nothing and is released; a claim another sweep took writes nothing and keeps the
+  newer claim; and a failed write releases the claim.
 - **The email outbox** (`domain/src/email_outbox_sqlite_tests.rs`,
   `domain/src/jobs/email_outbox_sqlite_tests.rs`): an email enqueued in a rolled-back
   transaction is not stored. A claim takes due rows oldest first up to its limit, skips a

@@ -61,7 +61,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email, `user/{id}` otherwise. |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}` otherwise. |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
 | `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Cleared when the row finishes. |
@@ -138,7 +138,8 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    reschedules, owed invites) claim, render and enqueue in one transaction. The
    single-session cancellation, session scheduled and session rescheduled emails, the
    session and series invites the pending reschedule sweep owes, every series email
-   (scheduled, rescheduled and cancelled), and the action-assigned email have moved. A session
+   (scheduled, rescheduled and cancelled), the action-assigned email and the session
+   reminder have moved. A session
    or series invite resent on request is composed the same way but handed to the `Mailer`
    directly, since its endpoint still reports whether it was delivered.
 3. Once every sender has moved, `gateway::resend::Client::send_email` and the template
