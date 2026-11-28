@@ -8,7 +8,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use domain::coaching_session as CoachingSessionApi;
 use domain::jwt as JwtApi;
 use log::*;
 use service::config::ApiVersion;
@@ -23,7 +22,9 @@ use service::config::ApiVersion;
     ),
     responses(
         (status = 200, description = "Successfully generated a collaboration token", body = domain::jwts::Jwt),  
+        (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 404, description = "Coaching session not found"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
@@ -32,7 +33,7 @@ use service::config::ApiVersion;
     )
 )]
 pub async fn generate_collab_token(
-    CoachingSessionQueryAccess(session, _relationship): CoachingSessionQueryAccess,
+    CoachingSessionQueryAccess(session, relationship): CoachingSessionQueryAccess,
     CompareApiVersion(_v): CompareApiVersion,
     AuthenticatedUser(_user): AuthenticatedUser,
     State(app_state): State<AppState>,
@@ -42,19 +43,11 @@ pub async fn generate_collab_token(
         session.id
     );
 
-    // A session nobody has opened yet has no document; opening it here creates one.
-    let session = CoachingSessionApi::ensure_hydrated(
-        app_state.db_conn_ref(),
-        &app_state.config,
-        app_state.event_publisher.as_ref(),
-        session,
-    )
-    .await?;
     let jwt = JwtApi::generate_collab_token(
         app_state.db_conn_ref(),
         &app_state.config,
-        app_state.event_publisher.as_ref(),
-        session,
+        &session,
+        &relationship,
     )
     .await?;
 
