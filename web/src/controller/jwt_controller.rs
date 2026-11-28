@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
+use domain::coaching_session as CoachingSessionApi;
 use domain::jwt as JwtApi;
 use log::*;
 use service::config::ApiVersion;
@@ -41,8 +42,21 @@ pub async fn generate_collab_token(
         session.id
     );
 
-    let jwt = JwtApi::generate_collab_token(app_state.db_conn_ref(), &app_state.config, session.id)
-        .await?;
+    // A session nobody has opened yet has no document; opening it here creates one.
+    let session = CoachingSessionApi::ensure_hydrated(
+        app_state.db_conn_ref(),
+        &app_state.config,
+        app_state.event_publisher.as_ref(),
+        session,
+    )
+    .await?;
+    let jwt = JwtApi::generate_collab_token(
+        app_state.db_conn_ref(),
+        &app_state.config,
+        app_state.event_publisher.as_ref(),
+        session,
+    )
+    .await?;
 
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), jwt)))
 }

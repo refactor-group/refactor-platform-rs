@@ -10,13 +10,19 @@
 //! # Example
 //!
 //! ```rust,no_run
+//! use domain::coaching_sessions;
+//! use domain::events::EventPublisher;
 //! use domain::jwt::generate_collab_token;
 //! use sea_orm::DatabaseConnection;
 //! use service::config::Config;
-//! use domain::Id;
 //!
-//! async fn example(db: &DatabaseConnection, config: &Config, coaching_session_id: Id) {
-//!     match generate_collab_token(db, config, coaching_session_id).await {
+//! async fn example(
+//!     db: &DatabaseConnection,
+//!     config: &Config,
+//!     publisher: &EventPublisher,
+//!     session: coaching_sessions::Model,
+//! ) {
+//!     match generate_collab_token(db, config, publisher, session).await {
 //!         Ok(jwt) => println!("Generated JWT: {:?}", jwt),
 //!         Err(e) => eprintln!("Error generating JWT: {:?}", e),
 //!     }
@@ -24,7 +30,8 @@
 //! ```
 
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::{coaching_session, jwts::Jwt, Id};
+use crate::events::EventPublisher;
+use crate::{coaching_session, coaching_sessions, jwts::Jwt};
 use claims::TiptapCollabClaims;
 use jsonwebtoken::{encode, EncodingKey, Header};
 use log::*;
@@ -33,23 +40,22 @@ use service::config::Config;
 
 pub(crate) mod claims;
 
-/// Generates a collaboration token for a coaching session.
+/// Generates a collaboration token for `session`'s shared document.
 ///
-/// This function generates a JWT token that authorizes access to a specific collaborative document
-/// associated with a coaching session. The token includes claims that specify the allowed document
-/// names and other relevant information.
-///
+/// The token authorizes access to the documents of the session's relationship. A session nobody
+/// has opened yet, as a series creates or reschedules it, has no document; it is opened first,
+/// which creates one.
 pub async fn generate_collab_token(
     db: &DatabaseConnection,
     config: &Config,
-    coaching_session_id: Id,
+    event_publisher: &EventPublisher,
+    session: coaching_sessions::Model,
 ) -> Result<Jwt, Error> {
-    let coaching_session = coaching_session::find_by_id(db, coaching_session_id).await?;
+    let session = coaching_session::ensure_hydrated(db, config, event_publisher, session).await?;
+    let session_id = session.id;
 
-    let collab_document_name = coaching_session.collab_document_name.ok_or_else(|| {
-        warn!(
-            "Failed to get collab document name from coaching session with ID: {coaching_session_id}"
-        );
+    let collab_document_name = session.collab_document_name.ok_or_else(|| {
+        warn!("Failed to get collab document name from coaching session with ID: {session_id}");
         Error {
             source: None,
             error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
@@ -123,6 +129,7 @@ fn allowed_documents_scope(collab_document_name: &str) -> Result<String, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
 
     /// The collab-token scope strips the unique doc suffix and authorizes the
     /// whole relationship via `{org}.{rel}.*`. Pins the parse against doc-name
@@ -142,5 +149,55 @@ mod tests {
     #[test]
     fn allowed_documents_scope_errors_on_name_without_separator() {
         assert!(allowed_documents_scope("no-dots-here").is_err());
+    }
+
+    /// A session nobody has opened has no document yet. The token request opens it, under the
+    /// session's lock, and then names the document opening it settled on.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn a_token_for_an_unopened_session_opens_it_first() {
+        let id = Id::new_v4();
+        let now = chrono::Utc::now();
+        let unopened = coaching_sessions::Model {
+            id,
+            coaching_relationship_id: Id::new_v4(),
+            coaching_session_series_id: None,
+            ical_sequence: 0,
+            ical_recurrence_id: None,
+            collab_document_name: None,
+            date: now.naive_utc(),
+            duration_minutes: 60,
+            title: None,
+            meeting_url: None,
+            provider: None,
+            created_at: now.into(),
+            updated_at: now.into(),
+            hydrated_at: None,
+            scheduled_by_user_id: Id::new_v4(),
+            meeting_url_created_by_user_id: None,
+        };
+        // Another request opened it first, so the refetch under the lock finds it opened.
+        let opened = coaching_sessions::Model {
+            collab_document_name: Some(format!("org.rel.{id}-v0")),
+            hydrated_at: Some(now.into()),
+            ..unopened.clone()
+        };
+        let db = sea_orm::MockDatabase::new(sea_orm::DatabaseBackend::Postgres)
+            .append_exec_results([sea_orm::MockExecResult::default()])
+            .append_query_results([[opened]])
+            .into_connection();
+        let config = Config::from_args([
+            "test",
+            "--tiptap-jwt-signing-key=signing-key",
+            "--tiptap-app-id=app",
+        ]);
+
+        let jwt = generate_collab_token(&db, &config, &EventPublisher::new(), unopened)
+            .await
+            .expect("a token");
+
+        assert_eq!(jwt.sub, format!("org.rel.{id}-v0"));
+        let log = format!("{:?}", db.into_transaction_log());
+        assert!(log.contains("pg_advisory_xact_lock"), "{log}");
     }
 }
