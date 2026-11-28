@@ -2485,6 +2485,31 @@ fn a_following_reschedule_names_the_previous_time_of_the_first_moved_session() {
     }
 }
 
+/// A following reschedule that moves the first session later dates its scope from where that
+/// session was, so the sessions it moved are not called unchanged.
+#[test]
+fn a_following_reschedule_dates_its_scope_from_the_first_moved_sessions_old_start() {
+    // From Thursday, November 5, at 18:30 CST to the Tuesday after.
+    let moved = [at(2026, 11, 11, 0), at(2026, 11, 18, 0)]
+        .map(|start| start + chrono::Duration::minutes(30));
+
+    let (texts, _) = chicago_series_rescheduled(
+        moved,
+        PreviousSchedule::FromSession {
+            start: at(2026, 11, 6, 0) + chrono::Duration::minutes(30),
+            cadence: "Weekly".to_string(),
+        },
+    );
+
+    let chicago = &texts[1];
+    for line in [
+        "from Thursday, November 5, 2026 onward",
+        "Sessions before Thursday, November 5, 2026 are unchanged",
+    ] {
+        assert!(chicago.contains(line), "{line}: {chicago}");
+    }
+}
+
 /// KIND-47: a series rescheduled email names the session by its relationship's kind.
 #[test]
 fn series_rescheduled_emails_carry_the_kinds_session_label() {

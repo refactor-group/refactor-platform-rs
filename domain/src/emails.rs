@@ -2026,7 +2026,7 @@ impl SeriesCopy {
                     start,
                     cadence: before,
                 } => Scope::FromSession {
-                    first_moved_date: starts.date.clone(),
+                    first_moved_date: copy.when(*start).date,
                     previous_cadence: before.clone(),
                     previous_time: copy.when(*start).time,
                 },
@@ -2188,22 +2188,12 @@ impl SeriesNotice {
         reach: Vec<Id>,
         upcoming: &Upcoming<'_>,
     ) -> Result<Self, Error> {
-        let composing = Composing::of(config)?;
-        let (parties, goal_titles) = try_join!(
-            InviteParties::load(db, relationship),
-            in_progress_goal_titles(db, Some(upcoming.first.id)),
-        )?;
-        Ok(Self {
-            composing,
-            parties,
-            reach,
-            goal_titles,
-        })
+        Self::loading(db, config, relationship, reach, Some(upcoming.first.id)).await
     }
 
     /// Loads what a reschedule of a series in `relationship` names for `reach`, and the goals
-    /// `anchor`, the session its invite will link to, holds now, or `None` when a load failed,
-    /// which is logged and costs only the email.
+    /// `anchor`, a session that outlives the reschedule, holds now, or `None` when a load
+    /// failed, which is logged and costs only the email.
     pub(crate) async fn rescheduled(
         db: &DatabaseConnection,
         config: &Config,
@@ -2211,27 +2201,37 @@ impl SeriesNotice {
         reach: Vec<Id>,
         anchor: Option<Id>,
     ) -> Option<Self> {
-        async {
-            let composing = Composing::of(config)?;
-            let (parties, goal_titles) = try_join!(
-                InviteParties::load(db, relationship),
-                in_progress_goal_titles(db, anchor),
-            )?;
-            Ok::<_, Error>(Self {
-                composing,
-                parties,
-                reach,
-                goal_titles,
+        Self::loading(db, config, relationship, reach, anchor)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    "Failed to load the series rescheduled emails for relationship {}: {e:?}",
+                    relationship.id
+                )
             })
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the series rescheduled emails for relationship {}: {e:?}",
-                relationship.id
-            )
+            .ok()
+    }
+
+    /// Loads what a series' emails in `relationship` name for `reach`, with the goals `anchor`
+    /// holds.
+    async fn loading(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+        reach: Vec<Id>,
+        anchor: Option<Id>,
+    ) -> Result<Self, Error> {
+        let composing = Composing::of(config)?;
+        let (parties, goal_titles) = try_join!(
+            InviteParties::load(db, relationship),
+            in_progress_goal_titles(db, anchor),
+        )?;
+        Ok(Self {
+            composing,
+            parties,
+            reach,
+            goal_titles,
         })
-        .ok()
     }
 
     /// Loads what the cancellation of a series in relationship `relationship_id` names, or

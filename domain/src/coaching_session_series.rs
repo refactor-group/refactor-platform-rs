@@ -32,6 +32,7 @@ use log::{debug, warn};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
+use std::collections::BTreeSet;
 
 pub use coaching_session::{Frequency, Recurrence, RecurrenceError};
 pub use entity_api::coaching_session_series::find_by_id;
@@ -286,14 +287,8 @@ pub(crate) async fn reschedule(
     // pointer to the bytes.
     let image_keys = coaching_session_image::storage_keys_for_sessions(db, &future_ids).await?;
     // Loaded outside the transaction: a failed read there would abort it.
-    let notice = emails::SeriesNotice::rescheduled(
-        db,
-        config,
-        &relationship,
-        member_ids,
-        future_sessions.first().map(|session| session.id),
-    )
-    .await;
+    let notice =
+        emails::SeriesNotice::rescheduled(db, config, &relationship, member_ids, None).await;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
 
@@ -309,6 +304,7 @@ pub(crate) async fn reschedule(
     let replaced_sessions =
         entity_api::coaching_session::find_future_sessions_by_series_id(&txn, series_id, now_naive)
             .await?;
+    ensure_unchanged_since(&future_ids, &replaced_sessions)?;
 
     entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids).await?;
 
@@ -462,10 +458,13 @@ impl FollowingPlan {
         sessions: &[coaching_sessions::Model],
         now: NaiveDateTime,
     ) -> emails::PreviousSchedule {
-        let start = self
-            .moves
-            .first()
-            .map_or(self.rule.start_at, |landing| landing.session.date);
+        // The slot, not the date: a session moved on its own still held the series' old time.
+        let start = self.moves.first().map_or(self.rule.start_at, |landing| {
+            landing
+                .session
+                .ical_recurrence_id
+                .unwrap_or(landing.session.date)
+        });
         let cadence = existing.recurrence.summary();
         let affected = self.affected_ids();
         let earlier_remain = sessions
@@ -712,7 +711,7 @@ pub(crate) async fn reschedule_following(
     let snapshot = entity_api::coaching_session::find_by_series_id(db, series_id).await?;
     let draft = plan_following(&snapshot_rule, &snapshot, &request, owner_zone, now)?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
-    // Loaded outside the transaction: a failed read there would abort it. A request that moves
+    // Loaded outside the transaction, where a failed read would abort it. A request that moves
     // nothing owes no email, so it loads none.
     let notice = match draft.changes_nothing() {
         true => None,
@@ -735,6 +734,7 @@ pub(crate) async fn reschedule_following(
     let existing_rule = rule_of(&existing)?;
     let sessions = entity_api::coaching_session::find_by_series_id(&txn, series_id).await?;
     let plan = plan_following(&existing_rule, &sessions, &request, owner_zone, now)?;
+    ensure_planned_as_drafted(&draft, &plan)?;
 
     if plan.changes_nothing() {
         debug!("Following reschedule of series {series_id} matches its sessions; nothing to do");
@@ -1107,6 +1107,39 @@ struct OwedInvite {
     upcoming_ids: Vec<Id>,
     relationship: coaching_relationships::Model,
     member_ids: Vec<Id>,
+}
+
+/// Refuses a following reschedule that the plan under the locks would carry out although its
+/// draft from before them moved nothing: its emails were never loaded, so the move would go
+/// untold.
+fn ensure_planned_as_drafted(draft: &FollowingPlan, plan: &FollowingPlan) -> Result<(), Error> {
+    match draft.changes_nothing() && !plan.changes_nothing() {
+        true => Err(series_changed()),
+        false => Ok(()),
+    }
+}
+
+/// Refuses a reschedule whose snapshot of upcoming sessions, `snapshot`, no longer matches
+/// `locked`, what the series holds under its locks: deleting the snapshot's ids would remove
+/// sessions another write moved out of the series, and its cleanup their documents and images.
+fn ensure_unchanged_since(
+    snapshot: &[Id],
+    locked: &[coaching_sessions::Model],
+) -> Result<(), Error> {
+    let locked: BTreeSet<Id> = locked.iter().map(|session| session.id).collect();
+    match snapshot.iter().copied().collect::<BTreeSet<_>>() == locked {
+        true => Ok(()),
+        false => Err(series_changed()),
+    }
+}
+
+/// The refusal of a reschedule whose series another write changed during the request.
+fn series_changed() -> Error {
+    Error::conflict_because(
+        reason::SERIES_CHANGED,
+        "This series changed while it was being rescheduled. Try again.",
+        serde_json::json!({}),
+    )
 }
 
 /// What series `id`'s invite owed to `user_id` names and lists, or `None` when none is owed.
@@ -1490,8 +1523,6 @@ mod tests {
             .append_query_results(vec![p.members()])
             .append_query_results(vec![Vec::<coaching_session_images::Model>::new()]);
         let db = invite_loads(db, p.relationship.organization_id, &p.coach, &p.coachee)
-            // the first upcoming session's goals
-            .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
             // the series, locked, then the locked re-read
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![future])
@@ -2442,6 +2473,50 @@ mod tests {
         Ok(())
     }
 
+    /// A following reschedule names the old time by the first moved session's slot, so a
+    /// session moved on its own does not stand in for the series' old time.
+    #[test]
+    fn a_following_reschedule_names_the_slot_it_moved_from() -> Result<(), Error> {
+        let (_, rule, mut sessions) = following_fixture(3);
+        let slot = sessions[0].date;
+        sessions[0].date = slot + chrono::Duration::hours(4);
+        let request = FollowingReschedule {
+            coaching_session_id: sessions[0].id,
+            start_at: slot + chrono::Duration::hours(1),
+            duration: None,
+            recurrence: None,
+        };
+
+        let plan = plan_following(
+            &rule,
+            &sessions,
+            &request,
+            chrono_tz::UTC,
+            start() - chrono::Duration::days(1),
+        )?;
+
+        match plan.previous(&rule, &sessions, start() - chrono::Duration::days(1)) {
+            emails::PreviousSchedule::WholeSeries { start, .. } => assert_eq!(start, Some(slot)),
+            emails::PreviousSchedule::FromSession { start, .. } => assert_eq!(start, slot),
+        }
+        Ok(())
+    }
+
+    /// A whole reschedule whose upcoming sessions changed between its snapshot and its locks is
+    /// refused, and one that matches goes ahead.
+    #[test]
+    fn a_reschedule_is_refused_when_its_series_changed_under_it() {
+        let (_, _, sessions) = following_fixture(2);
+        let ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
+
+        assert!(ensure_unchanged_since(&ids, &sessions).is_ok());
+        let refused = ensure_unchanged_since(&ids, &sessions[..1]).expect_err("a session left");
+        assert!(
+            format!("{refused:?}").contains("series_changed"),
+            "{refused:?}"
+        );
+    }
+
     /// A weekly series `id` in relationship `relationship_id`, never sent.
     fn series_row(id: Id, relationship_id: Id) -> Model {
         let now = chrono::Utc::now();
@@ -2644,11 +2719,7 @@ mod tests {
     }
 
     fn written_sql(db: sea_orm::DatabaseConnection) -> Vec<String> {
-        db.into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect()
+        statements(db).into_iter().map(|stmt| stmt.sql).collect()
     }
 
     fn is_write(sql: &str) -> bool {
