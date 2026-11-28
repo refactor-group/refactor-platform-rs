@@ -103,7 +103,7 @@ Seed a session 30 minutes out (inside a 1 hour lead), then wait one tick.
 
 - **Expect** log `[session-reminder] processed 1 item(s)`.
 - **Expect** one `email_outbox` row of kind `session_reminder`, `subject_key`
-  `coaching_relationship/<relationship id>`, addressed to the coachee, not the coach.
+  `user/<coachee id>`, addressed to the coachee, not the coach.
 - **Expect** one capture in `/tmp/resend_capture.jsonl` addressed to the coachee, with no
   template: a rendered subject `Your coaching session with <coach> is coming up`, `html`
   and `text` bodies, and no attachment.

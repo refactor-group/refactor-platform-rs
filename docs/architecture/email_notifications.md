@@ -97,15 +97,17 @@ both colleagues for a colleague relationship, each by their own notice and claim
 the calendar event was delivered when the session was scheduled, and re-sending the same
 `UID`/`SEQUENCE` pair either does nothing or duplicates the event.
 
-Each claimed reminder is settled in its own transaction. Its reads (the relationship, who
-is still a member, both participants and the organization) run first, on the pool. The
-transaction then locks the session as an edit does, checks the claim still holds, and
-writes the composed reminder (`SessionReminder`, in the relationship's conversation) while
-keeping the claim. A session that moved after its claim has the claim released instead, so
+Each claimed reminder is settled in its own transaction. What it names (both participants
+and the organization) loads first, on the pool. The transaction then locks the session as
+an edit does, checks the claim still holds, reads whether the recipient is still a member
+whose relationship reminds them, and writes the composed reminder (`SessionReminder`, in
+the recipient's own conversation so it never waits behind the relationship's other
+emails) while keeping the claim. A session that moved after its claim has the claim released instead, so
 a later tick decides afresh; a claim another sweep took over writes nothing. A recipient no
 longer in the organization has their claim released, so re-adding them restores the
 reminder; one their relationship does not remind keeps it. A reminder that fails to render
-or write releases its claim to retry next tick. The outbox owns delivery and its retries.
+or write releases its claim to retry next tick; a failed commit keeps it, since the reminder
+may have been written. The outbox owns delivery and its retries.
 
 The sweep is scheduled only when emails can be composed (`FRONTEND_BASE_URL` is set) and
 the lead time is valid; otherwise it logs one warning at startup naming the setting and is

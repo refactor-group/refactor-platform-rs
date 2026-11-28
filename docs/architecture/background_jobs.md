@@ -127,10 +127,11 @@ statement has one such `SELECT` per seat the relationship's kind reminds
 The email is written *after* the claim commits, each claim in its own transaction that
 locks the session as an edit does, checks the claim still holds (`lock_reminder_claim`)
 and writes the reminder to the email outbox, so the claim is kept exactly when its email
-is written. A failed render or write rolls that transaction back and deletes the claim
-(`release_reminder_claim`), costing one tick instead of the whole reminder. A process that
-dies between the claim and its transaction loses that one reminder, as a crash between a
-claim and a send always did.
+is written. A failure before the commit rolls that transaction back and deletes the claim
+(`release_reminder_claim`), costing one tick instead of the whole reminder. A failed commit
+keeps the claim, since the reminder may have been written, and a process that dies between
+the claim and its transaction loses that one reminder, as a crash between a claim and a
+send always did: each costs one reminder rather than risking two.
 
 The claim stores what was *claimed*, taken from the CTE snapshot, while the email is built
 from the session as the transaction locked it. A reschedule landing between the two makes

@@ -320,7 +320,7 @@ impl Client {
                 info!("Email sent successfully to {to_emails:?}, id: {id:?}");
                 Ok(())
             }
-            // Only a post under a key reads a conflict as already sent.
+            // Not reached: only a post under a key reads a conflict as already sent.
             Posted::AlreadySent => Ok(()),
             Posted::Refused {
                 status,

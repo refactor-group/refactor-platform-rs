@@ -1802,83 +1802,86 @@ async fn goal_title(db: &DatabaseConnection, id: Option<Id>) -> Option<String> {
         .title
 }
 
-/// Whether a claimed reminder is owed, and what it names when it is.
+/// Whether a claimed reminder is owed, and to which seat when it is.
 pub(crate) enum Reminder {
-    Owed(Box<ReminderNotice>),
+    Owed(Seat),
     /// Their relationship does not remind them.
     NotReminded,
     /// They are no longer in the relationship's organization.
     NotAMember,
 }
 
-/// What one participant's reminder of a session names, loaded before the transaction that
-/// writes it, so that transaction only renders and writes it.
+impl Reminder {
+    /// Whether `recipient_id` is owed a reminder of a session in `relationship_id`, as `db`
+    /// reads the relationship and its members now.
+    pub(crate) async fn of(
+        db: &impl ConnectionTrait,
+        relationship_id: Id,
+        recipient_id: Id,
+    ) -> Result<Self, Error> {
+        let relationship = coaching_relationship::find_by_id(db, relationship_id).await?;
+        let Some(seat) = reminded_seat(&relationship, recipient_id) else {
+            return Ok(Self::NotReminded);
+        };
+        Ok(
+            match notify_member_ids(db, &relationship)
+                .await?
+                .contains(&recipient_id)
+            {
+                true => Self::Owed(seat),
+                false => Self::NotAMember,
+            },
+        )
+    }
+}
+
+/// What a session's reminders name, loaded before the transaction that writes one, so that
+/// transaction only checks, renders and writes it.
 pub(crate) struct ReminderNotice {
     composing: Composing,
     parties: InviteParties,
-    relationship_id: Id,
-    /// The seat the reminder is for, which picks the copy.
-    seat: Seat,
 }
 
 impl ReminderNotice {
-    /// Loads what `session`'s reminder to `recipient_id` names, or why none is owed. Reads
-    /// nothing when no email can be composed.
+    /// Loads what `session`'s reminders name. Reads nothing when no email can be composed.
     pub(crate) async fn load(
         db: &DatabaseConnection,
         config: &Config,
         session: &coaching_sessions::Model,
-        recipient_id: Id,
-    ) -> Result<Reminder, Error> {
+    ) -> Result<Self, Error> {
         let composing = Composing::of(config)?;
         let relationship =
             coaching_relationship::find_by_id(db, session.coaching_relationship_id).await?;
-        let Some(seat) = reminded_seat(&relationship, recipient_id) else {
-            return Ok(Reminder::NotReminded);
-        };
-        if !notify_member_ids(db, &relationship)
-            .await?
-            .contains(&recipient_id)
-        {
-            return Ok(Reminder::NotAMember);
-        }
-        Ok(Reminder::Owed(Box::new(Self {
+        Ok(Self {
             composing,
             parties: InviteParties::load(db, &relationship).await?,
-            relationship_id: relationship.id,
-            seat,
-        })))
+        })
     }
 
-    /// Writes the reminder of `session`, as the writing transaction holds it, on `txn`, in the
-    /// relationship's conversation. Fails when it does not render, so it is retried.
+    /// Writes the reminder of `session`, as the writing transaction holds it, to the user in
+    /// `seat`, on `txn`, in their own conversation so it never waits behind the relationship's
+    /// other emails. Fails when it does not render, so it is retried.
     pub(crate) async fn enqueue(
         &self,
         txn: &DatabaseTransaction,
         session: &coaching_sessions::Model,
+        seat: Seat,
     ) -> Result<(), Error> {
         let [(_, coachee), (_, coach)] = self.parties.participants().copies();
-        let to = match self.seat {
+        let to = match seat {
             Seat::CoachId => coach,
             Seat::CoacheeId => coachee,
         };
         let (duration, url) = self.composing.length_and_link(session);
         let reminder = SessionCopy::of(to.copy(&self.parties.organization, Vec::new()), session)
             .reminder(session, duration, url);
-        let envelopes = envelope(
-            &self.composing.brand,
-            &reminder,
-            Subject::CoachingRelationship(self.relationship_id),
-            to.user.id,
-        )
-        .into_iter()
-        .collect();
-        write(
-            txn,
-            require_all(&[to.user.id], envelopes, SessionReminder::KIND)?,
-        )
-        .await
-        .map(|_| ())
+        let envelope = Envelope {
+            kind: SessionReminder::KIND,
+            subject: Subject::User(to.user.id),
+            recipient_id: to.user.id,
+            email: compose(&reminder, &self.composing.brand)?,
+        };
+        write(txn, vec![envelope]).await.map(|_| ())
     }
 }
 

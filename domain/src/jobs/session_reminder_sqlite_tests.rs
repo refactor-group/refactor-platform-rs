@@ -29,7 +29,6 @@ fn composing() -> Config {
 /// A session two hours out between Cal Coach and Dee Coachee, in a relationship of `kind`;
 /// the coach holds a role only when `coach_is_member`, the coachee always.
 struct Seeded {
-    relationship_id: Id,
     coach_id: Id,
     coachee_id: Id,
     session: coaching_sessions::Model,
@@ -85,7 +84,6 @@ impl Seeded {
         .await
         .expect("the session is seeded");
         Self {
-            relationship_id,
             coach_id,
             coachee_id,
             session,
@@ -178,8 +176,8 @@ async fn settle(
     (ctx, handled)
 }
 
-/// MAIL-10: a coaching session reminds its coachee alone, in the relationship's conversation,
-/// naming their coach, and the claim stays as the record that it was written.
+/// MAIL-10: a coaching session reminds its coachee alone, in their own conversation, naming
+/// their coach, and the claim stays as the record that it was written.
 #[tokio::test]
 async fn a_coachees_reminder_is_written_naming_their_coach_and_keeps_its_claim() {
     within_time_limit(async {
@@ -195,7 +193,7 @@ async fn a_coachees_reminder_is_written_naming_their_coach_and_keeps_its_claim()
             [(
                 seeded.coachee_id,
                 "session_reminder".to_string(),
-                format!("coaching_relationship/{}", seeded.relationship_id),
+                format!("user/{}", seeded.coachee_id),
                 "Your coaching session with Cal Coach is coming up".to_string(),
             )]
         );
@@ -221,7 +219,6 @@ async fn both_colleagues_are_reminded_once_each_naming_the_other() {
         let (ctx, handled) = settle(db, composing(), &due).await;
 
         assert_eq!(handled, [true, true]);
-        let subject = format!("coaching_relationship/{}", seeded.relationship_id);
         let kind = "session_reminder".to_string();
         assert_eq!(
             written(&ctx.db).await,
@@ -229,13 +226,13 @@ async fn both_colleagues_are_reminded_once_each_naming_the_other() {
                 (
                     seeded.coachee_id,
                     kind.clone(),
-                    subject.clone(),
+                    format!("user/{}", seeded.coachee_id),
                     "Your session with Cal Coach is coming up".to_string(),
                 ),
                 (
                     seeded.coach_id,
                     kind,
-                    subject,
+                    format!("user/{}", seeded.coach_id),
                     "Your session with Dee Coachee is coming up".to_string(),
                 ),
             ]
@@ -359,27 +356,6 @@ async fn a_failed_write_releases_the_claim_and_writes_nothing() {
 
         assert_eq!(handled, [false]);
         assert!(claims(&ctx.db, seeded.session.id).await.is_empty());
-    })
-    .await;
-}
-
-/// A stack that composes no email keeps the claim unsent rather than retrying it forever.
-#[tokio::test]
-async fn a_reminder_that_cannot_compose_keeps_its_claim_unsent() {
-    within_time_limit(async {
-        let db = database().await;
-        let seeded = Seeded::new(&db, Kind::Coaching, true).await;
-        let due = seeded.claim(&db, seeded.coachee_id).await;
-
-        let (ctx, handled) =
-            settle(db, Config::from_args(["test"]), std::slice::from_ref(&due)).await;
-
-        assert_eq!(handled, [true]);
-        assert!(written(&ctx.db).await.is_empty());
-        assert_eq!(
-            claims(&ctx.db, seeded.session.id).await,
-            BTreeMap::from([(seeded.coachee_id, due.claim_id)])
-        );
     })
     .await;
 }

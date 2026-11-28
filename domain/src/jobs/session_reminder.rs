@@ -24,8 +24,7 @@
 //! keeps the claim or, for a session that moved after the claim, releases it. A recipient
 //! no longer in the organization has the claim released; one their relationship does not
 //! remind keeps it unsent. A reminder that fails to render or write releases its claim to
-//! retry next tick; a stack that composes no email keeps it unsent. The outbox owns
-//! delivery, so a written reminder counts as sent.
+//! retry next tick. The outbox owns delivery, so a written reminder counts as sent.
 //!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.
 
@@ -38,7 +37,7 @@ use service::config::Config;
 
 use crate::coaching_session::{self, DueReminder};
 use crate::emails;
-use crate::error::{DomainErrorKind, Error, InternalErrorKind};
+use crate::error::Error;
 use crate::jobs::{Context, FirstRun, Job, Outcome};
 
 /// Most reminders one tick will claim, bounding the work a tick does. A backlog (first run
@@ -79,38 +78,18 @@ impl Sweep {
     }
 }
 
-/// Writes one claimed reminder; returns whether it was handled. A stack that composes no
-/// email keeps the claim unsent; any other failure releases it to retry.
+/// Writes one claimed reminder; returns whether it was handled. A failure is logged as an
+/// error, since one that repeats every tick costs the reminder.
 async fn enqueue(ctx: &Context, reminder: &DueReminder) -> bool {
-    let (session, user) = (reminder.session.id, reminder.recipient_id);
-    match coaching_session::enqueue_reminder(&ctx.db, &ctx.config, reminder).await {
-        Ok(()) => true,
-        Err(e)
-            if matches!(
-                e.error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Config)
-            ) =>
-        {
-            warn!("[session-reminder] session {session} to user {user} is dropped unsent: no email can be composed: {e:?}");
-            true
-        }
-        Err(e) => {
-            warn!("[session-reminder] could not write session {session} to user {user}: {e:?}");
-            release(ctx, reminder).await;
-            false
-        }
-    }
-}
-
-/// Hands a claim back so a later tick retries it. A claim left in place means the reminder
-/// is never written and nothing says so, hence the warning.
-async fn release(ctx: &Context, reminder: &DueReminder) {
-    let (session, user) = (reminder.session.id, reminder.recipient_id);
-    if let Err(e) =
-        coaching_session::release_reminder_claim(&*ctx.db, session, user, reminder.claim_id).await
-    {
-        warn!("[session-reminder] could not release session {session} for user {user}; it will not be retried: {e:?}");
-    }
+    coaching_session::enqueue_reminder(&ctx.db, &ctx.config, reminder)
+        .await
+        .inspect_err(|e| {
+            error!(
+                "[session-reminder] could not write session {} to user {}: {e:?}",
+                reminder.session.id, reminder.recipient_id
+            )
+        })
+        .is_ok()
 }
 
 #[async_trait]

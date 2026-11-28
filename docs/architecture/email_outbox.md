@@ -61,7 +61,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email, `user/{id}` otherwise. |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}` otherwise. |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
 | `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Cleared when the row finishes. |

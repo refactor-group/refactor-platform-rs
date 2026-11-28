@@ -89,7 +89,8 @@ fn exec_ok() -> MockExecResult {
 }
 
 /// A due reminder is loaded on the pool, then written in one transaction that locks the
-/// session, then the claim, then the outbox's conversation, and writes no other way: the
+/// session, then the claim, reads whether the recipient is still owed it, then locks the
+/// outbox's conversation, and writes no other way: the
 /// provider is never called. A second tick, whose claim finds nothing current, writes nothing.
 #[tokio::test]
 async fn a_reminder_locks_the_session_then_its_claim_then_the_conversation_in_one_transaction() {
@@ -134,12 +135,13 @@ async fn a_reminder_locks_the_session_then_its_claim_then_the_conversation_in_on
             )]])
             .append_query_results([vec![session.clone()]])
             .append_query_results([vec![relationship.clone()]])
-            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([vec![coach]])
             .append_query_results([vec![coachee]])
             .append_query_results([vec![organization(relationship.organization_id)]])
             .append_query_results([vec![session.clone()]])
             .append_query_results([vec![claim]])
+            .append_query_results([vec![relationship.clone()]])
+            .append_query_results([both_participants_are_members(&relationship)])
             // the conversation lock and the outbox write
             .append_exec_results([exec_ok(), exec_ok()])
             // the second tick's claim
@@ -186,6 +188,8 @@ async fn a_reminder_locks_the_session_then_its_claim_then_the_conversation_in_on
         "BEGIN",
         r#"FROM "refactor_platform"."coaching_sessions""#,
         r#"FROM "refactor_platform"."coaching_session_reminders""#,
+        r#"FROM "refactor_platform"."coaching_relationships""#,
+        r#"FROM "refactor_platform"."user_roles""#,
         "pg_advisory_xact_lock",
         r#"INSERT INTO "refactor_platform"."email_outbox""#,
         "COMMIT",

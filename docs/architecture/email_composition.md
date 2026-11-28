@@ -154,9 +154,10 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   calendar part.
 - **Session reminders**: the reminder sweep writes each claimed reminder in a transaction
   that locks the session, checks the claim still holds and keeps it. A `ReminderNotice`
-  loads the relationship, who is still a member and the parties before the transaction;
-  inside it the reminder is rendered from the session as locked, its start in the
-  recipient's zone, in the relationship's conversation. It carries no calendar part. A
+  loads the parties before the transaction; inside it `Reminder::of` reads whether the
+  recipient is still a member their relationship reminds, and the reminder is rendered
+  from the session as locked, its start in the recipient's zone, in the recipient's own
+  conversation. It carries no calendar part. A
   reminder that does not render fails the write, so its claim is released to retry.
 - **Resent invites**: `POST /coaching_sessions/{id}/resend_invite` and
   `POST /coaching_session_series/{id}/resend_invite` render the same emails and hand them to
