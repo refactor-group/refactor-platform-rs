@@ -1146,6 +1146,24 @@ async fn create_meeting_url(
     }
 }
 
+/// The name of `session`'s shared document in `relationship`, creating the document when the
+/// session has never been opened. Opening it later records this same name, since both derive it
+/// from the session id, and the create treats an existing document as created.
+pub(crate) async fn document_name(
+    db: &DatabaseConnection,
+    config: &Config,
+    session: &Model,
+    relationship: &coaching_relationships::Model,
+) -> Result<String, Error> {
+    if let Some(name) = &session.collab_document_name {
+        return Ok(name.clone());
+    }
+    let organization = organization::find_by_id(db, relationship.organization_id).await?;
+    let name = generate_document_name(&organization.slug, &relationship.slug, session.id);
+    TiptapDocument::new(config).await?.create(&name).await?;
+    Ok(name)
+}
+
 /// Formats a collab-document name as `{org}.{rel}.{unique_id}-v0`. The suffix is
 /// supplied by the caller, not minted here: the deferred path passes the stable
 /// session id so repeated hydration attempts converge on one document, while the

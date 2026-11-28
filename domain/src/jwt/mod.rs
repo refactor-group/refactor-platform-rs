@@ -11,12 +11,17 @@
 //!
 //! ```rust,no_run
 //! use domain::jwt::generate_collab_token;
+//! use domain::{coaching_relationships, coaching_sessions};
 //! use sea_orm::DatabaseConnection;
 //! use service::config::Config;
-//! use domain::Id;
 //!
-//! async fn example(db: &DatabaseConnection, config: &Config, coaching_session_id: Id) {
-//!     match generate_collab_token(db, config, coaching_session_id).await {
+//! async fn example(
+//!     db: &DatabaseConnection,
+//!     config: &Config,
+//!     session: &coaching_sessions::Model,
+//!     relationship: &coaching_relationships::Model,
+//! ) {
+//!     match generate_collab_token(db, config, session, relationship).await {
 //!         Ok(jwt) => println!("Generated JWT: {:?}", jwt),
 //!         Err(e) => eprintln!("Error generating JWT: {:?}", e),
 //!     }
@@ -24,7 +29,7 @@
 //! ```
 
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::{coaching_session, jwts::Jwt, Id};
+use crate::{coaching_relationships, coaching_session, coaching_sessions, jwts::Jwt};
 use claims::TiptapCollabClaims;
 use jsonwebtoken::{encode, EncodingKey, Header};
 use log::*;
@@ -33,30 +38,18 @@ use service::config::Config;
 
 pub(crate) mod claims;
 
-/// Generates a collaboration token for a coaching session.
+/// Generates a collaboration token for `session`'s shared document in `relationship`.
 ///
-/// This function generates a JWT token that authorizes access to a specific collaborative document
-/// associated with a coaching session. The token includes claims that specify the allowed document
-/// names and other relevant information.
-///
+/// The token authorizes access to the documents of the session's relationship. A session nobody
+/// has opened yet, as a series creates or reschedules it, has no document; it is created here.
 pub async fn generate_collab_token(
     db: &DatabaseConnection,
     config: &Config,
-    coaching_session_id: Id,
+    session: &coaching_sessions::Model,
+    relationship: &coaching_relationships::Model,
 ) -> Result<Jwt, Error> {
-    let coaching_session = coaching_session::find_by_id(db, coaching_session_id).await?;
-
-    let collab_document_name = coaching_session.collab_document_name.ok_or_else(|| {
-        warn!(
-            "Failed to get collab document name from coaching session with ID: {coaching_session_id}"
-        );
-        Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                "Failed to get collab document name from coaching session".to_string(),
-            )),
-        }
-    })?;
+    let collab_document_name =
+        coaching_session::document_name(db, config, session, relationship).await?;
 
     let allowed_document_name_str = allowed_documents_scope(&collab_document_name)?;
     let tiptap_jwt_signing_key = config.tiptap_jwt_signing_key().ok_or_else(|| {
@@ -123,6 +116,7 @@ fn allowed_documents_scope(collab_document_name: &str) -> Result<String, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
 
     /// The collab-token scope strips the unique doc suffix and authorizes the
     /// whole relationship via `{org}.{rel}.*`. Pins the parse against doc-name
