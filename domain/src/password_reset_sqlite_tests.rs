@@ -14,8 +14,17 @@ use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::sqlite::{self, mirror_migration_defaults, seed_user, within_time_limit};
 use crate::token_purpose::TokenPurpose;
 
-/// Enough to compose the reset email.
+/// Enough to compose the reset email and send it.
 fn composing() -> Config {
+    Config::from_args([
+        "test",
+        "--frontend-base-url=https://app.example.com",
+        "--resend-api-key=test_key",
+    ])
+}
+
+/// Enough to compose the reset email, with no provider to send it.
+fn no_provider() -> Config {
     Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
@@ -24,6 +33,7 @@ fn overlong_links() -> Config {
     Config::from_args([
         "test",
         "--frontend-base-url=https://app.example.com",
+        "--resend-api-key=test_key",
         "--password-reset-token-expiry-seconds=18446744073709551615",
     ])
 }
@@ -155,12 +165,28 @@ async fn a_reset_on_a_stack_that_cannot_compose_its_email_writes_no_email_and_no
     within_time_limit(async {
         let (db, _, email) = with_user().await;
 
-        for config in [Config::from_args(["test"]), overlong_links()] {
+        for config in [
+            Config::from_args(["test", "--resend-api-key=test_key"]),
+            overlong_links(),
+        ] {
             request(&db, &config, &email).await;
 
             assert!(rows(&*db).await.is_empty());
             assert!(tokens(&db).await.is_empty());
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reset_on_a_stack_with_no_email_provider_writes_no_email_and_no_link() {
+    within_time_limit(async {
+        let (db, _, email) = with_user().await;
+
+        request(&db, &no_provider(), &email).await;
+
+        assert!(rows(&*db).await.is_empty());
+        assert!(tokens(&db).await.is_empty());
     })
     .await;
 }

@@ -225,13 +225,9 @@ pub async fn resend_invite(
             .into_iter()
             .map(|relationship| relationship.kind)
             .collect();
-    let invite = MagicLinkEmail::welcome(config, user, inviter, organization, &kinds)?;
-
-    let txn = db.begin().await.map_err(EntityApiError::from)?;
-    invite.enqueue(&txn).await?;
-    txn.commit().await.map_err(EntityApiError::from)?;
-
-    Ok(())
+    MagicLinkEmail::welcome(config, user, inviter, organization, &kinds)?
+        .enqueue_alone(db)
+        .await
 }
 
 /// Deletes an account and every role it holds.

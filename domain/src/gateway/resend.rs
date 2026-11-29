@@ -6,7 +6,9 @@ use reqwest::StatusCode;
 use serde::Serialize;
 use service::config::Config;
 
-use crate::email_outbox::{Attachment as OutboxAttachment, Mailer, OutgoingEmail, Receipt};
+use crate::email_outbox::{
+    Attachment as OutboxAttachment, Mailbox, Mailer, OutgoingEmail, Receipt,
+};
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 
 /// Path appended to the configured base URL when sending emails.
@@ -28,23 +30,24 @@ pub struct Client {
     base_url: String,
 }
 
-/// Format a recipient as an RFC 5322 mailbox string.
+/// `mailbox` as an RFC 5322 mailbox string: the address alone when it has no name, else the
+/// name as a quoted-string with its `\` and `"` backslash-escaped, then the address.
 ///
-/// The display name is wrapped in a quoted-string and its `\` and `"` are
-/// backslash-escaped. Names come from user-supplied first/last name fields and
-/// may contain "specials" (comma, quote, angle brackets, etc.); quoting
-/// unconditionally is always valid and avoids brittle specials-detection.
-fn format_mailbox(name: &str, email: &str) -> String {
-    let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\" <{email}>")
-}
-
-/// `email` as a mailbox string, with `name` when there is one.
-fn mailbox(email: &str, name: Option<&str>) -> String {
-    match name {
-        Some(name) if !name.is_empty() => format_mailbox(name, email),
-        _ => email.to_string(),
-    }
+/// Names come from user-supplied first/last name fields and may contain "specials" (comma,
+/// quote, angle brackets, etc.); quoting unconditionally is always valid and avoids brittle
+/// specials-detection.
+fn mailbox(mailbox: &Mailbox) -> String {
+    mailbox
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || mailbox.email.clone(),
+            |name| {
+                let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\" <{}>", mailbox.email)
+            },
+        )
 }
 
 impl Client {
@@ -125,16 +128,9 @@ struct RenderedRequest<'a> {
 impl<'a> From<&'a OutgoingEmail> for RenderedRequest<'a> {
     fn from(email: &'a OutgoingEmail) -> Self {
         Self {
-            from: mailbox(&email.from.email, email.from.name.as_deref()),
-            to: email
-                .to
-                .iter()
-                .map(|to| mailbox(&to.email, to.name.as_deref()))
-                .collect(),
-            reply_to: email
-                .reply_to
-                .as_ref()
-                .map(|reply_to| mailbox(&reply_to.email, reply_to.name.as_deref())),
+            from: mailbox(&email.from),
+            to: email.to.iter().map(mailbox).collect(),
+            reply_to: email.reply_to.as_ref().map(mailbox),
             subject: &email.subject,
             html: &email.html,
             text: &email.text,
@@ -237,7 +233,6 @@ mod tests {
     use service::config::Config;
 
     use super::*;
-    use crate::email_outbox::Mailbox;
 
     #[tokio::test]
     async fn test_client_creation_fails_without_api_key() {
@@ -249,18 +244,26 @@ mod tests {
     }
 
     #[test]
-    fn test_format_mailbox_quotes_and_escapes_specials() {
+    fn test_mailbox_quotes_and_escapes_specials() {
+        let named = |name: &str, email: &str| {
+            mailbox(&Mailbox {
+                email: email.to_string(),
+                name: Some(name.to_string()),
+            })
+        };
         // A comma would split into two malformed mailboxes if left unquoted.
         assert_eq!(
-            format_mailbox("Smith, Jr.", "jr@example.com"),
+            named("Smith, Jr.", "jr@example.com"),
             r#""Smith, Jr." <jr@example.com>"#
         );
         // Literal backslash and quote must be backslash-escaped inside the
         // quoted-string. Input name is: He said "hi"\
         assert_eq!(
-            format_mailbox(r#"He said "hi"\"#, "x@example.com"),
+            named(r#"He said "hi"\"#, "x@example.com"),
             r#""He said \"hi\"\\" <x@example.com>"#
         );
+        // An empty name is no name.
+        assert_eq!(named("", "x@example.com"), "x@example.com");
     }
 
     /// A `Client` pointed at a mockito server.

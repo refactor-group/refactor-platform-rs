@@ -82,10 +82,14 @@ serves the purge.
 ### Privacy
 
 Bodies hold addresses, names, meeting links, session details and, for welcome and
-password-reset emails, sign-in links. So a body is cleared the moment its row finishes,
-which the CHECK enforces, finished rows are deleted after 7 days, and bodies are never
-logged. A link-carrying email's body is also cleared once its deadline passes or a newer
-email replaces it, so a live link is never stored past its token's expiry.
+password-reset emails, the raw sign-in link, which is stored nowhere else
+(`magic_link_tokens` holds only its hash). A body is kept only while its row is pending:
+it is cleared the moment the row finishes (sent, rejected, superseded by a newer email, or
+failed by the sweep once past its deadline, which is the token's expiry), which the CHECK
+enforces. Finished rows are deleted after 7 days, and bodies are never logged. So a stored
+link is always one whose email has not been sent yet, and it stops working once its token
+expires or a newer link for the same user and purpose ends it, even while a replaced row
+still in flight holds it.
 
 ## Lifecycle
 

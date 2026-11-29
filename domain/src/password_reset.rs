@@ -6,7 +6,6 @@
 //! the full design and threat model.
 
 use chrono::{Duration as ChronoDuration, Utc};
-use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use sea_orm::{DatabaseConnection, IntoActiveModel, TransactionTrait, Value};
@@ -17,6 +16,7 @@ use tokio::time::sleep;
 
 use crate::emails::MagicLinkEmail;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::gateway::mailer;
 use crate::token_purpose::TokenPurpose;
 use crate::users;
 use entity_api::user::generate_hash;
@@ -176,6 +176,8 @@ pub async fn request_password_reset(
 /// the client has already received `200 OK`. Failure modes:
 /// - **Unknown email**: logged at WARN; nothing is written.
 /// - **DB error during user lookup**: logged at WARN; nothing is written.
+/// - **No email provider is configured**: logged at WARN; nothing is written, so no live link
+///   is stored for an email that could never leave.
 /// - **Email cannot be composed, or its write fails**: logged at WARN;
 ///   neither the email nor the token is written. The user can request a
 ///   fresh reset.
@@ -219,6 +221,15 @@ async fn process_reset_in_background(
         }
     };
 
+    if mailer::ensure_configured(&config).is_err() {
+        warn!(
+            "[password-reset] no email provider is configured, so no reset link is issued \
+             for user {} {source}",
+            user.id
+        );
+        return;
+    }
+
     let reset = match MagicLinkEmail::password_reset(&config, &user) {
         Ok(reset) => reset,
         Err(e) => {
@@ -230,7 +241,7 @@ async fn process_reset_in_background(
         }
     };
 
-    if let Err(e) = queue_reset(&db, reset).await {
+    if let Err(e) = reset.enqueue_alone(&db).await {
         warn!(
             "[password-reset] failed to queue the reset email for user {}: {e:?} {source}",
             user.id
@@ -242,14 +253,6 @@ async fn process_reset_in_background(
     }
 
     warn!("[password-reset] reset link issued for user {}", user.id);
-}
-
-/// Writes `reset` to the outbox and stores its token, in one transaction.
-async fn queue_reset(db: &DatabaseConnection, reset: MagicLinkEmail) -> Result<(), Error> {
-    let txn = db.begin().await.map_err(EntityApiError::from)?;
-    reset.enqueue(&txn).await?;
-    txn.commit().await.map_err(EntityApiError::from)?;
-    Ok(())
 }
 
 /// Sleep enough to ensure the handler took at least

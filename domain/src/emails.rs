@@ -4,9 +4,10 @@ use std::future::Future;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::coaching_relationship::notify_member_ids;
+use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
 use log::*;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
 use crate::{
@@ -1546,8 +1547,13 @@ impl MagicLinkEmail {
         kinds: &[Kind],
     ) -> Result<Self, Error> {
         let (session_label, session_label_plural) = welcome_session_labels(kinds);
-        Self::compose(config, user, TokenPurpose::Setup, |url, expires_in| {
-            Welcome {
+        Self::compose(
+            config,
+            user,
+            TokenPurpose::Setup,
+            config.magic_link_email_url_path(),
+            config.magic_link_expiry_seconds(),
+            |url, expires_in| Welcome {
                 recipient: Person::from(user),
                 inviter: Person::from(inviter),
                 organization_name: organization.name.clone(),
@@ -1555,8 +1561,8 @@ impl MagicLinkEmail {
                 session_label_plural,
                 url,
                 expires_in,
-            }
-        })
+            },
+        )
     }
 
     /// Composes the email letting `user` choose a new password around a new reset link,
@@ -1566,6 +1572,8 @@ impl MagicLinkEmail {
             config,
             user,
             TokenPurpose::PasswordReset,
+            config.password_reset_email_url_path(),
+            config.password_reset_token_expiry_seconds(),
             |url, expires_in| PasswordReset {
                 recipient: Person::from(user),
                 url,
@@ -1574,24 +1582,16 @@ impl MagicLinkEmail {
         )
     }
 
-    /// The email `email` builds from a new `purpose` link for `user` and how long it lasts in
-    /// words, composed, beside that link's token.
+    /// Composes the email `email` builds from a new `purpose` link for `user` at `path_template`
+    /// and that link's `expiry_seconds` lifetime in words, beside the link's token.
     fn compose<E: Email>(
         config: &Config,
         user: &users::Model,
         purpose: TokenPurpose,
+        path_template: &str,
+        expiry_seconds: u64,
         email: impl FnOnce(String, String) -> E,
     ) -> Result<Self, Error> {
-        let (path_template, expiry_seconds) = match purpose {
-            TokenPurpose::Setup => (
-                config.magic_link_email_url_path(),
-                config.magic_link_expiry_seconds(),
-            ),
-            TokenPurpose::PasswordReset => (
-                config.password_reset_email_url_path(),
-                config.password_reset_token_expiry_seconds(),
-            ),
-        };
         let composing = Composing::at(config, path_template)?;
         let token = Token::generate(expiry_seconds)?;
         let email = email(
@@ -1620,6 +1620,15 @@ impl MagicLinkEmail {
         let (recipient_id, purpose) = (envelope.recipient_id, envelope.purpose);
         email_outbox::replace(txn, envelope).await?;
         token.store(txn, recipient_id, purpose).await
+    }
+
+    /// Writes this and stores its token as [`Self::enqueue`] does, in a transaction of its own
+    /// on `db`.
+    pub(crate) async fn enqueue_alone(self, db: &DatabaseConnection) -> Result<(), Error> {
+        let txn = db.begin().await.map_err(EntityApiError::from)?;
+        self.enqueue(&txn).await?;
+        txn.commit().await.map_err(EntityApiError::from)?;
+        Ok(())
     }
 }
 

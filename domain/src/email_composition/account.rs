@@ -67,7 +67,8 @@ impl Email for PasswordReset {
         &self.recipient
     }
 
-    /// The product, since an account belongs to no one organization.
+    /// The product. This email names no organization, and the value is never shown, because
+    /// `reason()` is overridden.
     fn organization_name(&self) -> &str {
         FROM_DISPLAY_NAME
     }

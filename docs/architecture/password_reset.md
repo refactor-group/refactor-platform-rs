@@ -84,7 +84,7 @@ Two structural decisions are encoded above: (1) the **state-vs-audit split** pre
 | Step 2 — `/request` attempt-record (every request that passes rate-limit) | INSERT one row at `NOW()` keyed by `email_hash` | No effect | INSERT one row |
 | Step 3 — `/request` user lookup | `find_by_email` (the first DB read that *could* differ between the two paths) | No effect | No effect |
 | Step 4a — `/request` (unknown email) | Constant-time padding, return Ok | No change | (already recorded in step 2) |
-| Step 4b — `/request` (known email) | 32 random bytes → URL-safe base64 → SHA-256 token hash → INSERT into `magic_link_tokens` (deleting any prior PasswordReset row first); send email | Delete prior PasswordReset row(s); insert new row | (already recorded in step 2) |
+| Step 4b: `/request` (known email) | 32 random bytes → URL-safe base64 → SHA-256 token hash → INSERT into `magic_link_tokens` (deleting any prior PasswordReset row first); write the reset email, link included, to the outbox in the same transaction. Skipped entirely when no email provider is configured | Delete prior PasswordReset row(s); insert new row | (already recorded in step 2) |
 | Validation — `/validate` | Hash incoming raw token, lookup by hash, check `exp > now`, check `purpose = PasswordReset` | No mutation | No mutation |
 | Consumption — `/complete` | Same checks as validation, then `DELETE` all of user's `PasswordReset` tokens + `UPDATE users.password` in one transaction | Row removed; password updated atomically | No change — attempts are kept; deleting them would let an attacker mask their tracks by completing a reset |
 | Expiry (passive) | 30 minutes from issuance (`PASSWORD_RESET_TOKEN_EXPIRY_SECONDS=1800`) | Expired rows remain until next issuance or admin cleanup; queries filter on `exp > now` | N/A — attempts have no TTL semantic |
@@ -119,7 +119,7 @@ Every decision below was made deliberately to defeat a specific class of attack.
 | Mechanism | Defends Against |
 |---|---|
 | 256 bits of entropy per token (32 random bytes from `rand::thread_rng()`) | Brute-force guessing (search space ≈ 10⁷⁷) |
-| SHA-256 hash stored in DB, never the raw token | DB-leak token harvesting |
+| `magic_link_tokens` stores only the token's SHA-256 hash. The raw link is stored in one other place: the rendered email in `email_outbox.request`, only while its row is pending. The body is erased when the row is sent, rejected, superseded by a newer link for the same user and purpose, or failed by the sweep once past its deadline, which is the token's expiry; every finished row's body is erased. The welcome email's setup link is stored the same way. | DB-leak token harvesting: a leak of `magic_link_tokens` yields no usable token, and a leak of `email_outbox` yields only links in emails not yet sent, each dead once its token expires (30 minutes for a reset) or a newer link replaces it |
 | Single-use: token deleted atomically with password update | Replay after legitimate use |
 | 30-minute TTL (vs 72h for setup tokens) | Bounded exposure if email is intercepted or phished |
 | Path-segment URL format (`/reset-password/<token>`) | Token leakage via HTTP `Referer` and query-string-aware logs |
@@ -167,7 +167,7 @@ The MailerSend round-trip alone (100–500 ms typical, can spike to 1–2 s) mad
 - The wire contract (`PasswordResetEndpoints` v1) is committed to enumeration-safe always-200, which precludes surfacing user-specific errors anyway.
 - The user has no in-protocol way to observe whether the work succeeded (they check their inbox).
 
-**Failure handling on the background task.** All errors are logged at WARN and discarded; by the time the spawn runs, the client has the `200 OK`. Failure modes: unknown email (logged, nothing written), DB error during user lookup (logged), an email that cannot be composed (no frontend URL, a link lifetime out of range, a failed render) or whose write fails (logged; neither the email nor the token is written, the user can request another). The email and its token are written in one transaction, so a token never exists without its email. A provider failure happens later, in the outbox sweep, and shows on the outbox row rather than in these logs. The audit-trail WARN log "[password-reset] reset link issued for user X" fires from the spawned task once the email is queued.
+**Failure handling on the background task.** All errors are logged at WARN and discarded; by the time the spawn runs, the client has the `200 OK`. Failure modes: unknown email (logged, nothing written), DB error during user lookup (logged), no email provider configured (logged, nothing written, so no live link is stored for an email that could never leave), an email that cannot be composed (no frontend URL, a link lifetime out of range, a failed render) or whose write fails (logged; neither the email nor the token is written, the user can request another). The email and its token are written in one transaction, so a token never exists without its email. A provider failure happens later, in the outbox sweep, and is logged by the sweep at ERROR rather than in these logs (see [Provider failures](#provider-failures-outbox-sweep)). The audit-trail WARN log "[password-reset] reset link issued for user X" fires from the spawned task once the email is queued; it means queued, not delivered.
 
 **Why moving the email send was the load-bearing fix.** A naive defense would just pad to a target that overshoots MailerSend (e.g. 750 ms). But: (a) every legitimate user would then wait 750 ms for the success response, (b) the pad would still need re-tuning if MailerSend ever got slower or faster, and (c) it would still leak DB-variance differences between branches. Moving the variable-cost operations off the response path removes the root cause; padding handles the residual.
 
@@ -361,6 +361,7 @@ The password-reset code path emits a **WARN-level audit trail** so security/ops 
 | Reset link issued for known user | WARN | `domain::password_reset` | `user_id` UUID |
 | Password mismatch on `/complete` | WARN | `domain::password_reset` | no PII |
 | Rate-limit hit (min-interval or daily cap) | WARN | `domain::password_reset` | no PII (rate-limit fires before user is known) |
+| Reset skipped: no email provider is configured | WARN | `domain::password_reset` | `user_id` UUID |
 | Reset email not composed or not queued | WARN | `domain::password_reset` | `user_id` UUID + error |
 | Password successfully reset (password changed) | WARN | `domain::password_reset` | `user_id` UUID |
 | Token validation (underlying) — not found / expired | WARN | `domain::magic_link_token` | purpose discriminator |
@@ -368,7 +369,7 @@ The password-reset code path emits a **WARN-level audit trail** so security/ops 
 **General rules across the path:**
 
 - Raw email addresses are **never logged at any level**. Even DEBUG is unsafe: ops teams enable DEBUG during incidents, log aggregators may retain DEBUG longer than WARN, and access boundaries are coarser than "by log level." When we need correlation, we log the first 16 hex chars of `hash_email(email)` as an `email_hash_prefix=` field — operators can match the same email across log lines without ever seeing the plaintext.
-- The raw token is **never** logged at any level. Only the SHA-256 hash (already stored in the DB) may be logged, and even that is reserved for ERROR-level audit traces if needed.
+- The raw token is **never** logged at any level, and the outbox never logs an email's body. Only the SHA-256 hash (already stored in the DB) may be logged, and even that is reserved for ERROR-level audit traces if needed.
 - Every WARN message uses the `[password-reset]` prefix so operators can `grep` the entire flow with one search.
 
 ### Layered Rate Limiting: Per-IP and Per-Email
@@ -442,6 +443,18 @@ Each deferral is a deliberate scoping decision, not an oversight.
 
 The WARN-level audit trail (see [Logging Hygiene & Security Audit Trail](#logging-hygiene--security-audit-trail) above) is the substrate for both ad-hoc operator triage and a dedicated Grafana monitoring panel. Every monitoring recipe in this section builds on the same `[password-reset]` log prefix — no new instrumentation is required for v1.
 
+### Provider failures (outbox sweep)
+
+The reset request only queues the email; the [email outbox](email_outbox.md) sweep sends it. So "[password-reset] reset link issued for user X" means queued, and a provider failure never appears under `[password-reset]`. The sweep (`domain/src/jobs/email_outbox.rs`) logs each `password_reset` row it gives up on at ERROR, by kind and row id:
+
+| Line | Meaning |
+|---|---|
+| `[email-outbox] password_reset email <id> was rejected and will not be sent: <error>` | The provider refused the email outright, with a 4xx it is not retried on. |
+| `[email-outbox] password_reset email <id> cannot meet its deadline after <n> attempt(s) and will not be sent` | The link's token expired before the email was sent, or the next retry would come after it does; the provider's error follows when one caused it. |
+| `[email-outbox] password_reset email <id> expired after <n> attempt(s) and will not be sent` | The row reached the outbox's 20-hour cutoff first, which only happens when the reset link lifetime is set above 20 hours. |
+
+Each line is a user who asked for a reset and got no email. Retries in between log at WARN (`... attempt <n> will be retried: <error>`) and need no alert, and the row's `last_error` keeps the provider's reason. A reset email replaced by a newer one before it was claimed is failed without an ERROR line; one replaced while in flight and then retried logs "cannot meet its deadline", so an isolated line right after a second reset for the same user is expected.
+
 ### Ad-hoc Operator Recipes (`journalctl`)
 
 Use these for incident triage or quick spot-checks from a shell on the backend host.
@@ -450,7 +463,7 @@ Use these for incident triage or quick spot-checks from a shell on the backend h
 # What's happening on the reset endpoints right now?
 journalctl -u refactor-platform -f | grep '\[password-reset\]'
 
-# Audit: who got reset emails in the last hour?
+# Audit: whose reset emails were queued in the last hour? (queued, not delivered)
 journalctl --since '1 hour ago' | grep '\[password-reset\] reset link issued for user'
 
 # Abuse signal: anyone hitting the rate limit?
@@ -461,6 +474,9 @@ journalctl --since '24 hours ago' | grep '\[password-reset\] reset requested for
 
 # Operational health: reset emails not composed or not queued
 journalctl --since '6 hours ago' | grep -E '\[password-reset\] failed to (compose|queue) the reset email'
+
+# Provider health: queued reset emails the outbox sweep gave up on
+journalctl --since '6 hours ago' | grep -E '\[email-outbox\] password_reset email .* (was rejected|cannot meet its deadline|expired after)'
 
 # Forensic: which unknown-email hashes are being probed? Raw emails are
 # never logged — correlate by the email_hash_prefix= field instead.
@@ -476,11 +492,12 @@ A single Grafana dashboard — call it **"Password Reset (Security)"** — shoul
 | Panel | Type | LogQL query | Why it matters |
 |---|---|---|---|
 | **Endpoint activity** (stacked rate) | Time-series, stacked | `sum by (endpoint) (rate({app="refactor-platform"} \|~ "\\[password-reset\\] /(?P<endpoint>request\|validate\|complete) endpoint hit" [5m]))` | Shows traffic shape across the three endpoints. Baseline is near-zero; spikes warrant investigation. |
-| **Reset links issued** | Time-series + single-stat | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] reset link issued for user" [5m]))` | Direct count of reset emails queued with their link. |
+| **Reset links issued** | Time-series + single-stat | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] reset link issued for user" [5m]))` | Direct count of reset emails queued with their link. Queued, not delivered: see **Reset emails not delivered**. |
 | **Passwords actually changed** | Time-series + single-stat | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] .* completed password reset" [5m]))` | Most consequential event — a password actually changed. Compare against "links issued" for drop-off rate. |
 | **Rate-limit triggers** ⚠️ | Time-series, alert candidate | `sum by (kind) (rate({app="refactor-platform"} \|~ "\\[password-reset\\] rate-limited \\((?P<kind>min-interval\|daily-cap)\\)" [5m]))` | Healthy baseline = zero. Sustained non-zero is the abuse signal. Split by `min-interval` vs `daily-cap` to distinguish rapid-fire from slow-and-steady. |
 | **Unknown-email probes** ⚠️ | Time-series, alert candidate | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] reset requested for unknown email" [5m]))` | Healthy baseline = near-zero (legitimate typos). Sustained elevated rate = enumeration probe; pair with IP-level inspection. |
-| **Reset emails not queued** | Time-series, alert candidate | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] failed to (compose\|queue) the reset email" [5m]))` | Operational health: config or database breakage. Provider failures show on the `email_outbox` rows of kind `password_reset`, not here. |
+| **Reset emails not queued** | Time-series, alert candidate | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] failed to (compose\|queue) the reset email" [5m]))` | Operational health: config or database breakage. Provider failures show in **Reset emails not delivered**, not here. |
+| **Reset emails not delivered** ⚠️ | Time-series, alert candidate | `sum by (outcome) (rate({app="refactor-platform"} \|~ "\\[email-outbox\\] password_reset email .* (?P<outcome>was rejected\|cannot meet its deadline\|expired after)" [5m]))` | The outbox sweep's ERROR lines for `password_reset` rows: the provider refused the email, retries ran past the link's expiry, or the row aged out. Each is a user who asked for a reset and got no email. |
 | **Password-mismatch errors** | Time-series | `sum(rate({app="refactor-platform"} \|~ "\\[password-reset\\] password confirmation mismatch" [5m]))` | Mostly user error (typos in the form). A persistent spike for a single user could indicate phishing attempt with stolen-link replay against a real user. |
 | **Issuance → completion ratio** (gauge) | Stat / gauge | `sum(count_over_time({app="refactor-platform"} \|~ "completed password reset" [24h])) / sum(count_over_time({app="refactor-platform"} \|~ "reset link issued for user" [24h]))` | The healthy ratio is roughly 0.6–0.9 (some users start the flow and never finish). Sustained <0.2 = bogus reset emails being sent (phishing campaign targeting your users); sustained >1.0 is impossible and indicates a parser bug. |
 | **Recent audit log** (table) | Logs | `{app="refactor-platform"} \|~ "\\[password-reset\\]" \| line_format "{{.timestamp}} {{.message}}"` | Raw scrolling audit table for the most recent N events. |
@@ -494,6 +511,7 @@ Each is paired with the panel it sits on. Set in Grafana Alerting or whatever th
 | **Reset-rate-limit storm** | Rate-limit triggers > 10 per 5-min window | Warning | Either a single attacker or a misbehaving FE retry loop. |
 | **Enumeration probe** | Unknown-email rate > 20 per 5-min window | Warning | Someone is mapping the user base via `/request`. |
 | **Reset email not queued** | Failures > 5% of issuances over 15 min | Critical | Config or database breakage: users can't get reset links. |
+| **Reset email not delivered** | More than 2 **Reset emails not delivered** lines over 15 min | Critical | The provider is refusing or failing reset emails: queued links never reach users. |
 | **Anomalous completion drop** | Issuance→completion ratio drops <0.2 over 24h | Warning | Possible phishing campaign or systemic problem with the FE reset page. |
 | **No activity at all** | Zero `/request` hits over 7 days | Informational | The endpoint may be unreachable (routing/DNS regression). Catches silent breakage. |
 
@@ -577,7 +595,7 @@ At single-instance scale (current deploy), in-process wins on every axis except 
 | `entity_api/src/magic_link_token.rs` | Purpose-scoped `find_by_token_hash`, `delete_all_for_user`, `find_by_user_ids` |
 | `entity_api/src/password_reset_attempt.rs` | `record`, `find_most_recent`, `count_since`, `delete_older_than` |
 | `domain/src/password_reset.rs` | `request_password_reset()` (sync critical path), `process_reset_in_background()` (spawned), `validate_reset_token()`, `complete_password_reset()`, rate-limit check, `pad_handler_duration()`, `sweep_old_attempts()` ops function |
-| `domain/src/emails.rs` | `MagicLinkEmail::password_reset()` composes the email around a new token; `MagicLinkEmail::enqueue()` writes it to the outbox and stores the token |
+| `domain/src/emails.rs` | `MagicLinkEmail::password_reset()` composes the email around a new token; `MagicLinkEmail::enqueue_alone()` writes it to the outbox and stores the token in one transaction |
 | `domain/src/email_composition/account.rs`, `domain/templates/email/password_reset.{html,txt}` | The `PasswordReset` email and its copy |
 | `web/src/controller/password_reset_controller.rs` | Three handlers (request / validate / complete) |
 | `web/src/router.rs` | Route registration + `ApiDoc::paths(...)` registration + `PerIpThrottle` layer attached to the `/password-reset/*` route group |
