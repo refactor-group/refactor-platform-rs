@@ -7,7 +7,7 @@
 
 Before your first {{ email.session_label }}:
 
-1. Set your password and confirm your name.
+1. Set your password.
 2. Set your time zone in your profile, so session times show correctly.
 3. Look around your dashboard: your upcoming {{ email.session_label_plural }}, goals and open action items.
 

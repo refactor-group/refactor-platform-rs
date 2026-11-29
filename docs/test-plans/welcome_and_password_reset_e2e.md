@@ -79,7 +79,7 @@ ORDER BY created_at DESC LIMIT 5;
 ### A2. The setup link signs the member in
 
 1. Open the email's button. The frontend's setup page loads.
-2. Set a password and confirm the name. Sign in with that password.
+2. Set a password (the page asks only for the password and its confirmation). Sign in with it.
 3. Expected: sign-in succeeds. Opening the same link again shows the frontend's error, since
    a link works once.
 
