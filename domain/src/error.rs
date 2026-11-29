@@ -38,11 +38,6 @@ pub enum DomainErrorKind {
 pub enum InternalErrorKind {
     Entity(EntityErrorKind),
     Config,
-    /// Upstream failed. Retrying may resolve it.
-    Unavailable(String),
-    /// The request itself was refused, so retrying it unchanged gets the same answer.
-    /// Also covers a payload rejected before it was sent, which is refused just as surely.
-    Rejected(String),
     /// The request could not be made at all, which says nothing about the request.
     Other(String),
 }

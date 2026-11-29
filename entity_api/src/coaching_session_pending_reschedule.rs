@@ -265,52 +265,6 @@ pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Rel
     })
 }
 
-/// Records that participants were told `sent` while the session is at `current`.
-///
-/// Drops the pending change when they match; otherwise keeps the difference pending from
-/// `sent`, recording one when an undo during the send had left nothing pending. Callers
-/// must hold the session row's lock so no edit lands between reading `current` and this.
-pub async fn announce(
-    db: &impl ConnectionTrait,
-    coaching_session_id: Id,
-    sent: Schedule,
-    current: Schedule,
-    now: NaiveDateTime,
-) -> Result<(), Error> {
-    if sent == current {
-        return clear(db, coaching_session_id).await;
-    }
-    let stamp = Utc::now();
-    let row = ActiveModel {
-        coaching_session_id: Set(coaching_session_id),
-        announced_date: Set(sent.date),
-        announced_duration_minutes: Set(sent.duration_minutes),
-        unannounced_since: Set(now),
-        changed_at: Set(now),
-        revision: Set(0),
-        attempts: Set(0),
-        claim_id: Set(None),
-        claimed_at: Set(None),
-        created_at: Set(stamp.into()),
-        updated_at: Set(stamp.into()),
-    };
-    Entity::insert(row)
-        .on_conflict(
-            OnConflict::column(Column::CoachingSessionId)
-                .update_columns([
-                    Column::AnnouncedDate,
-                    Column::AnnouncedDurationMinutes,
-                    Column::UnannouncedSince,
-                    Column::Attempts,
-                    Column::UpdatedAt,
-                ])
-                .to_owned(),
-        )
-        .exec_without_returning(db)
-        .await?;
-    Ok(())
-}
-
 /// Drops the session's pending change, if any.
 pub async fn clear(db: &impl ConnectionTrait, coaching_session_id: Id) -> Result<(), Error> {
     Entity::delete_by_id(coaching_session_id).exec(db).await?;

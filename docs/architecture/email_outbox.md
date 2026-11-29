@@ -155,7 +155,7 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
 | `entity::email_outbox` | The row. |
 | `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
 | `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
-| `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `configured` logs a provider that fails to build and reads it as none; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |
+| `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |
 | `domain::jobs::email_outbox` | The sweep and the purge, composed from a `Mailer` and a `RetryPolicy`. |
 
@@ -171,15 +171,12 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    session and series invites the pending reschedule sweep owes, every series email
    (scheduled, rescheduled and cancelled), the action-assigned email, the session
    reminder, the added-to-organization email, the welcome email and the password-reset
-   email have moved. A session
-   or series invite resent on request is composed the same way but handed to the `Mailer`
-   directly, since its endpoint still reports whether it was delivered. A welcome email
-   resent on request instead goes through the outbox with `replace`, so its 200 means the
-   email is queued: a provider rejection shows on the outbox row, not in the response, and
-   the resend fails first when no provider is configured. The welcome and password-reset
+   email have moved. A session, series or welcome email resent on request goes through the
+   outbox too, so its 2xx means the email is queued: a provider rejection shows on the
+   outbox row, not in the response, and the resend fails first when no provider is
+   configured. The welcome and password-reset
    emails are written with `replace`, each as a `TokenEnvelope` whose deadline is its
    link's expiry. The password-reset email is written by the reset request's background
    task, after the response, so a failure to write it is logged rather than returned.
 3. Every sender has moved: `gateway::resend::Client::send_email` and the template path are
-   removed. Apart from the on-request session and series invite resends above, the outbox
-   is the only way email leaves.
+   removed. The outbox is the only way email leaves.

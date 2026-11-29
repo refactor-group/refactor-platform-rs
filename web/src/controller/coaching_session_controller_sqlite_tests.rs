@@ -15,7 +15,7 @@ use domain::test_utils::sqlite::fixture::{
 };
 use domain::test_utils::sqlite::read_back::{
     relationship_sessions, session_content, session_ical_sequence, session_meeting_url,
-    session_relationship, session_schedule, session_title, session_viewers,
+    session_relationship, session_schedule, session_title, session_viewers, take_outbox_addressees,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -142,7 +142,7 @@ async fn assert_delete_refused(callers: &[Caller]) {
 }
 
 /// Asserts each caller's resend of `session`'s invite is answered `expected`, with no email
-/// sent and the calendar SEQUENCE unchanged.
+/// written and the calendar SEQUENCE unchanged.
 async fn assert_resend_refused(
     callers: &[Caller],
     session: impl Fn(&TestApp) -> Id,
@@ -151,7 +151,7 @@ async fn assert_resend_refused(
     let mut app = TestApp::new().await;
     let session = session(&app);
     let sequence = session_ical_sequence(app.db(), session).await;
-    let emails = app.expect_emails(0).await;
+    take_outbox_addressees(app.db()).await;
 
     for &caller in callers {
         let reply = app
@@ -172,7 +172,7 @@ async fn assert_resend_refused(
             "{caller:?}"
         );
     }
-    emails.assert_async().await;
+    assert_eq!(take_outbox_addressees(app.db()).await, Vec::<String>::new());
 }
 
 /// Wide enough to hold every seeded session.
@@ -664,7 +664,7 @@ async fn a_coach_resends_a_sessions_invite() {
         let before = session_ical_sequence(app.db(), s1)
             .await
             .expect("S1 is seeded");
-        let invites = app.expect_emails(2).await;
+        take_outbox_addressees(app.db()).await;
 
         let reply = app
             .send(
@@ -677,7 +677,7 @@ async fn a_coach_resends_a_sessions_invite() {
 
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
         assert_eq!(session_ical_sequence(app.db(), s1).await, Some(before + 1));
-        invites.assert_async().await;
+        assert_eq!(take_outbox_addressees(app.db()).await.len(), 2);
     })
     .await;
 }

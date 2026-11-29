@@ -291,24 +291,6 @@ async fn an_edit_that_changes_nothing_records_nothing() {
     .await;
 }
 
-#[tokio::test]
-async fn an_edit_after_the_email_was_read_stays_pending_from_what_was_sent() {
-    within_time_limit(async {
-        let db = database().await;
-        let (session_id, start) = upcoming_session(&db).await;
-
-        let sent = edit(&db, session_id, date(start + TimeDelta::hours(1))).await;
-        edit(&db, session_id, date(start + TimeDelta::hours(2))).await;
-        crate::coaching_session::record_announced(&db, &sent).await;
-
-        let row = pending(&db, session_id)
-            .await
-            .expect("the newer edit stays pending");
-        assert_eq!(row.announced_date, sent.date);
-    })
-    .await;
-}
-
 /// The `details` of a 409, or `None` for any other error.
 fn conflict_details(error: &crate::error::Error) -> Option<&serde_json::Value> {
     match &error.error_kind {

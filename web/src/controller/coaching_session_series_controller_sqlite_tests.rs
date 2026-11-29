@@ -16,7 +16,7 @@ use domain::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles,
 };
 use domain::test_utils::sqlite::read_back::{
-    relationship_series, relationship_sessions, series_state,
+    relationship_series, relationship_sessions, series_state, take_outbox_addressees,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -390,7 +390,7 @@ async fn a_coach_resends_a_series_invite() {
         let mut app = TestApp::new().await;
         let sr1 = app.fixture.sr1;
         let (_, before, _) = series_state(app.db(), sr1).await.expect("SR1 is seeded");
-        let invites = app.expect_emails(2).await;
+        take_outbox_addressees(app.db()).await;
 
         let reply = app
             .send(
@@ -404,7 +404,7 @@ async fn a_coach_resends_a_series_invite() {
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
         let (_, after, _) = series_state(app.db(), sr1).await.expect("SR1 is kept");
         assert_eq!(after, before + 1);
-        invites.assert_async().await;
+        assert_eq!(take_outbox_addressees(app.db()).await.len(), 2);
     })
     .await;
 }

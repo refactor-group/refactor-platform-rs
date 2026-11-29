@@ -26,7 +26,7 @@ use domain::test_utils::sqlite::fixture::{
     remove_roles, seed_goal, seed_relationship_with_actions, IMG1_BYTES, IMG1_CONTENT_TYPE,
     PASSWORD,
 };
-use domain::test_utils::sqlite::read_back::relationship_sessions;
+use domain::test_utils::sqlite::read_back::{relationship_sessions, take_outbox_addressees};
 use domain::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, Caller, Fixture,
 };
@@ -802,32 +802,32 @@ pub(crate) async fn seed_super_coaching(app: &TestApp) -> SuperCoaching {
     }
 }
 
-/// COACH resends the invite at `path`; exactly COACH and COACHEE are mailed.
+/// COACH resends the invite at `path`; exactly COACH and COACHEE have it written to the outbox.
 pub(crate) async fn assert_resend_mails_both(path: impl Fn(&TestApp) -> String) {
     let mut app = TestApp::new().await;
     let path = path(&app);
-    app.take_emailed();
+    take_outbox_addressees(app.db()).await;
 
     let reply = app.send(Caller::Coach, Method::POST, &path, None).await;
 
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     let mut expected = vec![Caller::Coach.email(), Caller::Coachee.email()];
     expected.sort();
-    assert_eq!(app.take_emailed(), expected);
+    assert_eq!(take_outbox_addressees(app.db()).await, expected);
 }
 
-/// COACH, holding no O1 role, resends the invite at `path`; refused, and nobody is mailed.
+/// COACH, holding no O1 role, resends the invite at `path`; refused, and nothing is written.
 pub(crate) async fn assert_removed_coach_resend_refused(path: impl Fn(&TestApp) -> String) {
     let mut app = TestApp::new().await;
     let path = path(&app);
     let (coach, o1) = (app.fixture.user(Caller::Coach), app.fixture.o1);
     remove_roles(app.db(), coach, o1).await;
-    app.take_emailed();
+    take_outbox_addressees(app.db()).await;
 
     let reply = app.send(Caller::Coach, Method::POST, &path, None).await;
 
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(app.take_emailed(), Vec::<String>::new());
+    assert_eq!(take_outbox_addressees(app.db()).await, Vec::<String>::new());
 }
 
 /// Asserts the reply is the 409 naming REMOVED as the coachee who left O1.

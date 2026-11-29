@@ -188,9 +188,10 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   conversation. It carries no calendar part. A
   reminder that does not render fails the write, so its claim is released to retry.
 - **Resent invites**: `POST /coaching_sessions/{id}/resend_invite` and
-  `POST /coaching_session_series/{id}/resend_invite` render the same emails and hand them to
-  the `Mailer` at once, so they can still answer whether they were delivered. With no email
-  provider they answer 502 without bumping `SEQUENCE`.
+  `POST /coaching_session_series/{id}/resend_invite` write the same emails to the outbox in
+  the transaction that bumps `SEQUENCE`, failing unless every participant still in the
+  organization has a copy. With no email provider they answer 500 without bumping
+  `SEQUENCE`.
 
 Production refuses to start without `FRONTEND_BASE_URL`, next to the email provider check.
 
