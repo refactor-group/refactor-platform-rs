@@ -23,7 +23,7 @@ fn the_html_names_the_inviter_lists_the_steps_and_links_the_setup_page() {
 
     for part in [
         "<strong>Alex Smith</strong> invited you to join Acme Corp",
-        "<ol>\n<li>Set your password and confirm your name.</li>",
+        "<ol>\n<li>Set your password.</li>",
         "your upcoming coaching sessions, goals and open action items.</li>\n</ol>",
         r#"href="https://app.example.com/setup/raw-token">Finish setting up my account</a>"#,
         r#"<p class="secondary">This link works once and expires in 3 days."#,
