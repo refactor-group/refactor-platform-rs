@@ -26,9 +26,10 @@ and after; keep it to strings, integers, booleans and ids.
 - **Same transaction.** A domain write calls `Recorder::record` with its own transaction before
   committing. An event exists exactly when its change committed, and a failed record rolls the
   change back.
-- **Audit lock last.** A write records after all its other writes, immediately before commit,
-  and records several organizations' events in organization order (`Recorder::record_all`), so
-  the audit locks are the last locks a transaction takes and always in one order.
+- **Audit lock last.** A write records after all its other writes, and records several
+  organizations' events in organization order (`Recorder::record_all`), so the audit locks are
+  taken in one order and are the last locks a transaction takes, except the email outbox's
+  conversation lock: an email the change announces is written after the record.
 - **Outlives its subjects.** The table has no foreign keys, so deleting an organization, a user
   or a relationship leaves its events in place.
 - **Append-only.** A trigger refuses every `UPDATE` and `DELETE` on the table, and `TRUNCATE`.

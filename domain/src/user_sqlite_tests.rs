@@ -10,7 +10,7 @@ use super::{create_in_organization, parse_working_hours, resend_invite, update};
 use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
-use crate::error::{DomainErrorKind, Error};
+use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::magic_link_token::validate_token;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::{emails, rows};
@@ -120,7 +120,29 @@ async fn a_start_after_the_stored_end_writes_nothing() {
 
 /// Enough to compose an email, and no provider.
 fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
+    config(&[])
+}
+
+/// Enough to compose an email, and a provider to send it.
+fn sending() -> Config {
+    config(&["--resend-api-key=test-key"])
+}
+
+/// A provider, and a setup link lifetime no timestamp holds.
+fn overlong_links() -> Config {
+    config(&[
+        "--resend-api-key=test-key",
+        "--magic-link-expiry-seconds=18446744073709551615",
+    ])
+}
+
+/// A frontend to link to, and `extra`.
+fn config(extra: &[&str]) -> Config {
+    Config::from_args(
+        ["test", "--frontend-base-url=https://app.example.com"]
+            .into_iter()
+            .chain(extra.iter().copied()),
+    )
 }
 
 /// An organization and a member of it who invites others.
@@ -191,15 +213,9 @@ impl Inviting {
         .await
     }
 
-    async fn resend(&self, user: &users::Model) -> Result<(), Error> {
-        resend_invite(
-            &self.db,
-            &composing(),
-            user,
-            &self.inviter,
-            &self.organization,
-        )
-        .await
+    /// Resends `user`'s invite under `config`.
+    async fn resend(&self, config: &Config, user: &users::Model) -> Result<(), Error> {
+        resend_invite(&self.db, config, user, &self.inviter, &self.organization).await
     }
 }
 
@@ -285,17 +301,23 @@ async fn a_refused_create_writes_no_email_and_no_link() {
 }
 
 #[tokio::test]
-async fn creating_a_member_on_a_stack_that_composes_no_email_writes_no_email_and_no_link() {
+async fn creating_a_member_on_a_stack_that_cannot_compose_their_welcome_writes_no_email_and_no_link(
+) {
     within_time_limit(async {
         let inviting = inviting().await;
 
-        inviting
-            .create(&Config::from_args(["test"]), invitee(), None)
-            .await
-            .expect("the create succeeds");
+        for config in [Config::from_args(["test"]), overlong_links()] {
+            let created = inviting
+                .create(&config, invitee(), None)
+                .await
+                .expect("the create succeeds");
 
-        assert!(rows(&inviting.db).await.is_empty());
-        assert!(tokens(&inviting.db).await.is_empty());
+            entity_api::user::find_by_id(&inviting.db, created.id)
+                .await
+                .expect("the member is stored");
+            assert!(rows(&inviting.db).await.is_empty());
+            assert!(tokens(&inviting.db).await.is_empty());
+        }
     })
     .await;
 }
@@ -309,9 +331,15 @@ async fn resending_an_invite_fails_the_unsent_older_emails_and_ends_their_links(
             .await
             .expect("the create succeeds");
         let first = newest_link_token(&inviting.db).await;
-        inviting.resend(&created).await.expect("the first resend");
+        inviting
+            .resend(&sending(), &created)
+            .await
+            .expect("the first resend");
         let second = newest_link_token(&inviting.db).await;
-        inviting.resend(&created).await.expect("the second resend");
+        inviting
+            .resend(&sending(), &created)
+            .await
+            .expect("the second resend");
         let third = newest_link_token(&inviting.db).await;
 
         let written = rows(&inviting.db).await;
@@ -336,6 +364,35 @@ async fn resending_an_invite_fails_the_unsent_older_emails_and_ends_their_links(
         validate_token(&inviting.db, &third, TokenPurpose::Setup)
             .await
             .expect("the newest link validates");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resending_an_invite_on_a_stack_that_cannot_send_it_fails_and_writes_nothing() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let created = inviting
+            .create(&composing(), invitee(), None)
+            .await
+            .expect("the create succeeds");
+        let before = (rows(&inviting.db).await, tokens(&inviting.db).await);
+
+        for config in [composing(), overlong_links()] {
+            let err = inviting
+                .resend(&config, &created)
+                .await
+                .expect_err("the resend fails");
+
+            assert_eq!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Config)
+            );
+            assert_eq!(
+                (rows(&inviting.db).await, tokens(&inviting.db).await),
+                before
+            );
+        }
     })
     .await;
 }

@@ -12,9 +12,10 @@ use entity_api::{
 use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
-    emails::{write_welcome, WelcomeInvite},
+    emails::{enqueue_welcome, WelcomeInvite},
     error::Error,
     error::{reason, DomainErrorKind, EntityErrorKind, InternalErrorKind},
+    gateway::mailer,
     magic_link_token, magic_link_tokens, organizations, users, Actor, Id,
 };
 pub use entity_api::{
@@ -145,7 +146,8 @@ pub async fn update_password(
 ///
 /// The same transaction issues their setup link and writes the welcome email from `inviter`
 /// carrying it, so a refused relationship leaves no user, no link and no email behind. A stack
-/// that composes no email skips the link and the email, and the user is still created.
+/// that composes no email, or whose link lifetime is out of range, skips the link and the
+/// email, and the user is still created.
 ///
 /// # Errors
 ///
@@ -172,6 +174,16 @@ pub async fn create_in_organization(
     let relationship_event =
         create_for_invitee(&txn, actor, organization_id, new_user.id, relationship).await?;
 
+    // Rendered before the audit lock, so that lock is never held while it renders.
+    let welcome = WelcomeInvite::compose(config, &new_user, inviter, organization, kind.as_slice())
+        .inspect_err(|e| {
+            warn!(
+                "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
+                new_user.id
+            )
+        })
+        .ok();
+
     let events = new_user
         .roles
         .iter()
@@ -180,15 +192,9 @@ pub async fn create_in_organization(
         .collect();
     recorder.record_all(&txn, events).await?;
 
-    write_welcome(
-        &txn,
-        config,
-        &new_user,
-        inviter,
-        organization,
-        kind.as_slice(),
-    )
-    .await?;
+    if let Some(welcome) = welcome {
+        enqueue_welcome(&txn, welcome).await?;
+    }
 
     txn.commit().await.map_err(EntityApiError::from)?;
 
@@ -201,7 +207,9 @@ pub async fn create_in_organization(
 ///
 /// # Errors
 ///
-/// Any failure, a stack that composes no email included, since sending is the whole point.
+/// Any failure, since sending is the whole point: a config error before anything is written
+/// when the stack has no email provider, composes no email, or has a link lifetime out of
+/// range.
 pub async fn resend_invite(
     db: &DatabaseConnection,
     config: &Config,
@@ -209,6 +217,7 @@ pub async fn resend_invite(
     inviter: &users::Model,
     organization: &organizations::Model,
 ) -> Result<(), Error> {
+    mailer::ensure_configured(config)?;
     let kinds: Vec<_> =
         coaching_relationship::find_by_user_and_organization(db, user.id, organization.id)
             .await?
@@ -218,7 +227,7 @@ pub async fn resend_invite(
     let invite = WelcomeInvite::compose(config, user, inviter, organization, &kinds)?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
-    invite.write(&txn).await?;
+    enqueue_welcome(&txn, invite).await?;
     txn.commit().await.map_err(EntityApiError::from)?;
 
     Ok(())

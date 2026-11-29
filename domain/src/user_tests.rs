@@ -233,10 +233,10 @@ async fn create_in_organization_audits_the_default_role_inside_the_transaction()
     Ok(())
 }
 
-/// The welcome email's link is stored, then the email written, after the user, its role
-/// change and the audit event, before COMMIT, and no provider is called.
+/// The welcome email is written under the outbox's lock, then its link stored, after the
+/// user, its role change and the audit event, before COMMIT, and no provider is called.
 #[tokio::test]
-async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its_transaction(
+async fn create_in_organization_writes_the_email_then_its_setup_link_after_the_audit_event(
 ) -> Result<(), Error> {
     let organization_id = Id::new_v4();
     let new_user = user(Id::new_v4());
@@ -262,8 +262,8 @@ async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its
         hash: String::new(),
     };
 
-    // the audit event's lock, chain read and insert; the old link's delete, then the new
-    // link's insert; then the outbox's lock, supersede and insert
+    // the audit event's lock, chain read and insert; the outbox's lock, supersede and insert;
+    // then the old link's delete and the new link's insert
     let db = mock_user_creation(
         MockDatabase::new(DatabaseBackend::Postgres),
         actor_user_id,
@@ -273,13 +273,13 @@ async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its
     .append_exec_results([exec_result()])
     .append_query_results([Vec::<entity::audit_events::Model>::new()])
     .append_query_results([[event]])
-    .append_exec_results([exec_result()])
+    .append_exec_results((0..5).map(|_| exec_result()))
     .append_query_results([[token]])
-    .append_exec_results((0..4).map(|_| exec_result()))
     .into_connection();
     let mailbox = Mailbox::new().await;
 
-    create_in_organization(
+    // checked after the order, since a write out of order trips the mock's results
+    let outcome = create_in_organization(
         &db,
         &mailbox.config(),
         &DatabaseRecorder,
@@ -288,7 +288,7 @@ async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its
         new_user,
         None,
     )
-    .await?;
+    .await;
 
     assert!(mailbox.recipients().is_empty(), "no provider is called");
     let sql = statements(db);
@@ -301,28 +301,28 @@ async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its
     let created = at(r#"INSERT INTO "refactor_platform"."users""#);
     let role_change = at(r#"INSERT INTO "refactor_platform"."user_role_changes""#);
     let audit = at(r#"INSERT INTO "refactor_platform"."audit_events""#);
-    let old_link = at(r#"DELETE FROM "refactor_platform"."magic_link_tokens""#);
-    let link = at(r#"INSERT INTO "refactor_platform"."magic_link_tokens""#);
     // the audit event takes the same kind of lock first
     let outbox_lock = sql
         .iter()
         .rposition(|statement| statement.contains("pg_advisory_xact_lock($1, $2)"))
         .expect("the outbox locks its conversation");
     let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+    let old_link = at(r#"DELETE FROM "refactor_platform"."magic_link_tokens""#);
+    let link = at(r#"INSERT INTO "refactor_platform"."magic_link_tokens""#);
     let commit = at("COMMIT");
     assert!(
         begin < created
             && created < role_change
             && role_change < audit
-            && audit < old_link
-            && old_link < link
-            && link < outbox_lock
+            && audit < outbox_lock
             && outbox_lock < write
-            && write < commit,
+            && write < old_link
+            && old_link < link
+            && link < commit,
         "{sql:?}"
     );
 
-    Ok(())
+    outcome.map(drop)
 }
 
 fn exec_result() -> MockExecResult {

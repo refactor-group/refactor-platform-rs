@@ -15,35 +15,33 @@ Transactional emails are sent via [Resend](https://resend.com/). Most still use 
 
 Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
-## Two-Tier Pattern
+## How Emails Are Written
 
-All email logic lives in `domain/src/emails.rs`, organized into two tiers:
+Every email except the password reset is composed in the repo (`domain/src/email_composition/`) and written to the outbox in the transaction that makes the change it announces, by an `enqueue_*` helper in `domain/src/emails.rs` that the domain write calls. Controllers never send email. See `docs/architecture/email_outbox.md`.
 
-**Tier 1 — `notify_*` orchestration (public).** Controllers call these. They look up any additional data needed via `entity_api`, then delegate to a private `send_*` function.
-
-**Tier 2 — `send_*` construction (private).** Pure email senders. They take all data as parameters, build a `SendEmailRequest` with template variables, and fire via `gateway::resend::Client::send_email()`.
+The one sender still on a Resend template is the password reset:
 
 ```mermaid
 flowchart TD
-    subgraph web["Controllers"]
-        UC["controller"]
+    subgraph reset["domain/src/password_reset.rs"]
+        PR["process_reset_in_background(), on tokio::spawn"]
     end
 
     subgraph domain["domain/src/emails.rs"]
-        NW["notify_*()"]
+        SP["send_password_reset_email()"]
     end
 
     subgraph gateway["Resend Gateway"]
-        MS["tokio::spawn — fire-and-forget"]
+        SE["Client::send_email()"]
     end
 
-    UC --> NW
-    NW --> MS
+    PR --> SP
+    SP --> SE
 ```
 
 ## Error Handling
 
-All email sending is **best-effort** — failures never block the primary operation.
+A failed read or render costs only the email; a failed outbox write fails the change it announces, as below.
 
 - **Session scheduled**: Its reads run before the create's transaction; a failed read or render is logged and costs only the email. Only the outbox write can fail the create.
 - **Series scheduled**: Its reads run before the create's transaction. Inside it, after the inserts and notice stamps, each member's email is written with the series invite; the subject names the other participant and the first session's day, and the copy tells the scheduler "You scheduled...". A failed read or render costs only the email; only the outbox write can fail the create.
@@ -51,7 +49,7 @@ All email sending is **best-effort** — failures never block the primary operat
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many active organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the organizations read and the outbox write, both on the grant's transaction, can fail the grant.
-- **Welcome**: Written in the transaction that creates the member, after the user, relationship and audit writes, together with their setup link: the link's token is stored (ending any older setup link), then the email is written with `email_outbox::replace` in the user's `setup` token conversation with the token's expiry as its deadline, so it is never sent after the link expires. Everything it names (the admin, the organization, the new user and their relationship's kind) is passed in. It names the admin and the organization, lists three first steps, and calls sessions by the invitee's relationship kind (`coaching session`, else `session` when they have none or both kinds). A stack that cannot compose or a failed render skips both the link and the email and the member is still created; only the token and outbox writes can fail the create. Resending the invite issues a new link and writes a new email in one transaction, which fails any older welcome email not yet sent; there any failure, a stack that cannot compose included, fails the request.
+- **Welcome**: Written in the transaction that creates the member, after the user, relationship and audit writes, together with their setup link: the email is written with `email_outbox::replace` in the user's `setup` token conversation with the token's expiry as its deadline, so it is never sent after the link expires, then the link's token is stored (ending any older setup link). The email is rendered before the audit writes, so the audit lock is never held while it renders. Everything it names (the admin, the organization, the new user and their relationship's kind) is passed in. It names the admin and the organization, lists three first steps, and calls sessions by the invitee's relationship kind (`coaching session`, else `session` when they have none or both kinds). A stack that cannot compose, a link lifetime out of range, or a failed render skips both the link and the email and the member is still created; only the token and outbox writes can fail the create. Resending the invite issues a new link and writes a new email in one transaction, which fails any older welcome email not yet sent; there any failure fails the request, including a stack with no email provider, which is refused before anything is written.
 
 ## EmailNotification Trait
 
@@ -230,7 +228,7 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 
 | File | Role |
 |---|---|
-| `domain/src/emails.rs` | `notify_*` + `send_*` + `EmailNotification` trait; builds and enqueues the composed emails |
+| `domain/src/emails.rs` | `enqueue_*` helpers that compose and enqueue each email; `send_password_reset_email` and the `EmailNotification` trait for the last template sender |
 | `domain/src/email_composition/` | Composed emails: the `Email` trait, `compose`, the shared view pieces |
 | `domain/src/gateway/resend.rs` | HTTP client, request builder, fire-and-forget delivery |
 | `domain/src/jobs/session_reminder.rs` | The reminder sweep |

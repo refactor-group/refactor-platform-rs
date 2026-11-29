@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
@@ -22,14 +22,26 @@ pub(crate) struct Token {
 }
 
 impl Token {
-    /// A random URL-safe token expiring `expiry_seconds` from now.
-    pub(crate) fn generate(expiry_seconds: i64) -> Self {
+    /// A random URL-safe token expiring `expiry_seconds` from now, or a config error when that
+    /// is too far off for a timestamp to hold.
+    pub(crate) fn generate(expiry_seconds: u64) -> Result<Self, Error> {
+        let expires_at = i64::try_from(expiry_seconds)
+            .ok()
+            .and_then(TimeDelta::try_seconds)
+            .and_then(|lifetime| Utc::now().checked_add_signed(lifetime))
+            .ok_or_else(|| {
+                error!("A magic link expiring in {expiry_seconds} seconds is out of range");
+                Error {
+                    source: None,
+                    error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
+                }
+            })?;
         let mut raw_bytes = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw_bytes);
-        Self {
+        Ok(Self {
             raw: URL_SAFE_NO_PAD.encode(raw_bytes),
-            expires_at: Utc::now() + Duration::seconds(expiry_seconds),
-        }
+            expires_at,
+        })
     }
 
     /// Stores this as `user_id`'s only live token for `purpose`, on `db`, deleting any older
@@ -66,10 +78,10 @@ impl Token {
 pub async fn create_magic_link(
     db: &DatabaseConnection,
     user_id: Id,
-    expiry_seconds: i64,
+    expiry_seconds: u64,
     purpose: TokenPurpose,
 ) -> Result<String, Error> {
-    let token = Token::generate(expiry_seconds);
+    let token = Token::generate(expiry_seconds)?;
 
     let txn = db.begin().await.map_err(|e| Error {
         source: Some(Box::new(e)),
@@ -232,6 +244,27 @@ mod tests {
     #[test]
     fn hash_token_differs_for_different_inputs() {
         assert_ne!(hash_token("token_a"), hash_token("token_b"));
+    }
+
+    #[test]
+    fn generate_expires_the_token_its_lifetime_from_now() {
+        let before = Utc::now();
+        let token = Token::generate(60).expect("a minute is in range");
+        assert!(token.expires_at >= before + TimeDelta::seconds(60));
+        assert!(token.expires_at <= Utc::now() + TimeDelta::seconds(60));
+    }
+
+    #[test]
+    fn generate_refuses_a_lifetime_no_timestamp_holds() {
+        for expiry_seconds in [u64::MAX, i64::MAX as u64, i64::MAX as u64 / 1_000] {
+            let err = Token::generate(expiry_seconds)
+                .err()
+                .unwrap_or_else(|| panic!("{expiry_seconds} seconds is refused"));
+            assert_eq!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Config)
+            );
+        }
     }
 
     #[cfg(feature = "mock")]

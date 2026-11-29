@@ -14,8 +14,9 @@ use crate::{Actor, Id};
 pub use entity_api::audit_event::{verify_chain, ChainCheck, NewEvent};
 
 /// Records audit events. A domain write takes one beside its `EventPublisher` and records
-/// after its last other write, immediately before committing, so a failed record rolls the
-/// change back and the audit lock is always the last lock its transaction takes.
+/// after its other writes, so a failed record rolls the change back. The audit lock is the
+/// last lock its transaction takes, except the outbox's conversation lock: an email the
+/// change announces is written after the record, so every write takes the two in that order.
 #[async_trait]
 pub trait Recorder: Send + Sync {
     /// Records `event` as part of `txn`.

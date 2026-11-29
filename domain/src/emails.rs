@@ -1666,8 +1666,9 @@ pub(crate) struct WelcomeInvite {
 
 impl WelcomeInvite {
     /// Composes the email inviting `user`, whom `inviter` gave an account in `organization` with
-    /// relationships of `kinds`, around a new setup link. Fails when `config` composes no email
-    /// or the copy fails to render.
+    /// relationships of `kinds`, around a new setup link, touching no database. Fails when
+    /// `config` composes no email, its link lifetime is out of range, or the copy fails to
+    /// render.
     pub(crate) fn compose(
         config: &Config,
         user: &users::Model,
@@ -1676,7 +1677,7 @@ impl WelcomeInvite {
         kinds: &[Kind],
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, config.magic_link_email_url_path())?;
-        let token = Token::generate(config.magic_link_expiry_seconds() as i64);
+        let token = Token::generate(config.magic_link_expiry_seconds())?;
         let (session_label, session_label_plural) = welcome_session_labels(kinds);
         let email = compose(
             &Welcome {
@@ -1696,51 +1697,33 @@ impl WelcomeInvite {
             email,
         })
     }
-
-    /// Stores the link's token, ending any older setup link, then writes the email on `txn` in
-    /// the user's setup conversation, failing any older one not yet sent. The email is never
-    /// sent after the token expires. Call it after the change's own writes, so the outbox's
-    /// conversation lock is taken last.
-    pub(crate) async fn write(self, txn: &DatabaseTransaction) -> Result<(), Error> {
-        self.token
-            .store(txn, self.recipient_id, TokenPurpose::Setup)
-            .await?;
-        email_outbox::replace(
-            txn,
-            TokenEnvelope {
-                kind: Welcome::KIND,
-                recipient_id: self.recipient_id,
-                purpose: TokenPurpose::Setup,
-                email: self.email,
-                deadline: self.token.expires_at.naive_utc(),
-            },
-        )
-        .await
-    }
 }
 
-/// Writes the welcome email to `user`, whom `inviter` just gave an account in `organization`
-/// with relationships of `kinds`, with their setup link, on `txn`. A stack that composes no
-/// email, or a copy that fails to render, is logged and costs both the email and the link;
-/// only the token and outbox writes fail `txn`.
-pub(crate) async fn write_welcome(
+/// Writes `invite` on `txn` in its user's setup conversation, failing any older email there not
+/// yet sent, then stores its token, ending any older setup link. The email is never sent after
+/// the token expires. Call it after the change's own writes and audit events, so the outbox's
+/// conversation lock is taken last. That lock comes before the token, so a concurrent resend
+/// waits for this one to commit and then ends its link.
+pub(crate) async fn enqueue_welcome(
     txn: &DatabaseTransaction,
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    organization: &organizations::Model,
-    kinds: &[Kind],
+    WelcomeInvite {
+        recipient_id,
+        token,
+        email,
+    }: WelcomeInvite,
 ) -> Result<(), Error> {
-    match WelcomeInvite::compose(config, user, inviter, organization, kinds) {
-        Ok(invite) => invite.write(txn).await,
-        Err(e) => {
-            warn!(
-                "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
-                user.id
-            );
-            Ok(())
-        }
-    }
+    email_outbox::replace(
+        txn,
+        TokenEnvelope {
+            kind: Welcome::KIND,
+            recipient_id,
+            purpose: TokenPurpose::Setup,
+            email,
+            deadline: token.expires_at.naive_utc(),
+        },
+    )
+    .await?;
+    token.store(txn, recipient_id, TokenPurpose::Setup).await
 }
 
 /// The title of goal `id`, when there is one and it has a title. A failed read is logged and

@@ -166,10 +166,12 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   calendar part, and is not written when the user added themselves.
 - **Welcome**: creating a member writes their email in the create's transaction, after the
   user, relationship and audit writes; resending their invite writes it in a transaction of
-  its own. A `WelcomeInvite` is composed around a newly generated setup token, so a copy that
-  does not render stores no token; writing it stores the token's hash, ending any older setup
-  link, then writes the email with `email_outbox::replace` in the user's `setup` token
-  conversation, with the token's expiry as its deadline. The copy names the admin who invited
+  its own. A `WelcomeInvite` is composed around a newly generated setup token before the
+  audit lock is taken, so a copy that does not render stores no token; `enqueue_welcome`
+  writes the email with `email_outbox::replace` in the user's `setup` token conversation,
+  with the token's expiry as its deadline, then stores the token's hash, ending any older
+  setup link. Taking the conversation lock first makes a concurrent resend wait, so only one
+  link stays live. The copy names the admin who invited
   them and the organization, lists three first steps, links to the setup page
   (`MAGIC_LINK_EMAIL_URL_PATH`), and says how long the link lasts in whole days, else whole
   hours, else minutes. Sessions are named by the invitee's relationship kind when all their
