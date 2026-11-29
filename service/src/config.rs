@@ -83,7 +83,6 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "tiptap_app_id",
     "resend_base_url",
     "resend_api_key",
-    "welcome_email_template_id",
     "frontend_base_url",
     "magic_link_email_url_path",
     "magic_link_expiry_seconds",
@@ -300,9 +299,6 @@ pub struct Config {
     #[arg(long, env)]
     resend_api_key: Option<String>,
 
-    /// The Resend template ID for welcome emails.
-    #[arg(long, env)]
-    welcome_email_template_id: Option<String>,
     /// The base URL of the frontend application (e.g. https://app.myrefactor.com).
     /// Used to construct links in email notifications.
     #[arg(long, env)]
@@ -543,7 +539,6 @@ impl Config {
         config.capture_value_sources(&matches);
         config.normalize_assembly_ai_api_key();
         Self::warn_untracked_fields(&matches);
-        Self::warn_on_shared_template_ids(&matches);
 
         config
     }
@@ -645,48 +640,6 @@ impl Config {
             .collect()
     }
 
-    /// Email template ids configured for more than one notification.
-    ///
-    /// Nearly always a slug pasted into the wrong variable, which surfaces otherwise as a
-    /// delivery failure hours later. Derived from `CONFIG_FIELD_KEYS`, so a new template
-    /// needs no change here.
-    fn shared_template_ids(matches: &clap::ArgMatches) -> Vec<(String, Vec<String>)> {
-        CONFIG_FIELD_KEYS
-            .iter()
-            .filter(|field| field.ends_with("_email_template_id"))
-            .filter_map(|field| {
-                matches
-                    .try_get_one::<String>(field)
-                    .ok()
-                    .flatten()
-                    .map(|id| (id.clone(), field.to_uppercase()))
-            })
-            .fold(
-                std::collections::BTreeMap::<String, Vec<String>>::new(),
-                |mut by_id, (id, name)| {
-                    by_id.entry(id).or_default().push(name);
-                    by_id
-                },
-            )
-            .into_iter()
-            .filter(|(_, names)| names.len() > 1)
-            .collect()
-    }
-
-    /// Reports shared template ids without gating on them: reusing one is legal.
-    fn warn_on_shared_template_ids(matches: &clap::ArgMatches) {
-        Self::shared_template_ids(matches)
-            .into_iter()
-            .for_each(|(id, names)| {
-                warn!(
-                    "Email template id \"{id}\" is configured for {}. Each notification \
-                     sends its own variables, so a template will reject any payload built \
-                     for a different one.",
-                    names.join(" and ")
-                )
-            });
-    }
-
     /// Warns about any Clap args not listed in CONFIG_FIELD_KEYS so developers
     /// know they forgot to register a newly added config field.
     fn warn_untracked_fields(matches: &clap::ArgMatches) {
@@ -741,7 +694,6 @@ impl Config {
         self.debug_field("tiptap_app_id", &self.tiptap_app_id);
         self.debug_field("resend_base_url", &self.resend_base_url);
         self.debug_field("recall_ai_base_url", &self.recall_ai_base_url);
-        self.debug_field("welcome_email_template_id", &self.welcome_email_template_id);
         self.debug_field("frontend_base_url", &self.frontend_base_url);
         self.debug_field("magic_link_email_url_path", &self.magic_link_email_url_path);
         self.debug_field("magic_link_expiry_seconds", &self.magic_link_expiry_seconds);
@@ -842,11 +794,6 @@ impl Config {
     /// Returns the Resend API key, if configured.
     pub fn resend_api_key(&self) -> Option<String> {
         self.resend_api_key.clone()
-    }
-
-    /// Returns the Resend template ID for welcome emails, if configured.
-    pub fn welcome_email_template_id(&self) -> Option<String> {
-        self.welcome_email_template_id.clone()
     }
 
     /// Returns the frontend application base URL used to construct links in emails.
@@ -1146,58 +1093,6 @@ impl fmt::Display for ApiVersion {
 
 #[cfg(test)]
 mod tests {
-    /// The failure this catches: a password reset configured with the welcome template's id
-    /// still sends, and Resend rejects it for a variable only the welcome template declares.
-    /// Nothing before the send can tell the two slugs apart.
-    #[test]
-    fn shared_template_ids_reports_a_slug_pasted_into_the_wrong_variable() {
-        let matches = Config::command()
-            .try_get_matches_from([
-                "refactor-platform-rs",
-                "--welcome-email-template-id=welcome-to-refactor",
-                "--password-reset-email-template-id=welcome-to-refactor",
-            ])
-            .expect("args parse");
-
-        let shared = Config::shared_template_ids(&matches);
-
-        assert_eq!(
-            shared.len(),
-            1,
-            "one collision, reported once, got: {shared:?}"
-        );
-        assert_eq!(shared[0].0, "welcome-to-refactor");
-        // Uppercased back to the environment variables an operator edits.
-        assert_eq!(
-            shared[0].1,
-            vec![
-                "WELCOME_EMAIL_TEMPLATE_ID",
-                "PASSWORD_RESET_EMAIL_TEMPLATE_ID"
-            ],
-            "both variables must be named, since either could be the wrong one"
-        );
-    }
-
-    /// Distinct ids must stay quiet, and unset ones must not collide with each other.
-    /// Treating `None` as a value would report every unconfigured template on a stack
-    /// that only uses a few.
-    #[test]
-    fn shared_template_ids_is_empty_when_ids_differ_or_are_unset() {
-        let matches = Config::command()
-            .try_get_matches_from([
-                "refactor-platform-rs",
-                "--welcome-email-template-id=welcome-to-refactor",
-                "--password-reset-email-template-id=reset-your-password",
-            ])
-            .expect("args parse");
-
-        assert!(
-            Config::shared_template_ids(&matches).is_empty(),
-            "distinct ids are not a collision, and the unset ones must be ignored: {:?}",
-            Config::shared_template_ids(&matches)
-        );
-    }
-
     use super::*;
     use serial_test::serial;
     use std::fs;

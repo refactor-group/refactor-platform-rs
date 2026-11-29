@@ -18,11 +18,13 @@ use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::gateway::ical::Method;
 use crate::{users, Id};
 
+pub mod account;
 pub mod action;
 pub mod organization;
 pub mod series;
 pub mod session;
 
+pub use account::Welcome;
 pub use action::ActionAssigned;
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};

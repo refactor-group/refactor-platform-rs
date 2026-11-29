@@ -422,17 +422,16 @@ The error-type chain (`entity_api::error` → `domain::error` → `web::Error`) 
 Controllers (web handlers) should be **thin orchestrators**: accept a request, call domain logic, and map the result to an HTTP response. Keep side-effect concerns — logging, best-effort error handling, retries — in the domain layer, not in controllers.
 
 ```rust
-// ✅ Good — controller delegates side-effect handling to domain
+// ✅ Good: the domain call writes the welcome email in its own transaction
 pub async fn create(...) -> Result<impl IntoResponse, Error> {
-    let user = UserApi::create_by_organization(db, org_id, model).await?;
-    EmailsApi::notify_welcome_email(&config, &user).await;
+    let user = UserApi::create_in_organization(db, &config, recorder, &inviter, &org, model, rel).await?;
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))
 }
 
-// ❌ Bad — controller handles email error logging
+// ❌ Bad: the controller sends the email and handles its error
 pub async fn create(...) -> Result<impl IntoResponse, Error> {
     let user = UserApi::create_by_organization(db, org_id, model).await?;
-    if let Err(e) = EmailsApi::notify_welcome_email(&config, &user).await {
+    if let Err(e) = EmailsApi::send_welcome_email(&config, &user).await {
         warn!("Failed to send welcome email: {e:?}");
     }
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))

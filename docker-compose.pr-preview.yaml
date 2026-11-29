@@ -116,7 +116,6 @@ services:
       # is the source of truth. Setting them again here would either duplicate
       # the value (drift hazard) or silently override the correct in-code default.
       RESEND_API_KEY: ${RESEND_API_KEY}
-      WELCOME_EMAIL_TEMPLATE_ID: ${WELCOME_EMAIL_TEMPLATE_ID}
       SESSION_REMINDER_LEAD_HOURS: ${SESSION_REMINDER_LEAD_HOURS}
       SESSION_REMINDER_POLL_MINUTES: ${SESSION_REMINDER_POLL_MINUTES}
       SESSION_RESCHEDULE_SETTLE_SECONDS: ${SESSION_RESCHEDULE_SETTLE_SECONDS}

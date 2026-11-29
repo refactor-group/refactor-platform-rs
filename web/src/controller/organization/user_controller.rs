@@ -9,11 +9,9 @@ use crate::params::user::CreateMemberParams;
 use crate::{controller::ApiResponse, AppState, Error};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use domain::audit_event::DatabaseRecorder;
+use domain::user as UserApi;
 use domain::users::Role;
 use domain::Actor;
-use domain::{
-    coaching_relationship as CoachingRelationshipApi, emails as EmailsAPI, user as UserApi,
-};
 use service::config::ApiVersion;
 
 use log::*;
@@ -84,12 +82,12 @@ pub(crate) async fn create(
     }: OrganizationAdminAccess,
     Json(params): Json<CreateMemberParams>,
 ) -> Result<impl IntoResponse, Error> {
-    let kind = params.relationship.as_ref().map(|r| r.kind);
     let user = UserApi::create_in_organization(
         app_state.db_conn_ref(),
+        &app_state.config,
         &DatabaseRecorder,
-        Actor::new(authenticated_user.id),
-        organization.id,
+        &authenticated_user,
+        &organization,
         params.user,
         params.relationship.map(Into::into),
     )
@@ -104,23 +102,13 @@ pub(crate) async fn create(
         Role::User
     );
 
-    // Must stay after the commit: a refused relationship invites nobody.
-    EmailsAPI::notify_welcome_email(
-        app_state.db_conn_ref(),
-        &app_state.config,
-        &user,
-        &authenticated_user,
-        kind.as_slice(),
-    )
-    .await;
-
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))
 }
 
 /// Resend an invite email to a user who has not yet completed account setup.
 ///
 /// Generates a new magic link token (invalidating any previous one) and
-/// sends the welcome email again.
+/// sends the welcome email again, replacing an earlier one not yet sent.
 #[utoipa::path(
     post,
     path = "/organizations/{organization_id}/users/{user_id}/resend-invite",
@@ -133,6 +121,8 @@ pub(crate) async fn create(
         (status = 200, description = "Invite resent successfully", body = domain::users::Model),
         (status = 401, description = "Unauthorized"),
         (status = 422, description = "User has already completed setup"),
+        (status = 500, description = "Email is not configured on this server"),
+        (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
         ("cookie_auth" = [])
@@ -151,22 +141,12 @@ pub(crate) async fn resend_invite(
         return Err(Error::validation("User has already completed setup"));
     }
 
-    let kinds: Vec<_> = CoachingRelationshipApi::find_by_user_and_organization(
-        app_state.db_conn_ref(),
-        user.id,
-        organization.id,
-    )
-    .await?
-    .into_iter()
-    .map(|relationship| relationship.kind)
-    .collect();
-
-    EmailsAPI::create_and_send_welcome_email(
+    UserApi::resend_invite(
         app_state.db_conn_ref(),
         &app_state.config,
         &user,
         &authenticated_user,
-        &kinds,
+        &organization,
     )
     .await?;
 

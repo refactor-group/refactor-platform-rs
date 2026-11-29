@@ -11,8 +11,8 @@ use axum::http::{Method, StatusCode};
 use domain::coaching_relationship_kind::Kind;
 use domain::test_utils::sqlite::fixture::set_role;
 use domain::test_utils::sqlite::read_back::{
-    holds_role, relationships_between, role_in, user_exists, user_with_email, verified_audit_trail,
-    AuditEntry,
+    holds_role, relationships_between, role_in, take_outbox_addressees, take_outbox_emails,
+    user_exists, user_with_email, verified_audit_trail, AuditEntry,
 };
 use domain::test_utils::sqlite::{seed_membership, seed_user, within_time_limit, Caller};
 use domain::users::Role;
@@ -51,6 +51,17 @@ async fn seed_pending_member(app: &TestApp) -> (Id, String) {
     let user = seed_user(app.db()).await;
     seed_membership(app.db(), user, app.fixture.o1).await;
     (user, format!("{user}@example.com"))
+}
+
+/// Who had an email written to the outbox since the last call, sorted. No email may reach the
+/// provider directly.
+async fn written(app: &mut TestApp) -> Vec<String> {
+    assert_eq!(
+        app.take_emailed(),
+        Vec::<String>::new(),
+        "no provider is called"
+    );
+    take_outbox_addressees(app.db()).await
 }
 
 /// ORG-01
@@ -153,7 +164,7 @@ async fn admins_add_a_member_as_a_colleague() {
         assert!(relationships_between(app.db(), user, coach)
             .await
             .is_empty());
-        assert_eq!(app.take_emailed(), vec![NEW_EMAIL.to_string()]);
+        assert_eq!(written(&mut app).await, vec![NEW_EMAIL.to_string()]);
     })
     .await;
 }
@@ -168,7 +179,7 @@ async fn a_refused_relationship_adds_no_member_and_sends_no_email() {
         let stranger = seed_user(app.db()).await;
         let mut body = new_member_body(stranger);
         body["relationship"]["kind"] = json!("colleague");
-        app.take_emailed();
+        written(&mut app).await;
 
         let reply = app
             .send(
@@ -181,7 +192,7 @@ async fn a_refused_relationship_adds_no_member_and_sends_no_email() {
 
         assert_eq!(reply.status, StatusCode::CONFLICT);
         assert_eq!(user_with_email(app.db(), NEW_EMAIL).await, None);
-        assert_eq!(app.take_emailed(), Vec::<String>::new());
+        assert_eq!(written(&mut app).await, Vec::<String>::new());
     })
     .await;
 }
@@ -194,7 +205,7 @@ async fn admins_add_a_member_as_the_coach() {
         let (o1, coachee) = (app.fixture.o1, app.fixture.user(Caller::Coachee));
         let mut body = new_member_body(coachee);
         body["relationship"]["role"] = json!("coach");
-        app.take_emailed();
+        written(&mut app).await;
 
         let reply = app
             .send(
@@ -221,7 +232,7 @@ async fn admins_add_a_member_as_the_coach() {
         assert!(relationships_between(app.db(), coachee, user)
             .await
             .is_empty());
-        assert_eq!(app.take_emailed(), vec![NEW_EMAIL.to_string()]);
+        assert_eq!(written(&mut app).await, vec![NEW_EMAIL.to_string()]);
     })
     .await;
 }
@@ -236,7 +247,7 @@ async fn a_role_the_kind_lacks_adds_no_member_and_sends_no_email() {
             let mut body = new_member_body(coach);
             body["relationship"]["kind"] = json!(kind);
             body["relationship"]["role"] = json!(role);
-            app.take_emailed();
+            written(&mut app).await;
 
             let reply = app
                 .send(
@@ -261,7 +272,11 @@ async fn a_role_the_kind_lacks_adds_no_member_and_sends_no_email() {
                 None,
                 "{kind} {role}"
             );
-            assert_eq!(app.take_emailed(), Vec::<String>::new(), "{kind} {role}");
+            assert_eq!(
+                written(&mut app).await,
+                Vec::<String>::new(),
+                "{kind} {role}"
+            );
         }
     })
     .await;
@@ -275,7 +290,7 @@ async fn a_member_body_with_the_replaced_coach_id_is_refused() {
         let (o1, coach) = (app.fixture.o1, app.fixture.user(Caller::Coach));
         let mut body = new_member_body(coach);
         body["coach_id"] = json!(coach);
-        app.take_emailed();
+        written(&mut app).await;
 
         let reply = app
             .send(
@@ -295,7 +310,7 @@ async fn a_member_body_with_the_replaced_coach_id_is_refused() {
             "{message}"
         );
         assert_eq!(user_with_email(app.db(), NEW_EMAIL).await, None);
-        assert_eq!(app.take_emailed(), Vec::<String>::new());
+        assert_eq!(written(&mut app).await, Vec::<String>::new());
     })
     .await;
 }
@@ -445,6 +460,7 @@ async fn non_admins_cannot_resend_a_members_invite() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
         }
         emails.assert_async().await;
+        assert_eq!(written(&mut app).await, Vec::<String>::new());
     })
     .await;
 }
@@ -456,7 +472,7 @@ async fn admins_resend_a_pending_members_invite() {
         for caller in [Caller::Admin, Caller::Super] {
             let mut app = TestApp::new().await;
             let (pending, email) = seed_pending_member(&app).await;
-            app.take_emailed();
+            written(&mut app).await;
 
             let reply = app
                 .send(
@@ -472,15 +488,15 @@ async fn admins_resend_a_pending_members_invite() {
 
             assert_eq!(reply.status, StatusCode::OK, "{caller:?}");
             assert_eq!(reply.ids(), ids([pending]), "{caller:?}");
-            assert_eq!(app.take_emailed(), vec![email], "{caller:?}");
+            assert_eq!(written(&mut app).await, vec![email], "{caller:?}");
         }
     })
     .await;
 }
 
-/// The `session_label` a pending member's resent invite carries once they have one
-/// relationship of `kind` in O1 with COACH.
-async fn resent_invites_session_label(kind: &str) -> Value {
+/// The text of a pending member's resent invite once they have one relationship of `kind` in
+/// O1 with COACH.
+async fn resent_invite_text(kind: &str) -> String {
     let mut app = TestApp::new().await;
     let o1 = app.fixture.o1;
     let (pending, email) = seed_pending_member(&app).await;
@@ -494,7 +510,7 @@ async fn resent_invites_session_label(kind: &str) -> Value {
         )
         .await;
     assert_eq!(created.body["status_code"], 201, "{}", created.body);
-    app.take_emailed();
+    written(&mut app).await;
 
     let reply = app
         .send(
@@ -506,17 +522,24 @@ async fn resent_invites_session_label(kind: &str) -> Value {
         .await;
 
     assert_eq!(reply.status, StatusCode::OK);
-    let [(to, variables)] =
-        <[_; 1]>::try_from(app.take_emailed_variables()).expect("one invite is resent");
+    assert_eq!(
+        app.take_emailed(),
+        Vec::<String>::new(),
+        "no provider is called"
+    );
+    let [(to, text)] =
+        <[_; 1]>::try_from(take_outbox_emails(app.db()).await).expect("one invite is resent");
     assert_eq!(to, email);
-    variables["session_label"].clone()
+    text
 }
 
 /// A resent invite names sessions by the member's colleague relationship.
 #[tokio::test]
 async fn a_colleagues_resent_invite_says_session() {
     within_time_limit(async {
-        assert_eq!(resent_invites_session_label("colleague").await, "session");
+        assert!(resent_invite_text("colleague")
+            .await
+            .contains("Before your first session:"));
     })
     .await;
 }
@@ -525,10 +548,9 @@ async fn a_colleagues_resent_invite_says_session() {
 #[tokio::test]
 async fn a_coachees_resent_invite_says_coaching_session() {
     within_time_limit(async {
-        assert_eq!(
-            resent_invites_session_label("coaching").await,
-            "coaching session"
-        );
+        assert!(resent_invite_text("coaching")
+            .await
+            .contains("Before your first coaching session:"));
     })
     .await;
 }
@@ -616,6 +638,7 @@ async fn an_admin_of_another_org_cannot_manage_its_members() {
         assert!(user_exists(app.db(), member).await);
         assert_eq!(role_in(app.db(), member, o1).await, Some(Role::User));
         emails.assert_async().await;
+        assert_eq!(written(&mut app).await, Vec::<String>::new());
     })
     .await;
 }

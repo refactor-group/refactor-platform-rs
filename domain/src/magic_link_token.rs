@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
@@ -11,9 +11,51 @@ use crate::token_purpose::TokenPurpose;
 use crate::{magic_link_tokens, users, Id};
 use entity_api::user::generate_hash;
 use entity_api::user_invite_status::InviteStatus;
-use service::config::Config;
 
-/// Generate a magic link token for a user, scoped to the given purpose.
+/// A new magic link token: the raw value its link carries, and when it expires.
+///
+/// Generated apart from its storage, so an email can be composed around the link before
+/// anything is written. Only the SHA-256 hash of `raw` is ever stored.
+pub(crate) struct Token {
+    pub(crate) raw: String,
+    pub(crate) expires_at: DateTime<Utc>,
+}
+
+impl Token {
+    /// A random URL-safe token expiring `expiry_seconds` from now.
+    pub(crate) fn generate(expiry_seconds: i64) -> Self {
+        let mut raw_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw_bytes);
+        Self {
+            raw: URL_SAFE_NO_PAD.encode(raw_bytes),
+            expires_at: Utc::now() + Duration::seconds(expiry_seconds),
+        }
+    }
+
+    /// Stores this as `user_id`'s only live token for `purpose`, on `db`, deleting any older
+    /// one. Tokens of other purposes are not affected.
+    pub(crate) async fn store(
+        &self,
+        db: &impl ConnectionTrait,
+        user_id: Id,
+        purpose: TokenPurpose,
+    ) -> Result<(), Error> {
+        entity_api::magic_link_token::delete_all_for_user(db, user_id, purpose).await?;
+        entity_api::magic_link_token::create(
+            db,
+            user_id,
+            hash_token(&self.raw),
+            self.expires_at.into(),
+            purpose,
+        )
+        .await?;
+        info!("Magic link token created for user {user_id} (purpose={purpose})");
+        Ok(())
+    }
+}
+
+/// Generate a magic link token for a user, scoped to the given purpose, in its own
+/// transaction.
 ///
 /// Returns the raw token string (URL-safe base64) which should be included
 /// in the email URL. Only the SHA-256 hash is stored in the database.
@@ -27,12 +69,7 @@ pub async fn create_magic_link(
     expiry_seconds: i64,
     purpose: TokenPurpose,
 ) -> Result<String, Error> {
-    let mut raw_bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut raw_bytes);
-    let raw_token = URL_SAFE_NO_PAD.encode(raw_bytes);
-    let token_hash = hash_token(&raw_token);
-
-    let expires_at = Utc::now() + Duration::seconds(expiry_seconds);
+    let token = Token::generate(expiry_seconds);
 
     let txn = db.begin().await.map_err(|e| Error {
         source: Some(Box::new(e)),
@@ -41,9 +78,7 @@ pub async fn create_magic_link(
         )),
     })?;
 
-    entity_api::magic_link_token::delete_all_for_user(&txn, user_id, purpose).await?;
-    entity_api::magic_link_token::create(&txn, user_id, token_hash, expires_at.into(), purpose)
-        .await?;
+    token.store(&txn, user_id, purpose).await?;
 
     txn.commit().await.map_err(|e| Error {
         source: Some(Box::new(e)),
@@ -52,21 +87,7 @@ pub async fn create_magic_link(
         )),
     })?;
 
-    info!("Magic link token created for user {user_id} (purpose={purpose})");
-    Ok(raw_token)
-}
-
-/// Convenience wrapper for the setup/welcome flow.
-///
-/// Uses `magic_link_expiry_seconds` from config (24h default) and
-/// `TokenPurpose::Setup`.
-pub async fn create_setup_link(
-    db: &DatabaseConnection,
-    user_id: Id,
-    config: &Config,
-) -> Result<String, Error> {
-    let expiry_seconds = config.magic_link_expiry_seconds() as i64;
-    create_magic_link(db, user_id, expiry_seconds, TokenPurpose::Setup).await
+    Ok(token.raw)
 }
 
 /// Validate a raw magic link token, scoped to the given purpose.

@@ -13,6 +13,7 @@ use sea_orm::{
     TransactionTrait,
 };
 use serde_json::json;
+use service::config::Config;
 
 use super::{verify_chain, ChainCheck, DatabaseRecorder, NewEvent, Recorder};
 
@@ -293,9 +294,15 @@ async fn a_failed_audit_write_undoes_the_member_and_relationship_it_records() {
 
         create_in_organization(
             &db,
+            &Config::default(),
             &recorder,
-            Actor::new(Id::new_v4()),
-            org,
+            &users::Model {
+                id: Id::new_v4(),
+                ..invitee()
+            },
+            &entity_api::organization::find_by_id(&db, org)
+                .await
+                .expect("the organization reads"),
             new_user.clone(),
             Some(InviteeRelationship {
                 with_user_id: coach,

@@ -79,19 +79,16 @@ server directly outside of a container:
 The first example will start the backend with log level DEBUG and attempt to connect to a Postgres DB server on the same machine with user `refactor` and password `password` on port `5432` and selecting the database named `refactor_platform`.
 
 ```bash
-cargo run --  --tiptap-url https://<TIPTAP_APP_ID>.collab.tiptap.cloud --tiptap-auth-key=<TIPTAP_API_SECRET> --tiptap-jwt-signing-key=<TIPTAP_CLOUD_APP_SECRET> --tiptap-app-id=<TIPTAP_APP_ID> --resend-api-key=<RESEND_API_KEY> --welcome-email-template-id=<RESEND_TEMPLATE_ID>
 ```
 
 To run with a custom Postgresql connection string:
 
 ```bash
-cargo run -- -d postgres://refactor:my_password@localhost:5432/refactor_platform --tiptap-url https://<TIPTAP_APP_ID>.collab.tiptap.cloud --tiptap-auth-key=<TIPTAP_API_SECRET> --tiptap-jwt-signing-key=<TIPTAP_CLOUD_APP_SECRET> --tiptap-app-id=<TIPTAP_APP_ID> --resend-api-key=<RESEND_API_KEY> --welcome-email-template-id=<RESEND_TEMPLATE_ID>
 ```
 
 To run with an additional list of allowed cross-site network origins:
 
 ```bash
-cargo run -- --allowed-origins="http://192.168.1.2:3000,https://192.168.1.2:3000" --tiptap-url https://<TIPTAP_APP_ID>.collab.tiptap.cloud --tiptap-auth-key=<TIPTAP_API_SECRET> --tiptap-jwt-signing-key=<TIPTAP_CLOUD_APP_SECRET> --tiptap-app-id=<TIPTAP_APP_ID> --resend-api-key=<RESEND_API_KEY> --welcome-email-template-id=<RESEND_TEMPLATE_ID>
 ```
 
 ### Email Configuration
@@ -100,21 +97,18 @@ The platform uses Resend for transactional emails. To configure email functional
 
 1. **Environment Variables** (for Docker):
    - `RESEND_API_KEY`: Your Resend API key
-   - `WELCOME_EMAIL_TEMPLATE_ID`: The template ID for welcome emails
    - `SESSION_REMINDER_LEAD_HOURS`: How far ahead of a session its reminder goes out (default: `24`)
    - `SESSION_REMINDER_POLL_MINUTES`: How often the reminder sweep looks for sessions that have come due (default: `15`)
    - `FRONTEND_BASE_URL`: Base URL used to construct links in email notifications (e.g. `https://myrefactor.com`). Leaving it unset disables upcoming-session reminders.
 
 2. **Command Line Arguments** (for direct execution):
    - `--resend-api-key`: Your Resend API key
-   - `--welcome-email-template-id`: The template ID for welcome emails
    - `--frontend-base-url`: Base URL for email links
 
 Example:
 
 ```bash
 export RESEND_API_KEY="your-api-key"
-export WELCOME_EMAIL_TEMPLATE_ID="your-template-id"
 export FRONTEND_BASE_URL="https://myrefactor.com"
 ```
 

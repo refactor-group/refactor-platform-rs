@@ -34,6 +34,16 @@ pub struct AuditEntry {
 /// The addressee of each email written to the outbox since the last call, sorted; the rows
 /// are removed as they are read.
 pub async fn take_outbox_addressees(db: &DatabaseConnection) -> Vec<String> {
+    take_outbox_emails(db)
+        .await
+        .into_iter()
+        .map(|(addressee, _)| addressee)
+        .collect()
+}
+
+/// Each pending email written to the outbox since the last call, as its addressee and its
+/// plain text, sorted; the rows are removed as they are read.
+pub async fn take_outbox_emails(db: &DatabaseConnection) -> Vec<(String, String)> {
     let rows = email_outbox::Entity::find()
         .all(db)
         .await
@@ -42,13 +52,18 @@ pub async fn take_outbox_addressees(db: &DatabaseConnection) -> Vec<String> {
         .exec(db)
         .await
         .expect("the outbox clears");
-    let mut addressees: Vec<String> = rows
+    let mut emails: Vec<(String, String)> = rows
         .into_iter()
         .filter_map(|row| row.request)
-        .filter_map(|request| request["to"][0]["email"].as_str().map(String::from))
+        .filter_map(|request| {
+            Some((
+                request["to"][0]["email"].as_str()?.to_string(),
+                request["text"].as_str()?.to_string(),
+            ))
+        })
         .collect();
-    addressees.sort();
-    addressees
+    emails.sort();
+    emails
 }
 
 /// Whether `user_id` holds any role in `organization_id`.

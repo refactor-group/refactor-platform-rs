@@ -12,9 +12,10 @@ use entity_api::{
 use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
+    emails::{write_welcome, WelcomeInvite},
     error::Error,
     error::{reason, DomainErrorKind, EntityErrorKind, InternalErrorKind},
-    magic_link_token, magic_link_tokens, users, Actor, Id,
+    magic_link_token, magic_link_tokens, organizations, users, Actor, Id,
 };
 pub use entity_api::{
     user::{
@@ -27,6 +28,7 @@ pub use entity_api::{
 use log::*;
 use sea_orm::IntoActiveModel;
 use sea_orm::{DatabaseConnection, TransactionTrait, Value};
+use service::config::Config;
 
 /// The last day of the week for anyone who has not chosen their own.
 pub const DEFAULT_WEEK_END: Weekday = Weekday::Fri;
@@ -141,23 +143,27 @@ pub async fn update_password(
 /// Creates a user in an organization and, when `relationship` is given, their
 /// relationship with that person, in a single transaction.
 ///
-/// The two operations are deliberately combined: callers send the invitation
-/// email once this returns, so a refused relationship has to leave nothing
-/// behind. A rolled-back row is recoverable, a sent email is not.
+/// The same transaction issues their setup link and writes the welcome email from `inviter`
+/// carrying it, so a refused relationship leaves no user, no link and no email behind. A stack
+/// that composes no email skips the link and the email, and the user is still created.
 ///
 /// # Errors
 ///
 /// A 422 (`role_not_in_kind`) before anything is written when `relationship.role` is
 /// no role of its kind; otherwise any entity-layer error from the user or relationship
-/// creation, with nothing committed.
+/// creation, or from the link's or the email's write, with nothing committed.
 pub async fn create_in_organization(
     db: &DatabaseConnection,
+    config: &Config,
     recorder: &dyn Recorder,
-    actor: Actor,
-    organization_id: Id,
+    inviter: &users::Model,
+    organization: &organizations::Model,
     user_model: users::Model,
     relationship: Option<InviteeRelationship>,
 ) -> Result<users::Model, Error> {
+    let actor = Actor::new(inviter.id);
+    let organization_id = organization.id;
+    let kind = relationship.map(|relationship| relationship.kind);
     let relationship = relationship.map(InviteeRelationship::seated).transpose()?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
@@ -174,9 +180,48 @@ pub async fn create_in_organization(
         .collect();
     recorder.record_all(&txn, events).await?;
 
+    write_welcome(
+        &txn,
+        config,
+        &new_user,
+        inviter,
+        organization,
+        kind.as_slice(),
+    )
+    .await?;
+
     txn.commit().await.map_err(EntityApiError::from)?;
 
     Ok(new_user)
+}
+
+/// Sends `user`, who has yet to set a password, a new welcome email from `inviter` for
+/// `organization`, with a new setup link that ends the older one. Issues the link and writes
+/// the email in one transaction, failing an older welcome email not yet sent.
+///
+/// # Errors
+///
+/// Any failure, a stack that composes no email included, since sending is the whole point.
+pub async fn resend_invite(
+    db: &DatabaseConnection,
+    config: &Config,
+    user: &users::Model,
+    inviter: &users::Model,
+    organization: &organizations::Model,
+) -> Result<(), Error> {
+    let kinds: Vec<_> =
+        coaching_relationship::find_by_user_and_organization(db, user.id, organization.id)
+            .await?
+            .into_iter()
+            .map(|relationship| relationship.kind)
+            .collect();
+    let invite = WelcomeInvite::compose(config, user, inviter, organization, &kinds)?;
+
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
+    invite.write(&txn).await?;
+    txn.commit().await.map_err(EntityApiError::from)?;
+
+    Ok(())
 }
 
 /// Deletes an account and every role it holds.

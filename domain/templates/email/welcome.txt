@@ -1,0 +1,18 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Welcome to Refactor Coach{% endblock %}
+
+{% block content -%}
+{{ email.inviter.full_name }} invited you to join {{ email.organization_name }} on Refactor Coach. It keeps your goals, session notes, transcripts, agreements and action items in one place, shared with the person you meet with.
+
+Before your first {{ email.session_label }}:
+
+1. Set your password and confirm your name.
+2. Set your time zone in your profile, so session times show correctly.
+3. Look around your dashboard: your upcoming {{ email.session_label_plural }}, goals and open action items.
+
+Finish setting up my account:
+{{ email.url }}
+
+This link works once and expires in {{ email.expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.
+{%- endblock %}

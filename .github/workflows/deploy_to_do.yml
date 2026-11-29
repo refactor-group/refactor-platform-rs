@@ -191,8 +191,6 @@ jobs:
           TIPTAP_JWT_SIGNING_KEY=${{ secrets.TIPTAP_JWT_SIGNING_KEY }}
 
           # -------- Resend Config
-          # Template ID for welcome emails
-          WELCOME_EMAIL_TEMPLATE_ID=${{ vars.WELCOME_EMAIL_TEMPLATE_ID }}
           # Reminder lead time and sweep cadence; blank falls back to the in-code defaults (24h / 15min)
           SESSION_REMINDER_LEAD_HOURS=${{ vars.SESSION_REMINDER_LEAD_HOURS }}
           SESSION_REMINDER_POLL_MINUTES=${{ vars.SESSION_REMINDER_POLL_MINUTES }}

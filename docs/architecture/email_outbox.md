@@ -166,10 +166,10 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    single-session cancellation, session scheduled and session rescheduled emails, the
    session and series invites the pending reschedule sweep owes, every series email
    (scheduled, rescheduled and cancelled), the action-assigned email, the session
-   reminder and the added-to-organization email have moved. A session
+   reminder, the added-to-organization email and the welcome email have moved. A session
    or series invite resent on request is composed the same way but handed to the `Mailer`
-   directly, since its endpoint still reports whether it was delivered. The outbox has
-   deadlines, token conversations and `replace` ready for the welcome and password-reset
-   emails, which have not moved yet.
+   directly, since its endpoint still reports whether it was delivered. The welcome
+   email is the first written with `replace`, as a `TokenEnvelope` whose deadline is its
+   setup link's expiry; the password-reset email has not moved yet.
 3. Once every sender has moved, `gateway::resend::Client::send_email` and the template
    path are removed, and the outbox is the only way email leaves.

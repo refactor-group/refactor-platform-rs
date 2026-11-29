@@ -1,0 +1,18 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}Set your password to get started with {{ email.organization_name }} on Refactor Coach.{% endblock %}
+
+{% block title %}Welcome to Refactor Coach{% endblock %}
+
+{% block content -%}
+<p><strong>{{ email.inviter.full_name }}</strong> invited you to join {{ email.organization_name }} on Refactor Coach. It keeps your goals, session notes, transcripts, agreements and action items in one place, shared with the person you meet with.</p>
+<p>Before your first {{ email.session_label }}:</p>
+<ol>
+<li>Set your password and confirm your name.</li>
+<li>Set your time zone in your profile, so session times show correctly.</li>
+<li>Look around your dashboard: your upcoming {{ email.session_label_plural }}, goals and open action items.</li>
+</ol>
+{% call m::button(email.url, "Finish setting up my account") %}{% endcall %}
+<p class="secondary">This link works once and expires in {{ email.expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.</p>
+{% endblock %}

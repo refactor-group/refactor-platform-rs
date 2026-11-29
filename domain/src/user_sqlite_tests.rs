@@ -1,12 +1,25 @@
-//! Checks what a working-hours update leaves in the `users` row.
+//! Checks what a working-hours update leaves in the `users` row, and which welcome emails and
+//! setup links creating a member and resending their invite leave behind.
 
 use chrono::NaiveTime;
-use sea_orm::{EntityTrait, Value};
+use entity::email_outbox::State;
+use sea_orm::{DatabaseConnection, EntityTrait, Value};
+use service::config::Config;
 
-use super::{parse_working_hours, update};
+use super::{create_in_organization, parse_working_hours, resend_invite, update};
+use crate::coaching_relationship::InviteeRelationship;
+use crate::coaching_relationship_kind::Kind;
+use crate::email_outbox::OutgoingEmail;
 use crate::error::{DomainErrorKind, Error};
-use crate::test_utils::sqlite::{self, seed_user, within_time_limit};
-use crate::{users, IntoUpdateMap, UpdateMap};
+use crate::magic_link_token::validate_token;
+use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::email_outbox::{emails, rows};
+use crate::test_utils::sqlite::{
+    self, mirror_migration_defaults, seed_membership, seed_organization, seed_user,
+    within_time_limit,
+};
+use crate::token_purpose::TokenPurpose;
+use crate::{magic_link_tokens, organizations, users, Id, IntoUpdateMap, UpdateMap};
 
 fn time(hour: u32, minute: u32) -> NaiveTime {
     NaiveTime::from_hms_opt(hour, minute, 0).expect("valid test time")
@@ -101,6 +114,228 @@ async fn a_start_after_the_stored_end_writes_nothing() {
         assert_eq!(row.first_name, "Test");
         assert_eq!(row.working_hours_start, time(8, 0));
         assert_eq!(row.working_hours_end, time(17, 30));
+    })
+    .await;
+}
+
+/// Enough to compose an email, and no provider.
+fn composing() -> Config {
+    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
+}
+
+/// An organization and a member of it who invites others.
+struct Inviting {
+    db: DatabaseConnection,
+    organization: organizations::Model,
+    inviter: users::Model,
+}
+
+async fn inviting() -> Inviting {
+    let db = sqlite::database().await;
+    mirror_migration_defaults(&db).await;
+    let organization_id = seed_organization(&db).await;
+    let inviter_id = seed_user(&db).await;
+    seed_membership(&db, inviter_id, organization_id).await;
+    Inviting {
+        organization: entity_api::organization::find_by_id(&db, organization_id)
+            .await
+            .expect("the organization reads"),
+        inviter: entity_api::user::find_by_id(&db, inviter_id)
+            .await
+            .expect("the inviter reads"),
+        db,
+    }
+}
+
+/// A new account to invite, not yet stored.
+fn invitee() -> users::Model {
+    let id = Id::new_v4();
+    let now = chrono::Utc::now();
+    users::Model {
+        id,
+        email: format!("{id}@example.com"),
+        first_name: "New".to_string(),
+        last_name: "Member".to_string(),
+        display_name: None,
+        password: None,
+        github_username: None,
+        github_profile_url: None,
+        timezone: "UTC".to_string(),
+        default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+        working_hours_start: crate::working_hours::default_start(),
+        working_hours_end: crate::working_hours::default_end(),
+        created_at: now.into(),
+        updated_at: now.into(),
+        roles: vec![],
+        invite_status: None,
+    }
+}
+
+impl Inviting {
+    /// Creates `invitee` under `config`, with `relationship` if any.
+    async fn create(
+        &self,
+        config: &Config,
+        invitee: users::Model,
+        relationship: Option<InviteeRelationship>,
+    ) -> Result<users::Model, Error> {
+        create_in_organization(
+            &self.db,
+            config,
+            &MemoryRecorder::default(),
+            &self.inviter,
+            &self.organization,
+            invitee,
+            relationship,
+        )
+        .await
+    }
+
+    async fn resend(&self, user: &users::Model) -> Result<(), Error> {
+        resend_invite(
+            &self.db,
+            &composing(),
+            user,
+            &self.inviter,
+            &self.organization,
+        )
+        .await
+    }
+}
+
+/// Every stored magic link token.
+async fn tokens(db: &DatabaseConnection) -> Vec<magic_link_tokens::Model> {
+    magic_link_tokens::Entity::find()
+        .all(db)
+        .await
+        .expect("the tokens read")
+}
+
+/// The raw token in the setup link of the newest email, which must still be pending.
+async fn newest_link_token(db: &DatabaseConnection) -> String {
+    let newest = rows(db).await.pop().expect("an email is written");
+    let email: OutgoingEmail =
+        serde_json::from_value(newest.request.expect("the newest email is pending"))
+            .expect("the stored email reads");
+    link_token(&email.text)
+}
+
+/// The raw token in a welcome email's setup link.
+fn link_token(text: &str) -> String {
+    text.split_once("https://app.example.com/setup/")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .expect("the email carries a setup link")
+        .to_string()
+}
+
+#[tokio::test]
+async fn creating_a_member_writes_their_welcome_email_with_a_link_that_signs_them_in() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+
+        let created = inviting
+            .create(&composing(), invitee(), None)
+            .await
+            .expect("the create succeeds");
+
+        let written = emails(&inviting.db).await;
+        let [(row, email)] = written.as_slice() else {
+            panic!("one email: {written:?}");
+        };
+        let stored = tokens(&inviting.db).await;
+        let [token] = stored.as_slice() else {
+            panic!("one token: {stored:?}");
+        };
+        assert_eq!(row.kind, "welcome");
+        assert_eq!(row.subject_key, format!("user/{}/setup", created.id));
+        assert_eq!(row.recipient_user_id, created.id);
+        assert_eq!(row.deadline, Some(token.expires_at.naive_utc()));
+        assert_eq!(email.to[0].email, created.email);
+        let signed_in = validate_token(&inviting.db, &link_token(&email.text), TokenPurpose::Setup)
+            .await
+            .expect("the link's token validates");
+        assert_eq!(signed_in.id, created.id);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_create_writes_no_email_and_no_link() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let outsider = seed_user(&inviting.db).await;
+
+        inviting
+            .create(
+                &composing(),
+                invitee(),
+                Some(InviteeRelationship {
+                    with_user_id: outsider,
+                    kind: Kind::Coaching,
+                    role: None,
+                }),
+            )
+            .await
+            .expect_err("a relationship with a non-member is refused");
+
+        assert!(rows(&inviting.db).await.is_empty());
+        assert!(tokens(&inviting.db).await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn creating_a_member_on_a_stack_that_composes_no_email_writes_no_email_and_no_link() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+
+        inviting
+            .create(&Config::from_args(["test"]), invitee(), None)
+            .await
+            .expect("the create succeeds");
+
+        assert!(rows(&inviting.db).await.is_empty());
+        assert!(tokens(&inviting.db).await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resending_an_invite_fails_the_unsent_older_emails_and_ends_their_links() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let created = inviting
+            .create(&composing(), invitee(), None)
+            .await
+            .expect("the create succeeds");
+        let first = newest_link_token(&inviting.db).await;
+        inviting.resend(&created).await.expect("the first resend");
+        let second = newest_link_token(&inviting.db).await;
+        inviting.resend(&created).await.expect("the second resend");
+        let third = newest_link_token(&inviting.db).await;
+
+        let written = rows(&inviting.db).await;
+        let [older @ .., newest] = written.as_slice() else {
+            panic!("no rows");
+        };
+        assert_eq!(older.len(), 2, "{written:?}");
+        for row in older {
+            assert_eq!(row.state, State::Failed, "{row:?}");
+            assert_eq!(
+                row.last_error.as_deref(),
+                Some("superseded by a newer email")
+            );
+            assert_eq!(row.request, None);
+        }
+        assert_eq!(newest.state, State::Pending);
+        for ended in [first, second] {
+            validate_token(&inviting.db, &ended, TokenPurpose::Setup)
+                .await
+                .expect_err("an older link no longer validates");
+        }
+        validate_token(&inviting.db, &third, TokenPurpose::Setup)
+            .await
+            .expect("the newest link validates");
     })
     .await;
 }

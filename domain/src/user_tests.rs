@@ -1,7 +1,8 @@
 use super::*;
+use crate::audit_event::DatabaseRecorder;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::mock::Mailbox;
 use crate::working_hours::{Field, Invalid};
-use crate::Actor;
 use crate::{coaching_relationships, organizations, user_roles, IntoUpdateMap, UpdateMap};
 use chrono::NaiveTime;
 use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult};
@@ -143,9 +144,10 @@ async fn create_in_organization_without_a_coach_commits_the_user_and_role_only()
 
     let created = create_in_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
+        &user(actor_user_id),
+        &organization(organization_id),
         new_user.clone(),
         None,
     )
@@ -184,9 +186,10 @@ async fn create_in_organization_audits_the_default_role_inside_the_transaction()
 
     create_in_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
+        &user(actor_user_id),
+        &organization(organization_id),
         new_user.clone(),
         None,
     )
@@ -230,6 +233,105 @@ async fn create_in_organization_audits_the_default_role_inside_the_transaction()
     Ok(())
 }
 
+/// The welcome email's link is stored, then the email written, after the user, its role
+/// change and the audit event, before COMMIT, and no provider is called.
+#[tokio::test]
+async fn create_in_organization_writes_the_setup_link_then_the_email_last_in_its_transaction(
+) -> Result<(), Error> {
+    let organization_id = Id::new_v4();
+    let new_user = user(Id::new_v4());
+    let actor_user_id = Id::new_v4();
+    let token = magic_link_tokens::Model {
+        id: Id::new_v4(),
+        user_id: new_user.id,
+        token_hash: String::new(),
+        expires_at: chrono::Utc::now().into(),
+        created_at: chrono::Utc::now().into(),
+        purpose: crate::token_purpose::TokenPurpose::Setup,
+    };
+    let event = entity::audit_events::Model {
+        id: Id::new_v4(),
+        organization_id,
+        actor_user_id: Some(actor_user_id),
+        action: "member_added".to_owned(),
+        subject_type: "user".to_owned(),
+        subject_id: new_user.id,
+        details: serde_json::json!({}),
+        occurred_at: chrono::Utc::now().into(),
+        prev_hash: None,
+        hash: String::new(),
+    };
+
+    // the audit event's lock, chain read and insert; the old link's delete, then the new
+    // link's insert; then the outbox's lock, supersede and insert
+    let db = mock_user_creation(
+        MockDatabase::new(DatabaseBackend::Postgres),
+        actor_user_id,
+        organization_id,
+        new_user.clone(),
+    )
+    .append_exec_results([exec_result()])
+    .append_query_results([Vec::<entity::audit_events::Model>::new()])
+    .append_query_results([[event]])
+    .append_exec_results([exec_result()])
+    .append_query_results([[token]])
+    .append_exec_results((0..4).map(|_| exec_result()))
+    .into_connection();
+    let mailbox = Mailbox::new().await;
+
+    create_in_organization(
+        &db,
+        &mailbox.config(),
+        &DatabaseRecorder,
+        &user(actor_user_id),
+        &organization(organization_id),
+        new_user,
+        None,
+    )
+    .await?;
+
+    assert!(mailbox.recipients().is_empty(), "no provider is called");
+    let sql = statements(db);
+    let at = |needle: &str| {
+        sql.iter()
+            .position(|statement| statement.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
+    };
+    let begin = at("BEGIN");
+    let created = at(r#"INSERT INTO "refactor_platform"."users""#);
+    let role_change = at(r#"INSERT INTO "refactor_platform"."user_role_changes""#);
+    let audit = at(r#"INSERT INTO "refactor_platform"."audit_events""#);
+    let old_link = at(r#"DELETE FROM "refactor_platform"."magic_link_tokens""#);
+    let link = at(r#"INSERT INTO "refactor_platform"."magic_link_tokens""#);
+    // the audit event takes the same kind of lock first
+    let outbox_lock = sql
+        .iter()
+        .rposition(|statement| statement.contains("pg_advisory_xact_lock($1, $2)"))
+        .expect("the outbox locks its conversation");
+    let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+    let commit = at("COMMIT");
+    assert!(
+        begin < created
+            && created < role_change
+            && role_change < audit
+            && audit < old_link
+            && old_link < link
+            && link < outbox_lock
+            && outbox_lock < write
+            && write < commit,
+        "{sql:?}"
+    );
+
+    Ok(())
+}
+
+fn exec_result() -> MockExecResult {
+    MockExecResult {
+        last_insert_id: 0,
+        rows_affected: 1,
+    }
+}
+
 /// The assertion the whole atomic-add change rests on: if the relationship
 /// insert fails, nothing commits, so the caller never reaches the invite email.
 #[tokio::test]
@@ -255,9 +357,10 @@ async fn create_in_organization_rolls_back_when_the_relationship_insert_fails() 
 
     create_in_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
+        &user(actor_user_id),
+        &organization(organization_id),
         new_user,
         Some(InviteeRelationship {
             with_user_id: coach.id,
@@ -318,9 +421,10 @@ async fn create_in_organization_commits_the_user_and_the_relationship_together()
 
     create_in_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
+        &user(actor_user_id),
+        &organization(organization_id),
         new_user,
         Some(InviteeRelationship {
             with_user_id: coach.id,
