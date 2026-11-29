@@ -5,8 +5,8 @@ use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
-    Email, Parties, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled, SessionCancelled,
-    SessionReminder, SessionRescheduled, SessionScheduled, Welcome, When,
+    Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled,
+    SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -197,6 +197,15 @@ pub(crate) fn welcome() -> Welcome {
     }
 }
 
+/// Jane asked to reset her password.
+pub(crate) fn password_reset() -> PasswordReset {
+    PasswordReset {
+        recipient: parties().recipient,
+        url: "https://app.example.com/reset-password/raw-token".into(),
+        expires_in: "30 minutes".into(),
+    }
+}
+
 /// Every kind's sample, and the series reschedule from one session on, composed with
 /// `brand`, beside its name.
 pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
@@ -218,6 +227,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         composed(&action_assigned(), brand),
         composed(&added_to_organization(), brand),
         composed(&welcome(), brand),
+        composed(&password_reset(), brand),
     ]
 }
 

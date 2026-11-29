@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
+use crate::emails::MagicLinkEmail;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::gateway::mailer;
 use crate::token_purpose::TokenPurpose;
 use crate::users;
 use entity_api::user::generate_hash;
@@ -69,8 +71,9 @@ const RATE_LIMIT_DAILY_CAP: u64 = 5;
 ///
 /// ## Hard signal-ceiling: how this defeats timing-based enumeration
 ///
-/// All path-distinguishing work — user lookup, token issuance, email send
-/// — is moved to a background task ([`process_reset_in_background`]). The
+/// All path-distinguishing work (user lookup, token issuance, writing the
+/// email to the outbox) is moved to a background task
+/// ([`process_reset_in_background`]). The
 /// only synchronous DB work the response timing depends on is the rate-
 /// limit check and attempt-record insert, both of which key on the
 /// **email hash** and never read the user record. They take identical
@@ -82,20 +85,17 @@ const RATE_LIMIT_DAILY_CAP: u64 = 5;
 /// identical across both branches — so it carries no enumeration signal.
 ///
 /// This is stronger than padding the slow path alone: even a perfect pad
-/// on the known-user branch cannot fully mask the MailerSend HTTPS round-
-/// trip (100–500 ms with high variance) on the known path, which would
-/// otherwise dominate response timing. Moving the email send (and the
-/// other path-distinguishing operations) off the response path eliminates
-/// the bimodal distribution at its source.
+/// on the known-user branch cannot fully mask the extra writes and the
+/// email's rendering on the known path. Moving them off the response path
+/// eliminates the bimodal distribution at its source.
 ///
 /// ## API semantic change vs a purely synchronous design
 ///
-/// "200 OK" means "we accepted your reset request" — not "we processed
-/// it." Token issuance and email send happen after the response returns.
-/// For password reset this is acceptable because email send was already
-/// best-effort (a synchronous design also returns 200 even if the email
-/// fails to enqueue) and the wire contract is committed to
-/// enumeration-safe always-200 anyway.
+/// "200 OK" means "we accepted your reset request", not "we processed
+/// it." Token issuance and queuing the email happen after the response
+/// returns, and the outbox sends it later. For password reset this is
+/// acceptable because the email was already best-effort and the wire
+/// contract is committed to enumeration-safe always-200 anyway.
 pub async fn request_password_reset(
     db: Arc<DatabaseConnection>,
     email: &str,
@@ -137,7 +137,7 @@ pub async fn request_password_reset(
 
     // === BACKGROUND CONTINUATION ===
     // Spawn everything path-distinguishing (user lookup, token issuance,
-    // email send) into a tokio task. Response timing no longer depends
+    // queuing the email) into a tokio task. Response timing no longer depends
     // on whether the email matches a user.
     //
     // Cloning the `Arc<DatabaseConnection>` is cheap — it bumps the
@@ -167,13 +167,20 @@ pub async fn request_password_reset(
 /// Path-distinguishing work for a password-reset request, run as a
 /// background `tokio::spawn` after the handler has already responded.
 ///
-/// All errors are logged at WARN and discarded — by the time this runs,
+/// Composes the reset email around a new link, then writes it to the
+/// outbox and stores the link's token in one transaction, failing an older
+/// reset email not yet sent and ending the older link. The outbox sends it;
+/// a provider failure shows on its row.
+///
+/// All errors are logged at WARN and discarded; by the time this runs,
 /// the client has already received `200 OK`. Failure modes:
-/// - **Unknown email**: logged at WARN; no further action.
-/// - **DB error during user lookup or token issuance**: logged at WARN;
-///   no further action. The user can request a fresh reset.
-/// - **Email-send failure**: logged at WARN; the token still exists and
-///   will expire naturally. The user can request a fresh reset.
+/// - **Unknown email**: logged at WARN; nothing is written.
+/// - **DB error during user lookup**: logged at WARN; nothing is written.
+/// - **No email provider is configured**: logged at WARN; nothing is written, so no live link
+///   is stored for an email that could never leave.
+/// - **Email cannot be composed, or its write fails**: logged at WARN;
+///   neither the email nor the token is written. The user can request a
+///   fresh reset.
 ///
 /// `client_ip` and `user_agent` are best-effort correlation handles
 /// captured from the originating HTTP request. They flow into the WARN
@@ -214,33 +221,34 @@ async fn process_reset_in_background(
         }
     };
 
-    let expiry_seconds = config.password_reset_token_expiry_seconds();
-    let raw_token = match crate::magic_link_token::create_magic_link(
-        &db,
-        user.id,
-        expiry_seconds,
-        TokenPurpose::PasswordReset,
-    )
-    .await
-    {
-        Ok(t) => t,
+    if mailer::ensure_configured(&config).is_err() {
+        warn!(
+            "[password-reset] no email provider is configured, so no reset link is issued \
+             for user {} {source}",
+            user.id
+        );
+        return;
+    }
+
+    let reset = match MagicLinkEmail::password_reset(&config, &user) {
+        Ok(reset) => reset,
         Err(e) => {
             warn!(
-                "[password-reset] background token creation failed for user {}: {e:?} {source}",
+                "[password-reset] failed to compose the reset email for user {}: {e:?} {source}",
                 user.id
             );
             return;
         }
     };
 
-    if let Err(e) = crate::emails::send_password_reset_email(&config, &user, &raw_token).await {
+    if let Err(e) = reset.enqueue_alone(&db).await {
         warn!(
-            "[password-reset] failed to send email to user {}: {e:?} {source}",
+            "[password-reset] failed to queue the reset email for user {}: {e:?} {source}",
             user.id
         );
         // Match the early-return shape every other failure branch uses,
         // so the trailing "reset link issued" log unambiguously means
-        // "the user actually received the email."
+        // "the email is queued."
         return;
     }
 
@@ -487,6 +495,10 @@ fn rate_limited_error() -> Error {
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "password_reset_sqlite_tests.rs"]
+mod sqlite_tests;
 
 #[cfg(test)]
 #[cfg(feature = "mock")]

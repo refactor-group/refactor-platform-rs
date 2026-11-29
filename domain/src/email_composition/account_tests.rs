@@ -1,8 +1,8 @@
-//! What the welcome email says, for each way its sessions are named, and how its link's
-//! lifetime reads.
+//! What the welcome email says, for each way its sessions are named, what the password reset
+//! email says, and how a link's lifetime reads.
 
 use super::*;
-use crate::test_utils::email_composition::{bodies, copy, welcome};
+use crate::test_utils::email_composition::{bodies, copy, password_reset, welcome};
 
 #[test]
 fn welcome_copy() {
@@ -27,6 +27,24 @@ fn the_html_names_the_inviter_lists_the_steps_and_links_the_setup_page() {
         "your upcoming coaching sessions, goals and open action items.</li>\n</ol>",
         r#"href="https://app.example.com/setup/raw-token">Finish setting up my account</a>"#,
         r#"<p class="secondary">This link works once and expires in 3 days."#,
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+}
+
+#[test]
+fn password_reset_copy() {
+    insta::assert_snapshot!("password_reset", copy(&password_reset()));
+}
+
+#[test]
+fn the_password_reset_html_links_the_reset_page_and_sets_the_caveats_apart() {
+    let (html, _) = bodies(&password_reset());
+
+    for part in [
+        r#"href="https://app.example.com/reset-password/raw-token">Reset my password</a>"#,
+        r#"<p class="secondary">This link works once and expires 30 minutes after you asked for it."#,
+        r#"<p class="secondary">Didn't ask for this? You can ignore this email."#,
     ] {
         assert!(html.contains(part), "{part}: {html}");
     }

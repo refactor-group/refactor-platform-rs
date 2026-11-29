@@ -6,7 +6,10 @@ real delivery to an inbox the tester owns.
 - **Part A** (welcome): an admin adds a member, the welcome email arrives through the outbox,
   its setup link signs them in, a resent invite replaces an unsent older one, and an expired
   link falls back to "Forgot password".
-- **Part B** (password reset): not yet written.
+- **Part B** (password reset): a member requests a reset, the reset email arrives through
+  the outbox, its link sets a new password once, a newer request replaces an older link, an
+  unknown address gets the same response and no email, and an expired link shows the
+  frontend's error.
 
 Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_composition.md`,
 `docs/architecture/email_notifications.md`.
@@ -24,6 +27,18 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_compositio
   email`). Only the newest link works.
 - A link used after its token expires shows the frontend's error; "Forgot password" on the
   sign-in page still lets the member set a password.
+- Requesting a reset answers the same for a known and an unknown address. For a known
+  address, a background task then stores a reset token and writes the reset email (`kind`
+  `password_reset`, `subject_key` `user/{id}/password_reset`) in one transaction, with the
+  token's expiry as the row's `deadline`. The outbox sweep sends it. An unknown address
+  writes nothing.
+- The reset email's subject is "Reset your Refactor Coach password"; its button, "Reset my
+  password", opens `{FRONTEND_BASE_URL}/reset-password/{token}`; it says the link expires a
+  time after the request, from `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS` (30 minutes by
+  default).
+- A newer request stores a new token, which ends the older link, and fails an older reset
+  email not yet sent (`last_error` `superseded by a newer email`). Requests for one address
+  are limited to one a minute and five a day.
 
 ## Prerequisites
 
@@ -34,10 +49,10 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_compositio
 - psql against the local database (`DATABASE_URL`).
 - The frontend running locally against this backend.
 - Env vars set when starting the backend (names only; take the values from your own setup):
-  `RESEND_API_KEY`, `FRONTEND_BASE_URL` (the local frontend's URL), and for the reset
-  fallback `PASSWORD_RESET_EMAIL_TEMPLATE_ID`. `RESEND_BASE_URL`, `MAGIC_LINK_EXPIRY_SECONDS`
-  and `MAGIC_LINK_EMAIL_URL_PATH` keep their defaults unless a step says otherwise.
-- A dead local port for A3 (nothing listening), for example `http://localhost:4599`.
+  `RESEND_API_KEY` and `FRONTEND_BASE_URL` (the local frontend's URL). `RESEND_BASE_URL`,
+  `MAGIC_LINK_EXPIRY_SECONDS`, `MAGIC_LINK_EMAIL_URL_PATH`, `PASSWORD_RESET_EMAIL_URL_PATH`
+  and `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS` keep their defaults unless a step says otherwise.
+- A dead local port for A3 and B3 (nothing listening), for example `http://localhost:4599`.
 
 Useful query, run after each step:
 
@@ -103,8 +118,79 @@ ORDER BY created_at DESC LIMIT 5;
 
 ### Cleanup
 
-Delete the members this plan added from the members list (they have no coaching sessions).
+Part B uses the A1 member, so clean up after Part B.
 
 ## Part B: password reset
 
-The password reset PR adds this part.
+Uses the member from A1, who set a password in A2. Requests for one address are limited to
+one a minute: wait at least 60 seconds between requests for the same address, or the
+frontend shows the rate-limit message instead.
+
+### B1. A reset email arrives and its link sets a new password
+
+1. Sign out. On the sign-in page choose "Forgot password" and enter the first inbox address.
+2. Expected: the frontend says to check the inbox if an account exists.
+3. Check the outbox: one `password_reset` row in `user/{member id}/password_reset`,
+   `deadline` about `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS` from now, `state` `sent` within a
+   few seconds.
+4. Check the inbox: the subject is "Reset your Refactor Coach password"; the email says the
+   link works once and expires 30 minutes after the request (at the default expiry), and
+   that ignoring it changes nothing.
+5. Open the email's button. The frontend's reset page loads.
+6. Set a new password. Sign in with it: sign-in succeeds. Sign out and sign in with the old
+   password: sign-in fails.
+7. Check the backend log: the `[password-reset]` lines name the user id only; no line names
+   the address, the token or the link.
+
+### B2. A reset link works once
+
+1. Open the B1 email's button again.
+2. Expected: the frontend shows its invalid or expired link error.
+
+### B3. A newer request replaces the older link
+
+1. Request a reset for the first address. Wait for the email (call it the first).
+2. Wait at least 60 seconds. Request again and wait for the second email.
+3. Open the first email's button. Expected: the frontend's error; the older link ended.
+4. Open the second email's button and set a new password. Expected: it works.
+5. Stop the backend. Restart it with `RESEND_BASE_URL` set to the dead port, so the sweep
+   cannot deliver.
+6. Request a reset for the first address, wait at least 60 seconds, and request again.
+7. Check the outbox: the older of the two new `password_reset` rows is `failed` with
+   `superseded by a newer email` and an empty `request`; the newer is `pending`.
+8. Check the tokens:
+
+   ```sql
+   SELECT count(*) FROM refactor_platform.magic_link_tokens
+   WHERE user_id = '<member id>' AND purpose = 'password_reset';
+   ```
+
+   Expected: `1`.
+9. Stop the backend. Restart it with `RESEND_BASE_URL` unset.
+10. Expected: exactly one more reset email arrives, the newest row is `sent`, and its link
+    sets a new password.
+
+### B4. An unknown address gets the same answer and no email
+
+1. Note the newest outbox row's `created_at`.
+2. On the sign-in page choose "Forgot password" and enter an address no account uses (one
+   you own).
+3. Expected: the frontend shows the same message as in B1, with no visible delay
+   difference.
+4. Check the outbox: no row newer than the one noted. No email arrives.
+5. Check the backend log: a `reset requested for unknown email` line with an
+   `email_hash_prefix`, and no line naming the address.
+
+### B5. An expired link shows the frontend's error
+
+1. Stop the backend. Restart it with `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS=120`.
+2. Request a reset for the first address (at least 60 seconds after the last one). The
+   email says the link expires 2 minutes after the request.
+3. Wait more than 2 minutes, then open the email's button.
+4. Expected: the frontend shows its invalid or expired link error, and the password is
+   unchanged.
+5. Restart the backend without `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS` when done.
+
+### Cleanup
+
+Delete the members this plan added from the members list (they have no coaching sessions).

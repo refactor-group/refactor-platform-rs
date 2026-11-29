@@ -1,7 +1,6 @@
 //! Error types for the `domain` layer.
 use std::error::Error as StdError;
 use std::fmt;
-use std::time::Duration;
 
 use entity_api::error::{EntityApiErrorKind, Error as EntityApiError};
 use entity_api::Id;
@@ -39,10 +38,6 @@ pub enum DomainErrorKind {
 pub enum InternalErrorKind {
     Entity(EntityErrorKind),
     Config,
-    /// Refused for now. Retrying is expected.
-    RateLimited {
-        retry_after: Option<Duration>,
-    },
     /// Upstream failed. Retrying may resolve it.
     Unavailable(String),
     /// The request itself was refused, so retrying it unchanged gets the same answer.

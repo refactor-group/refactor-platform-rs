@@ -2,9 +2,8 @@
 
 The backend renders its emails from templates in this repository, on one shared layout,
 and hands each one to the [email outbox](email_outbox.md) as a provider-neutral
-`OutgoingEmail` (from, reply-to, to, subject, HTML, plain text, attachments). Senders move
-here from Resend-hosted templates one at a time; see [Email notifications](email_notifications.md)
-for which have moved.
+`OutgoingEmail` (from, reply-to, to, subject, HTML, plain text, attachments). Every sender
+has moved here from Resend-hosted templates; see [Email notifications](email_notifications.md).
 
 ## Stack
 
@@ -31,7 +30,7 @@ domain/src/email_composition/
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
   action.rs    ActionAssigned
   organization.rs  AddedToOrganization
-  account.rs   Welcome
+  account.rs   Welcome, PasswordReset
 ```
 
 Each email is a struct of facts already formatted for its recipient: dates in their zone,
@@ -93,7 +92,7 @@ The colors are the frontend's tokens in hex, light and dark, and appear only in
 `base.html`'s stylesheet; templates and macros use its classes. A token change in the
 design system should be mirrored there.
 
-## How a sender moves
+## How an email is added
 
 1. Build the email's struct per recipient with the existing helpers in `emails.rs`
    (`Participants::copies`, and `session_when` for a start in the recipient's zone).
@@ -104,8 +103,6 @@ design system should be mirrored there.
    success. Inside the transaction, only render (no reads) and `email_outbox::enqueue`.
    A load or render failure is logged and costs only the email; only the outbox write can
    fail the transaction.
-4. Remove the sender's Resend template path and its `*_TEMPLATE_ID` from the config and
-   every passthrough layer.
 
 The single-session emails follow this through one `SessionNotice`, which loads the brand,
 the parties, who may be reached and the invite's zone before the transaction, then renders
@@ -166,8 +163,8 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   calendar part, and is not written when the user added themselves.
 - **Welcome**: creating a member writes their email in the create's transaction, after the
   user, relationship and audit writes; resending their invite writes it in a transaction of
-  its own. A `WelcomeInvite` is composed around a newly generated setup token before the
-  audit lock is taken, so a copy that does not render stores no token; `enqueue_welcome`
+  its own. A `MagicLinkEmail` is composed around a newly generated setup token before the
+  audit lock is taken, so a copy that does not render stores no token; `MagicLinkEmail::enqueue`
   writes the email with `email_outbox::replace` in the user's `setup` token conversation,
   with the token's expiry as its deadline, then stores the token's hash, ending any older
   setup link. Taking the conversation lock first makes a concurrent resend wait, so only one
@@ -176,6 +173,13 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   (`MAGIC_LINK_EMAIL_URL_PATH`), and says how long the link lasts in whole days, else whole
   hours, else minutes. Sessions are named by the invitee's relationship kind when all their
   relationships share one, else `session`. It carries no calendar part.
+- **Password reset**: the reset request's background task composes a `MagicLinkEmail`
+  around a new reset token, then writes it and stores the token in one transaction, the same
+  way as the welcome email but in the user's `password_reset` token conversation. The copy
+  links to the reset page (`PASSWORD_RESET_EMAIL_URL_PATH`), says how long the link lasts
+  after the request, and tells a recipient who did not ask that nothing changes unless they
+  open the link. An account belongs to no one organization, so the footer gives the reason
+  without naming one. It carries no calendar part.
 - **Session reminders**: the reminder sweep writes each claimed reminder in a transaction
   that locks the session, checks the claim still holds and keeps it. A `ReminderNotice`
   loads the parties before the transaction; inside it `Reminder::of` reads whether the

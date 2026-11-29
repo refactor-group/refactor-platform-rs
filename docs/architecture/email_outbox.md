@@ -5,8 +5,8 @@ the same database transaction as the change it announces. A row holds a fully re
 provider-neutral email (`OutgoingEmail`: from, to, reply-to, subject, HTML, plain text,
 attachments), never a provider's template request. One background sweep is the only code
 that hands outbox email to a provider. This document describes that system and the
-guarantees it makes. Senders move onto it as their templates are rendered in-repo; until
-a sender has moved, it still sends through a Resend-hosted template.
+guarantees it makes. Every sender has moved onto it, and no email is sent through a
+Resend-hosted template.
 
 ## Guarantees
 
@@ -82,10 +82,14 @@ serves the purge.
 ### Privacy
 
 Bodies hold addresses, names, meeting links, session details and, for welcome and
-password-reset emails, sign-in links. So a body is cleared the moment its row finishes,
-which the CHECK enforces, finished rows are deleted after 7 days, and bodies are never
-logged. A link-carrying email's body is also cleared once its deadline passes or a newer
-email replaces it, so a live link is never stored past its token's expiry.
+password-reset emails, the raw sign-in link, which is stored nowhere else
+(`magic_link_tokens` holds only its hash). A body is kept only while its row is pending:
+it is cleared the moment the row finishes (sent, rejected, superseded by a newer email, or
+failed by the sweep once past its deadline, which is the token's expiry), which the CHECK
+enforces. Finished rows are deleted after 7 days, and bodies are never logged. So a stored
+link is always one whose email has not been sent yet, and it stops working once its token
+expires or a newer link for the same user and purpose ends it, even while a replaced row
+still in flight holds it.
 
 ## Lifecycle
 
@@ -166,13 +170,16 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    single-session cancellation, session scheduled and session rescheduled emails, the
    session and series invites the pending reschedule sweep owes, every series email
    (scheduled, rescheduled and cancelled), the action-assigned email, the session
-   reminder, the added-to-organization email and the welcome email have moved. A session
+   reminder, the added-to-organization email, the welcome email and the password-reset
+   email have moved. A session
    or series invite resent on request is composed the same way but handed to the `Mailer`
    directly, since its endpoint still reports whether it was delivered. A welcome email
    resent on request instead goes through the outbox with `replace`, so its 200 means the
    email is queued: a provider rejection shows on the outbox row, not in the response, and
-   the resend fails first when no provider is configured. The welcome email is the first
-   written with `replace`, as a `TokenEnvelope` whose deadline is its setup link's expiry;
-   the password-reset email has not moved yet.
-3. Once every sender has moved, `gateway::resend::Client::send_email` and the template
-   path are removed, and the outbox is the only way email leaves.
+   the resend fails first when no provider is configured. The welcome and password-reset
+   emails are written with `replace`, each as a `TokenEnvelope` whose deadline is its
+   link's expiry. The password-reset email is written by the reset request's background
+   task, after the response, so a failure to write it is logged rather than returned.
+3. Every sender has moved: `gateway::resend::Client::send_email` and the template path are
+   removed. Apart from the on-request session and series invite resends above, the outbox
+   is the only way email leaves.

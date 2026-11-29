@@ -149,7 +149,9 @@ Key backend lines: `rate-limited (min-interval|daily-cap)`,
 
 ## 9. Required prod config
 
-[`service/src/config.rs`](../../service/src/config.rs): `PASSWORD_RESET_EMAIL_TEMPLATE_ID`,
-`PASSWORD_RESET_EMAIL_URL_PATH`, `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS`. If the
-template ID is missing, `/request` still returns `200` but the background send
-fails (`failed to send email to user <id>` instead of `reset link issued`).
+[`service/src/config.rs`](../../service/src/config.rs): `FRONTEND_BASE_URL`,
+`RESEND_API_KEY`, `PASSWORD_RESET_EMAIL_URL_PATH`, `PASSWORD_RESET_TOKEN_EXPIRY_SECONDS`.
+If `FRONTEND_BASE_URL` is missing, `/request` still returns `200` but the background
+task writes nothing (`failed to compose the reset email for user <id>` instead of
+`reset link issued`). If `RESEND_API_KEY` is missing, the email is queued but never
+leaves the outbox.

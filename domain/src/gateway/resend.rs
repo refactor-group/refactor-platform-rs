@@ -1,15 +1,14 @@
-use std::collections::HashMap;
-use std::fmt::Display;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use email_address::EmailAddress;
 use log::*;
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::Serialize;
 use service::config::Config;
 
-use crate::email_outbox::{Attachment as OutboxAttachment, Mailer, OutgoingEmail, Receipt};
+use crate::email_outbox::{
+    Attachment as OutboxAttachment, Mailbox, Mailer, OutgoingEmail, Receipt,
+};
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 
 /// Path appended to the configured base URL when sending emails.
@@ -20,46 +19,10 @@ const INVALID_IDEMPOTENT_REQUEST: &str = "invalid_idempotent_request";
 /// Resend's 409 `name` for a request under a key whose first request is still in flight.
 const CONCURRENT_IDEMPOTENT_REQUESTS: &str = "concurrent_idempotent_requests";
 
-// Most sends run while a user waits, so a hung Resend fails the send instead of the
-// request. A timeout can follow an accepted send, so retried sends need an idempotency key.
+// A hung Resend fails the send, which the outbox retries. A timeout can follow an accepted
+// send, so every send carries an idempotency key.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Template ID with validation
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct TemplateId(String);
-
-impl TemplateId {
-    pub fn new(id: impl Into<String>) -> Result<Self, Error> {
-        let id = id.into();
-        if id.is_empty() {
-            return Err(Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
-            });
-        }
-        Ok(Self(id))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<TemplateId> for String {
-    fn from(template_id: TemplateId) -> String {
-        template_id.0
-    }
-}
-
-impl Serialize for TemplateId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        self.0.serialize(serializer)
-    }
-}
 
 /// Resend API client for sending transactional emails
 pub struct Client {
@@ -67,225 +30,24 @@ pub struct Client {
     base_url: String,
 }
 
-/// Email recipient with optional display name.
+/// `mailbox` as an RFC 5322 mailbox string: the address alone when it has no name, else the
+/// name as a quoted-string with its `\` and `"` backslash-escaped, then the address.
 ///
-/// Resend accepts recipients as RFC 5322 mailbox strings (`Name <email>` or just `email`),
-/// so this serializes to a single string regardless of whether a name is set.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct EmailRecipient {
-    pub email: String,
-    pub name: Option<String>,
-}
-
-/// Format a recipient as an RFC 5322 mailbox string.
-///
-/// The display name is wrapped in a quoted-string and its `\` and `"` are
-/// backslash-escaped. Names come from user-supplied first/last name fields and
-/// may contain "specials" (comma, quote, angle brackets, etc.); quoting
-/// unconditionally is always valid and avoids brittle specials-detection.
-fn format_mailbox(name: &str, email: &str) -> String {
-    let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\" <{email}>")
-}
-
-/// `email` as a mailbox string, with `name` when there is one.
-fn mailbox(email: &str, name: Option<&str>) -> String {
-    match name {
-        Some(name) if !name.is_empty() => format_mailbox(name, email),
-        _ => email.to_string(),
-    }
-}
-
-impl Serialize for EmailRecipient {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&mailbox(&self.email, self.name.as_deref()))
-    }
-}
-
-/// Restricts which Rust types may be passed as Resend template variables.
-///
-/// Resend's template engine interpolates JSON scalars — strings, numbers, and
-/// booleans. Passing `null`, an array, or a nested object causes Resend to
-/// reject the request with a 422 at send time, so we keep that mistake out of
-/// the type system. The trait is sealed: callers cannot widen the set by
-/// adding their own impls.
-///
-/// `serde_json::Value::Null` is intentionally not a `TemplateValue`:
-///
-/// ```compile_fail
-/// use domain::gateway::resend::SendEmailRequestBuilder;
-/// SendEmailRequestBuilder::new()
-///     .add_variable("k", serde_json::Value::Null);
-/// ```
-///
-/// Nested objects are likewise rejected — Resend's template engine can't
-/// interpolate them, so we don't let them reach the wire:
-///
-/// ```compile_fail
-/// use domain::gateway::resend::SendEmailRequestBuilder;
-/// SendEmailRequestBuilder::new()
-///     .add_variable("k", serde_json::json!({ "nested": "object" }));
-/// ```
-pub trait TemplateValue: sealed::Sealed + Into<serde_json::Value> {}
-
-impl TemplateValue for &str {}
-impl TemplateValue for String {}
-impl TemplateValue for u64 {}
-impl TemplateValue for i64 {}
-impl TemplateValue for bool {}
-
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for &str {}
-    impl Sealed for String {}
-    impl Sealed for u64 {}
-    impl Sealed for i64 {}
-    impl Sealed for bool {}
-}
-
-/// Reference to a published Resend template plus the variables to interpolate.
-#[derive(Debug, Serialize, Eq, PartialEq)]
-pub struct TemplateRef {
-    pub id: TemplateId,
-    pub variables: HashMap<String, serde_json::Value>,
-}
-
-/// Request payload for sending an email via Resend.
-///
-/// `subject` is optional because Resend allows the subject to be authored on
-/// the template itself. When omitted from the payload, Resend uses the
-/// template's default subject. When provided, the payload value overrides the
-/// template default (per Resend's "payload wins over template defaults" rule).
-#[derive(Debug, Serialize, Eq, PartialEq)]
-pub struct SendEmailRequest {
-    pub from: EmailRecipient,
-    pub to: Vec<EmailRecipient>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template: Option<TemplateRef>,
-}
-
-/// Builder for constructing SendEmailRequest with fluent API
-pub struct SendEmailRequestBuilder {
-    from: Option<EmailRecipient>,
-    to: Vec<EmailRecipient>,
-    template_id: Option<String>,
-    variables: HashMap<String, serde_json::Value>,
-}
-
-/// Response from Resend's `POST /emails` endpoint.
-#[derive(Debug, Deserialize)]
-pub struct SendEmailResponse {
-    pub id: Option<String>,
-}
-
-impl Default for SendEmailRequestBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SendEmailRequestBuilder {
-    pub fn new() -> Self {
-        SendEmailRequestBuilder {
-            from: None,
-            to: Vec::new(),
-            template_id: None,
-            variables: HashMap::new(),
-        }
-    }
-
-    /// Set the sender email address.
-    pub fn from(mut self, email: impl Into<String>) -> Self {
-        self.from = Some(EmailRecipient {
-            email: email.into(),
-            name: None,
-        });
-        self
-    }
-
-    /// Add a recipient with display name.
-    #[allow(clippy::wrong_self_convention)] // Builder pattern convention
-    pub fn to_with_name(mut self, email: impl Into<String>, name: impl Into<String>) -> Self {
-        self.to.push(EmailRecipient {
-            email: email.into(),
-            name: Some(name.into()),
-        });
-        self
-    }
-
-    /// Set the Resend template ID (or published alias).
-    pub fn template_id(mut self, template_id: impl Into<String>) -> Self {
-        self.template_id = Some(template_id.into());
-        self
-    }
-
-    /// Add a template variable for interpolation by Resend.
-    pub fn add_variable<V: TemplateValue>(mut self, key: impl Into<String>, value: V) -> Self {
-        self.variables.insert(key.into(), value.into());
-        self
-    }
-
-    /// Build the SendEmailRequest with validation.
-    pub async fn build(self) -> Result<SendEmailRequest, Error> {
-        let from = self.from.ok_or_else(|| Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Rejected(
-                "Sender email is required".to_string(),
-            )),
-        })?;
-        SendEmailRequest::validate_email(&from.email)?;
-
-        if self.to.is_empty() {
-            return Err(Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Rejected(
-                    "At least one recipient is required".to_string(),
-                )),
-            });
-        }
-
-        for recipient in &self.to {
-            SendEmailRequest::validate_email(&recipient.email)?;
-        }
-
-        let template = match self.template_id {
-            Some(id) => Some(TemplateRef {
-                id: TemplateId::new(id)?,
-                variables: self.variables,
-            }),
-            None => None,
-        };
-
-        Ok(SendEmailRequest {
-            from,
-            to: self.to,
-            subject: None,
-            template,
-        })
-    }
-}
-
-impl SendEmailRequest {
-    fn validate_email<E>(email: E) -> Result<(), Error>
-    where
-        E: AsRef<str> + Display,
-    {
-        if !EmailAddress::is_valid(email.as_ref()) {
-            warn!("Invalid email: {email}");
-            return Err(Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Rejected(format!(
-                    "Invalid email address: {email}"
-                ))),
-            });
-        }
-        Ok(())
-    }
+/// Names come from user-supplied first/last name fields and may contain "specials" (comma,
+/// quote, angle brackets, etc.); quoting unconditionally is always valid and avoids brittle
+/// specials-detection.
+fn mailbox(mailbox: &Mailbox) -> String {
+    mailbox
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || mailbox.email.clone(),
+            |name| {
+                let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\" <{}>", mailbox.email)
+            },
+        )
 }
 
 impl Client {
@@ -296,91 +58,27 @@ impl Client {
         Ok(Self { client, base_url })
     }
 
-    /// Send an email via Resend's `POST /emails` endpoint.
-    pub async fn send_email(&self, request: SendEmailRequest) -> Result<(), Error> {
-        let to_emails: Vec<String> = request.to.iter().map(|r| r.email.clone()).collect();
-
-        info!(
-            "Sending email to {} recipients: {to_emails:?}",
-            request.to.len()
-        );
-
-        let posted = self.post(&request, None).await.map_err(|e| {
-            warn!("Failed to send email request: {e:?}");
-            Error {
-                source: Some(Box::new(e)),
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                    "Failed to send email request".to_string(),
-                )),
-            }
-        })?;
-
-        match posted {
-            Posted::Sent(id) => {
-                info!("Email sent successfully to {to_emails:?}, id: {id:?}");
-                Ok(())
-            }
-            // Not reached: only a post under a key reads a conflict as already sent.
-            Posted::AlreadySent => Ok(()),
-            Posted::Refused {
-                status,
-                retry_after,
-                body,
-            } => {
-                // A rejection is usually payload versus template, and the template is the
-                // half not otherwise visible here.
-                let template_id = request
-                    .template
-                    .as_ref()
-                    .map(|t| t.id.as_str())
-                    .unwrap_or("none");
-                warn!(
-                    "Failed to send email to {to_emails:?} using template {template_id}: \
-                     {status} - {body}"
-                );
-                Err(Error {
-                    source: None,
-                    error_kind: DomainErrorKind::Internal(classify_failure(
-                        status,
-                        retry_after,
-                        body,
-                    )),
-                })
-            }
-        }
-    }
-
-    /// Posts `body` to `POST /emails` under `key`, if any, and reads Resend's answer.
-    async fn post(
-        &self,
-        body: &impl Serialize,
-        key: Option<&str>,
-    ) -> Result<Posted, reqwest::Error> {
+    /// Posts `email` to `POST /emails` under `key` and reads Resend's answer.
+    async fn post(&self, email: &OutgoingEmail, key: &str) -> Result<Posted, reqwest::Error> {
         let url = format!("{}{SEND_EMAIL_PATH}", self.base_url);
-        let post = self.client.post(&url).json(body);
-        let post = match key {
-            Some(key) => post.header(IDEMPOTENCY_KEY_HEADER, key),
-            None => post,
-        };
-        let response = post.send().await?;
+        let response = self
+            .client
+            .post(&url)
+            .json(&RenderedRequest::from(email))
+            .header(IDEMPOTENCY_KEY_HEADER, key)
+            .send()
+            .await?;
 
         let status = response.status();
         if status.is_success() {
-            let parsed: SendEmailResponse = response
-                .json()
-                .await
-                .unwrap_or(SendEmailResponse { id: None });
-            return Ok(Posted::Sent(parsed.id));
+            return Ok(Posted::Sent);
         }
         let retry_after = retry_after_from(response.headers());
         let body = response.text().await.unwrap_or_default();
         // Resend refuses a reused key whose body changed, but only because it already
         // sent an email under that key, so the send this retry stands for happened.
         Ok(
-            if status == StatusCode::CONFLICT
-                && key.is_some()
-                && body.contains(INVALID_IDEMPOTENT_REQUEST)
-            {
+            if status == StatusCode::CONFLICT && body.contains(INVALID_IDEMPOTENT_REQUEST) {
                 Posted::AlreadySent
             } else {
                 Posted::Refused {
@@ -397,8 +95,8 @@ impl Client {
 #[async_trait]
 impl Mailer for Client {
     async fn deliver(&self, key: &str, email: &OutgoingEmail) -> Receipt {
-        match self.post(&RenderedRequest::from(email), Some(key)).await {
-            Ok(Posted::Sent(_) | Posted::AlreadySent) => Receipt::Accepted,
+        match self.post(email, key).await {
+            Ok(Posted::Sent | Posted::AlreadySent) => Receipt::Accepted,
             Ok(Posted::Refused {
                 status,
                 retry_after,
@@ -413,7 +111,7 @@ impl Mailer for Client {
     }
 }
 
-/// Resend's send fields for an email rendered here rather than from a Resend template.
+/// Resend's send fields for an email rendered here.
 #[derive(Serialize)]
 struct RenderedRequest<'a> {
     from: String,
@@ -430,16 +128,9 @@ struct RenderedRequest<'a> {
 impl<'a> From<&'a OutgoingEmail> for RenderedRequest<'a> {
     fn from(email: &'a OutgoingEmail) -> Self {
         Self {
-            from: mailbox(&email.from.email, email.from.name.as_deref()),
-            to: email
-                .to
-                .iter()
-                .map(|to| mailbox(&to.email, to.name.as_deref()))
-                .collect(),
-            reply_to: email
-                .reply_to
-                .as_ref()
-                .map(|reply_to| mailbox(&reply_to.email, reply_to.name.as_deref())),
+            from: mailbox(&email.from),
+            to: email.to.iter().map(mailbox).collect(),
+            reply_to: email.reply_to.as_ref().map(mailbox),
             subject: &email.subject,
             html: &email.html,
             text: &email.text,
@@ -450,8 +141,8 @@ impl<'a> From<&'a OutgoingEmail> for RenderedRequest<'a> {
 
 /// What came of one `POST /emails` that got an answer.
 enum Posted {
-    /// Accepted, with the id Resend gave it when it said.
-    Sent(Option<String>),
+    /// Accepted.
+    Sent,
     /// Refused only because an email was already sent under this key.
     AlreadySent,
     Refused {
@@ -471,20 +162,6 @@ async fn build_client(config: &Config) -> Result<reqwest::Client, Error> {
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()?)
-}
-
-/// Sorts a failed response by what the caller should do. Resend asks that 429 and 5xx be
-/// retried and the rest not, since the request itself is what they refused.
-fn classify_failure(
-    status: StatusCode,
-    retry_after: Option<Duration>,
-    body: String,
-) -> InternalErrorKind {
-    match status {
-        StatusCode::TOO_MANY_REQUESTS => InternalErrorKind::RateLimited { retry_after },
-        s if is_transient(s) => InternalErrorKind::Unavailable(body),
-        _ => InternalErrorKind::Rejected(body),
-    }
 }
 
 /// Whether a failed status means "came at a bad time" rather than "this request is wrong".
@@ -556,7 +233,6 @@ mod tests {
     use service::config::Config;
 
     use super::*;
-    use crate::email_outbox::Mailbox;
 
     #[tokio::test]
     async fn test_client_creation_fails_without_api_key() {
@@ -567,407 +243,43 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
-    async fn test_send_email_request_serialization() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test Recipient")
-            .template_id("welcome-email")
-            .add_variable("name", "Test User")
-            .build()
-            .await
-            .unwrap();
-
-        // Structural JSON equality — a substring check can't catch a misplaced
-        // or misnamed field the way full-shape comparison does.
-        let actual: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        let expected = serde_json::json!({
-            "from": "sender@example.com",
-            "to": ["\"Test Recipient\" <recipient@example.com>"],
-            "template": {
-                "id": "welcome-email",
-                "variables": { "name": "Test User" }
-            }
-        });
-        assert_eq!(actual, expected);
-    }
-
-    #[tokio::test]
-    async fn test_numeric_variable_serializes_as_json_number() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test Recipient")
-            .template_id("t")
-            .add_variable("session_count", 3_u64)
-            .build()
-            .await
-            .unwrap();
-
-        let actual: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert_eq!(actual["template"]["variables"]["session_count"], 3);
-    }
-
     #[test]
-    fn test_format_mailbox_quotes_and_escapes_specials() {
+    fn test_mailbox_quotes_and_escapes_specials() {
+        let named = |name: &str, email: &str| {
+            mailbox(&Mailbox {
+                email: email.to_string(),
+                name: Some(name.to_string()),
+            })
+        };
         // A comma would split into two malformed mailboxes if left unquoted.
         assert_eq!(
-            format_mailbox("Smith, Jr.", "jr@example.com"),
+            named("Smith, Jr.", "jr@example.com"),
             r#""Smith, Jr." <jr@example.com>"#
         );
         // Literal backslash and quote must be backslash-escaped inside the
         // quoted-string. Input name is: He said "hi"\
         assert_eq!(
-            format_mailbox(r#"He said "hi"\"#, "x@example.com"),
+            named(r#"He said "hi"\"#, "x@example.com"),
             r#""He said \"hi\"\\" <x@example.com>"#
         );
+        // An empty name is no name.
+        assert_eq!(named("", "x@example.com"), "x@example.com");
     }
 
-    #[tokio::test]
-    async fn test_send_email_request_with_variables() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("john.doe@example.com", "John Doe")
-            .to_with_name("jane.smith@example.com", "Jane Smith")
-            .template_id("multi-recipient-template")
-            .add_variable("first_name", "John")
-            .add_variable("last_name", "Doe")
-            .add_variable("company", "Acme Corp")
-            .build()
-            .await
-            .unwrap();
-
-        assert_eq!(request.to.len(), 2);
-        let template = request.template.as_ref().expect("template should be set");
-        assert_eq!(template.id.as_str(), "multi-recipient-template");
-        assert_eq!(
-            template.variables.get("first_name"),
-            Some(&serde_json::json!("John"))
-        );
-        assert_eq!(
-            template.variables.get("last_name"),
-            Some(&serde_json::json!("Doe"))
-        );
-        assert_eq!(
-            template.variables.get("company"),
-            Some(&serde_json::json!("Acme Corp"))
-        );
-    }
-
-    #[tokio::test]
-    async fn test_send_email_recipient_without_name_serializes_as_bare_email() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "")
-            .template_id("t")
-            .build()
-            .await
-            .unwrap();
-
-        let json = serde_json::to_string(&request).unwrap();
-        // Empty name → bare email, not `" <recipient@example.com>"`
-        assert!(json.contains("\"to\":[\"recipient@example.com\"]"));
-        assert!(json.contains("\"from\":\"sender@example.com\""));
-    }
-
-    #[test]
-    fn test_email_validation() {
-        let invalid_emails = vec![
-            "",
-            "invalid-email",
-            "@example.com",
-            "test@",
-            "test..test@example.com",
-        ];
-
-        for email in invalid_emails {
-            assert!(
-                SendEmailRequest::validate_email(email).is_err(),
-                "Email '{email}' should be invalid"
-            );
-        }
-
-        assert!(SendEmailRequest::validate_email("test@example.com").is_ok());
-        assert!(SendEmailRequest::validate_email("user.name@domain.co.uk").is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_builder_multiple_recipients() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("first@example.com", "First User")
-            .to_with_name("second@example.com", "Second User")
-            .template_id("t")
-            .build()
-            .await
-            .unwrap();
-
-        assert_eq!(request.to.len(), 2);
-        assert_eq!(request.to[0].email, "first@example.com");
-        assert_eq!(request.to[1].email, "second@example.com");
-    }
-
-    #[tokio::test]
-    async fn test_builder_missing_from_fails() {
-        let result = SendEmailRequestBuilder::new()
-            .to_with_name("recipient@example.com", "Test User")
-            .build()
-            .await;
-
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(format!("{err:?}").contains("Sender email is required"));
-    }
-
-    #[tokio::test]
-    async fn test_builder_missing_recipients_fails() {
-        let result = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .build()
-            .await;
-
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(format!("{err:?}").contains("At least one recipient is required"));
-    }
-
-    #[tokio::test]
-    async fn test_builder_omits_subject_when_not_set() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test User")
-            .template_id("t")
-            .build()
-            .await
-            .unwrap();
-
-        assert_eq!(request.subject, None);
-
-        let json: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert!(
-            json.get("subject").is_none(),
-            "subject must be omitted from JSON when not set, got: {json}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_builder_invalid_from_email_fails() {
-        let result = SendEmailRequestBuilder::new()
-            .from("invalid-email")
-            .to_with_name("recipient@example.com", "Test User")
-            .build()
-            .await;
-
-        let err = result.unwrap_err();
-        assert!(
-            format!("{err:?}").contains("Invalid email address"),
-            "expected an invalid-email error, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_builder_invalid_recipient_email_fails() {
-        let result = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("", "Test User")
-            .build()
-            .await;
-
-        let err = result.unwrap_err();
-        assert!(
-            format!("{err:?}").contains("Invalid email address"),
-            "expected an invalid-email error, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_request_without_attachment_omits_key() {
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Test Recipient")
-            .template_id("t")
-            .build()
-            .await
-            .unwrap();
-
-        let json: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert!(
-            json.get("attachments").is_none(),
-            "attachments must be omitted from JSON when none set, got: {json}"
-        );
-    }
-
-    // ── Client::send_email HTTP behavior ───────────────────────────────
-
-    /// Build a `Client` pointed at a mockito server, plus a minimal valid request.
-    async fn client_and_request(server_url: &str) -> (Client, SendEmailRequest) {
+    /// A `Client` pointed at a mockito server.
+    async fn client(server_url: &str) -> Client {
         let config = Config::from_args([
             "test",
             "--resend-api-key=test_key",
             &format!("--resend-base-url={server_url}"),
         ]);
-        let client = Client::new(&config).await.unwrap();
-        let request = SendEmailRequestBuilder::new()
-            .from("sender@example.com")
-            .to_with_name("recipient@example.com", "Recipient")
-            .template_id("t")
-            .build()
-            .await
-            .unwrap();
-        (client, request)
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_posts_to_emails_path_on_success() {
-        let mut server = mockito::Server::new_async().await;
-        // Mock is registered for `/emails`; if `send_email` composed the wrong
-        // URL, no mock would match and `assert_async` would fail.
-        let mock = server
-            .mock("POST", "/emails")
-            .match_header("authorization", "Bearer test_key")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(r#"{"id":"email_abc"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        let result = client.send_email(request).await;
-
-        assert!(result.is_ok());
-        mock.assert_async().await;
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_omits_the_idempotency_key_header() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("POST", "/emails")
-            .match_header("idempotency-key", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body(r#"{"id":"email_abc"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        client.send_email(request).await.unwrap();
-
-        mock.assert_async().await;
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_non_2xx_is_error() {
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/emails")
-            .with_status(422)
-            .with_body(r#"{"message":"validation failed"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        let result = client.send_email(request).await;
-
-        // The response body must be folded into the error, not discarded —
-        // it's the only diagnostic the caller gets for a rejected send.
-        let err = result.unwrap_err();
-        match err.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Rejected(text)) => assert!(
-                text.contains("validation failed"),
-                "response body not propagated into error, got: {text}"
-            ),
-            other => panic!("expected Internal(Rejected), got: {other:?}"),
-        }
-    }
-
-    /// End to end through a real response, which the unit tests skip: the status and the
-    /// `retry-after` header have to survive the trip out of reqwest, not just the match.
-    #[tokio::test]
-    async fn test_client_send_email_429_is_rate_limited_with_the_wait_resend_sent() {
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/emails")
-            .with_status(429)
-            .with_header("retry-after", "3")
-            .with_body(r#"{"message":"Too many requests"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        let err = client.send_email(request).await.unwrap_err();
-
-        match err.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::RateLimited { retry_after }) => {
-                assert_eq!(
-                    retry_after,
-                    Some(Duration::from_secs(3)),
-                    "the wait Resend named must reach the caller, not be reinvented"
-                );
-            }
-            other => panic!("expected Internal(RateLimited), got: {other:?}"),
-        }
-    }
-
-    /// A 5xx is retryable where a 4xx is not, so the two must not collapse to one kind.
-    #[tokio::test]
-    async fn test_client_send_email_5xx_is_unavailable_not_rejected() {
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/emails")
-            .with_status(503)
-            .with_body(r#"{"message":"upstream down"}"#)
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        let err = client.send_email(request).await.unwrap_err();
-
-        assert!(
-            matches!(
-                err.error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Unavailable(_))
-            ),
-            "a 503 must stay retryable, got: {:?}",
-            err.error_kind
-        );
-    }
-
-    /// Resend asks that 429 and 5xx be retried and 4xx not. Every email in the app goes
-    /// through one send path, so this is the only place that decision is made.
-    #[test]
-    fn classify_failure_separates_retryable_from_refused() {
-        assert!(matches!(
-            classify_failure(StatusCode::TOO_MANY_REQUESTS, None, String::new()),
-            InternalErrorKind::RateLimited { .. }
-        ));
-        assert!(matches!(
-            classify_failure(StatusCode::INTERNAL_SERVER_ERROR, None, String::new()),
-            InternalErrorKind::Unavailable(_)
-        ));
-        // The 422 that a wrong template id produces: retrying sends the same payload to
-        // the same template, so it must not read as transient.
-        assert!(matches!(
-            classify_failure(StatusCode::UNPROCESSABLE_ENTITY, None, String::new()),
-            InternalErrorKind::Rejected(_)
-        ));
-        assert!(matches!(
-            classify_failure(StatusCode::UNAUTHORIZED, None, String::new()),
-            InternalErrorKind::Rejected(_)
-        ));
+        Client::new(&config).await.unwrap()
     }
 
     /// The wait Resend names is carried through, so a caller can honour it instead of
     /// inventing a delay.
     #[test]
-    fn classify_failure_carries_the_retry_after_resend_sent() {
+    fn retry_after_reads_the_seconds_resend_sent() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
         assert_eq!(retry_after_from(&headers), Some(Duration::from_secs(7)));
@@ -979,25 +291,6 @@ mod tests {
         );
         assert_eq!(retry_after_from(&headers), None);
         assert_eq!(retry_after_from(&reqwest::header::HeaderMap::new()), None);
-    }
-
-    #[tokio::test]
-    async fn test_client_send_email_tolerates_non_json_success_body() {
-        // A 2xx with a body that is not valid JSON must still succeed —
-        // exercises the `unwrap_or(SendEmailResponse { id: None })` fallback.
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/emails")
-            .with_status(200)
-            .with_body("")
-            .expect(1)
-            .create_async()
-            .await;
-
-        let (client, request) = client_and_request(&server.url()).await;
-        let result = client.send_email(request).await;
-
-        assert!(result.is_ok());
     }
 
     // ── Mailer for the outbox ──────────────────────────────────────────
@@ -1080,6 +373,7 @@ mod tests {
             .fold(
                 server
                     .mock("POST", "/emails")
+                    .match_header("authorization", "Bearer test_key")
                     .match_header("idempotency-key", OUTBOX_KEY)
                     .match_body(mockito::Matcher::Json(rendered_body()))
                     .with_status(status)
@@ -1089,8 +383,10 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let (client, _) = client_and_request(&server.url()).await;
-        let receipt = client.deliver(OUTBOX_KEY, &email).await;
+        let receipt = client(&server.url())
+            .await
+            .deliver(OUTBOX_KEY, &email)
+            .await;
         (receipt, mock, server)
     }
 

@@ -1,6 +1,6 @@
-//! The email inviting a new user to set up their account.
+//! The emails about a user's account: the invitation to set it up, and a password reset.
 
-use super::{templates, Email, Person};
+use super::{templates, Email, Person, FROM_DISPLAY_NAME};
 
 /// The recipient was given an account in an organization by one of its administrators and has
 /// yet to set a password.
@@ -41,6 +41,44 @@ impl Email for Welcome {
 
     fn subject(&self) -> String {
         format!("{} invited you to Refactor Coach", self.inviter.full_name)
+    }
+}
+
+/// The recipient asked to reset their password.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PasswordReset {
+    pub recipient: Person,
+    /// The reset link.
+    pub url: String,
+    /// How long the link lasts, for example `30 minutes`.
+    pub expires_in: String,
+}
+
+templates!(
+    PasswordReset,
+    "email/password_reset.html",
+    "email/password_reset.txt"
+);
+
+impl Email for PasswordReset {
+    const KIND: &'static str = "password_reset";
+
+    fn recipient(&self) -> &Person {
+        &self.recipient
+    }
+
+    /// The product. This email names no organization, and the value is never shown, because
+    /// `reason()` is overridden.
+    fn organization_name(&self) -> &str {
+        FROM_DISPLAY_NAME
+    }
+
+    fn reason(&self) -> String {
+        "a password reset was requested for your Refactor Coach account".to_string()
+    }
+
+    fn subject(&self) -> String {
+        "Reset your Refactor Coach password".to_string()
     }
 }
 

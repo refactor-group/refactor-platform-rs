@@ -6,24 +6,10 @@ use base64::Engine;
 #[cfg(feature = "mock")]
 use chrono::DurationRound;
 use chrono::NaiveDate;
-use mockito::{Server, ServerGuard};
 #[cfg(feature = "mock")]
 use sea_orm::{DatabaseBackend, MockDatabase};
+#[cfg(feature = "mock")]
 use service::config::Config;
-
-async fn setup_test_server() -> ServerGuard {
-    Server::new_async().await
-}
-
-/// `Matcher::Json` for a Resend body that guards against a `subject` key —
-/// Resend templates own the subject line; payload-level subject is a bug.
-fn expect_resend_body(expected: serde_json::Value) -> mockito::Matcher {
-    assert!(
-        expected.get("subject").is_none(),
-        "test bug: expected body must not include `subject`",
-    );
-    mockito::Matcher::Json(expected)
-}
 
 fn create_test_user_with(
     first_name: &str,
@@ -287,67 +273,6 @@ fn the_welcome_email_names_sessions_by_the_one_kind_every_relationship_shares() 
     ] {
         assert_eq!(welcome_session_labels(&kinds), labels, "{kinds:?}");
     }
-}
-
-// ── Password Reset Email Tests ─────────────────────────────────────
-
-#[tokio::test]
-async fn test_send_password_reset_email_wire_contract() {
-    // Pins the wire contract that the Resend template depends on. The
-    // gateway-level tests already prove the builder/HTTP plumbing works;
-    // this test exists to catch regressions that are unique to *how this
-    // function wires up* the request:
-    //   1. `from` is the `mail.` subdomain — apex would not be verified
-    //      in Resend and prod sends would silently fail.
-    //   2. Variable keys are exactly `first_name`, `last_name`,
-    //      `password_reset_url` — a rename would render to empty strings
-    //      in the recipient's inbox (Resend still returns 200).
-    //   3. The URL substitutes `{token}` (not `{session_id}` like other
-    //      email types) — a copy-paste regression would send a malformed
-    //      reset link.
-    //   4. No `subject` field is present in the JSON payload — main moved
-    //      subjects to be template-owned (commit 172907a); re-adding
-    //      `.subject(...)` here would override the template default.
-    let mut server = setup_test_server().await;
-    let user = create_test_user_with("John", "Doe", "john@example.com", "UTC");
-    let config = Config::from_args([
-        "test",
-        "--resend-api-key=test_api_key_123",
-        "--password-reset-email-template-id=pw_reset_template_test",
-        "--password-reset-email-url-path=/reset-password/{token}",
-        "--frontend-base-url=https://app.example.com",
-        &format!("--resend-base-url={}", server.url()),
-    ]);
-
-    // `Matcher::Json` is structural — any extra field (e.g. an
-    // accidentally-readded `subject`) or missing/renamed variable will
-    // fail the mock match and the test will hang on `expect(1)`.
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_header("authorization", "Bearer test_api_key_123")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"John Doe\" <john@example.com>"],
-            "template": {
-                "id": "pw_reset_template_test",
-                "variables": {
-                    "first_name": "John",
-                    "last_name": "Doe",
-                    "password_reset_url": "https://app.example.com/reset-password/raw-reset-token-abc"
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_pw_reset"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let result = send_password_reset_email(&config, &user, "raw-reset-token-abc").await;
-    assert!(
-        result.is_ok(),
-        "send_password_reset_email failed: {result:?}"
-    );
 }
 
 // ── Session Scheduled Email Tests ──────────────────────────────────

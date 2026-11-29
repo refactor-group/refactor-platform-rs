@@ -66,42 +66,6 @@ impl Token {
     }
 }
 
-/// Generate a magic link token for a user, scoped to the given purpose, in its own
-/// transaction.
-///
-/// Returns the raw token string (URL-safe base64) which should be included
-/// in the email URL. Only the SHA-256 hash is stored in the database.
-///
-/// Issues a single live token per (user, purpose) by deleting any prior
-/// tokens of the same purpose for the user before inserting the new one.
-/// Tokens of other purposes for the same user are not affected.
-pub async fn create_magic_link(
-    db: &DatabaseConnection,
-    user_id: Id,
-    expiry_seconds: u64,
-    purpose: TokenPurpose,
-) -> Result<String, Error> {
-    let token = Token::generate(expiry_seconds)?;
-
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
-
-    token.store(&txn, user_id, purpose).await?;
-
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
-
-    Ok(token.raw)
-}
-
 /// Validate a raw magic link token, scoped to the given purpose.
 ///
 /// Hashes the token, looks it up in the database (filtered by purpose),
