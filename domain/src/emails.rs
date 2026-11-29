@@ -20,6 +20,7 @@ use crate::{
     email_composition::{
         action::ActionAssigned,
         calendar_attachments, compose,
+        organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
@@ -31,16 +32,14 @@ use crate::{
     error::{DomainErrorKind, InternalErrorKind},
     gateway::ical::{self, DescriptionParts, OpenAction},
     gateway::resend::{Client as ResendClient, SendEmailRequestBuilder},
-    goal, organization, organizations,
+    goal,
+    organization::{self, StatusFilter},
+    organizations,
     text::capitalized,
     user, users,
     users::Role,
     Id,
 };
-
-#[cfg(test)]
-#[path = "emails_added_to_organization_tests.rs"]
-mod added_to_organization_tests;
 
 #[cfg(test)]
 #[path = "emails_tests.rs"]
@@ -111,19 +110,6 @@ impl EmailNotification for WelcomeEmail {
     }
     fn url_path_template(config: &Config) -> Option<String> {
         Some(config.magic_link_email_url_path().to_owned())
-    }
-}
-
-struct AddedToOrganization;
-impl EmailNotification for AddedToOrganization {
-    fn template_id(config: &Config) -> Option<String> {
-        config.added_to_organization_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "added to organization"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.added_to_organization_email_url_path().to_owned())
     }
 }
 
@@ -245,79 +231,6 @@ async fn send_welcome_email(
         .build()
         .await?;
     debug!("Email request created for {}", user.email);
-
-    email_config.client.send_email(email_request).await
-}
-
-/// Send a best-effort notification that a user was granted a role in an organization.
-///
-/// `inviter` is the administrator who added them. Errors are logged internally and
-/// never propagate: a failed notification must not undo a membership that already
-/// committed.
-pub async fn notify_added_to_organization(
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    organization: &organizations::Model,
-    role: Role,
-) {
-    if let Err(e) =
-        send_added_to_organization_email(config, user, inviter, organization, role).await
-    {
-        warn!(
-            "Failed to send added to organization email to {}: {e:?}",
-            user.email
-        );
-    }
-}
-
-/// Recipient-facing name for a role, as the product labels it in the UI.
-pub(crate) fn role_display_name(role: Role) -> &'static str {
-    match role {
-        Role::Admin => "Admin",
-        Role::User | Role::SuperAdmin => "Member",
-    }
-}
-
-/// Build and send the added-to-organization email to the newly attached user.
-async fn send_added_to_organization_email(
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    organization: &organizations::Model,
-    role: Role,
-) -> Result<(), Error> {
-    info!(
-        "Initiating added to organization email for user: {} ({})",
-        user.email, user.id
-    );
-
-    let email_config = ResolvedEmailConfig::new::<AddedToOrganization>(config).await?;
-
-    let organization_url = email_config
-        .session_url_builder
-        .as_ref()
-        .map(|b| b.build(ORGANIZATION_ID_PLACEHOLDER, &organization.id.to_string()))
-        .unwrap_or_default();
-
-    let inviter_full_name = format!("{} {}", inviter.first_name, inviter.last_name);
-
-    let email_request = SendEmailRequestBuilder::new()
-        .from(FROM_ADDRESS)
-        .to_with_name(
-            &user.email,
-            format!("{} {}", user.first_name, user.last_name),
-        )
-        .template_id(&email_config.template_id)
-        .add_variable("first_name", user.first_name.as_str())
-        .add_variable("last_name", user.last_name.as_str())
-        .add_variable("organization_name", organization.name.as_str())
-        .add_variable("role_name", role_display_name(role))
-        .add_variable("inviter_first_name", inviter.first_name.as_str())
-        .add_variable("inviter_full_name", inviter_full_name.as_str())
-        .add_variable("organization_url", organization_url.as_str())
-        .build()
-        .await?;
 
     email_config.client.send_email(email_request).await
 }
@@ -468,7 +381,6 @@ impl Recipient<'_> {
 
 const TOKEN_PLACEHOLDER: &str = "{token}";
 const SESSION_ID_PLACEHOLDER: &str = "{session_id}";
-const ORGANIZATION_ID_PLACEHOLDER: &str = "{organization_id}";
 
 /// `UID` domain. Not a sending address: RFC 5545 only requires global uniqueness.
 const UID_DOMAIN: &str = "myrefactor.com";
@@ -549,6 +461,11 @@ impl SessionUrlBuilder {
     /// The page of session `id`.
     fn session(&self, id: Id) -> String {
         self.build(SESSION_ID_PLACEHOLDER, &id.to_string())
+    }
+
+    /// The page itself, for a path with no placeholder.
+    fn url(&self) -> String {
+        format!("{}{}", self.base_url, self.path_template)
     }
 }
 
@@ -1339,8 +1256,14 @@ impl Calendar<'_> {
     }
 }
 
+/// Where a session's emails open: its page.
+const SESSION_PAGE_PATH: &str = "/coaching-sessions/{session_id}";
+
 /// Where an action-assigned email opens: its session's actions tab.
 const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
+
+/// Where an added-to-organization email opens.
+const DASHBOARD_PATH: &str = "/dashboard";
 
 /// Whether `config` composes emails, the check every composed email's load makes first.
 pub(crate) fn can_compose(config: &Config) -> bool {
@@ -1357,7 +1280,7 @@ impl Composing {
     /// Read from `config`. Checked before any load, so a stack that composes no email loads
     /// nothing.
     fn of(config: &Config) -> Result<Self, Error> {
-        Self::at(config, config.session_scheduled_email_url_path())
+        Self::at(config, SESSION_PAGE_PATH)
     }
 
     /// Read from `config`, with a session's page at `path_template`.
@@ -1790,6 +1713,49 @@ impl AssignmentNotice {
         .collect();
         write(txn, emails).await.map(|_| ())
     }
+}
+
+/// Writes the email telling `user` that `inviter` added them to `organization` as `role`, on
+/// `txn`, in their own conversation. Call it after the membership's own writes, so the outbox's
+/// conversation lock is taken last. Writes nothing when they added themselves. A stack that
+/// composes no email, or a copy that fails to render, is logged and costs only the email; only
+/// the read of their active organizations and the write fail `txn`.
+pub(crate) async fn enqueue_added_to_organization(
+    txn: &DatabaseTransaction,
+    config: &Config,
+    user: &users::Model,
+    inviter: &users::Model,
+    organization: &organizations::Model,
+    role: Role,
+) -> Result<(), Error> {
+    if inviter.id == user.id {
+        return Ok(());
+    }
+    let Ok(composing) = Composing::at(config, DASHBOARD_PATH).inspect_err(|e| {
+        warn!(
+            "Skipping the added to organization email to user {}: it cannot be composed: {e:?}",
+            user.id
+        )
+    }) else {
+        return Ok(());
+    };
+    let email = AddedToOrganization {
+        recipient: Person::from(user),
+        inviter: Person::from(inviter),
+        organization_name: organization.name.clone(),
+        membership: role.into(),
+        several_organizations: organization::find_by_user(txn, user.id, StatusFilter::Active)
+            .await?
+            .len()
+            > 1,
+        url: composing.page.url(),
+    };
+    email_outbox::enqueue(
+        txn,
+        envelope(&composing.brand, &email, Subject::User(user.id), user.id),
+    )
+    .await
+    .map(drop)
 }
 
 /// The title of goal `id`, when there is one and it has a title. A failed read is logged and

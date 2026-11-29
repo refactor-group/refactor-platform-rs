@@ -101,8 +101,6 @@ The platform uses Resend for transactional emails. To configure email functional
 1. **Environment Variables** (for Docker):
    - `RESEND_API_KEY`: Your Resend API key
    - `WELCOME_EMAIL_TEMPLATE_ID`: The template ID for welcome emails
-   - `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID`: The template ID for added-to-organization notification emails
-   - `ADDED_TO_ORGANIZATION_EMAIL_URL_PATH`: URL path for the link in added-to-organization emails (default: `/dashboard`)
    - `SESSION_REMINDER_LEAD_HOURS`: How far ahead of a session its reminder goes out (default: `24`)
    - `SESSION_REMINDER_POLL_MINUTES`: How often the reminder sweep looks for sessions that have come due (default: `15`)
    - `FRONTEND_BASE_URL`: Base URL used to construct links in email notifications (e.g. `https://myrefactor.com`). Leaving it unset disables upcoming-session reminders.

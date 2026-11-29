@@ -29,6 +29,10 @@ impl Email for SessionScheduled {
         &self.parties.recipient
     }
 
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
+    }
+
     fn subject(&self) -> String {
         format!(
             "Session with {} on {} at {}",
@@ -66,6 +70,10 @@ impl Email for SessionRescheduled {
 
     fn recipient(&self) -> &Person {
         &self.parties.recipient
+    }
+
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
     }
 
     fn subject(&self) -> String {
@@ -120,6 +128,10 @@ impl Email for SessionCancelled {
         &self.parties.recipient
     }
 
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
+    }
+
     fn subject(&self) -> String {
         let (label, other, day) = (
             self.parties.session_label,
@@ -165,6 +177,10 @@ impl Email for SessionReminder {
 
     fn recipient(&self) -> &Person {
         &self.parties.recipient
+    }
+
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
     }
 
     fn subject(&self) -> String {

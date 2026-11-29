@@ -30,6 +30,7 @@ domain/src/email_composition/
   session.rs   SessionScheduled, SessionRescheduled, SessionCancelled, SessionReminder
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
   action.rs    ActionAssigned
+  organization.rs  AddedToOrganization
 ```
 
 Each email is a struct of facts already formatted for its recipient: dates in their zone,
@@ -41,7 +42,9 @@ the template.
 ```rust
 pub trait Email: Bodies {
     const KIND: &'static str;          // the outbox `kind`
-    fn recipient(&self) -> &Person;    // the `to:` address
+    fn recipient(&self) -> &Person;    // the `to:` address and the greeting
+    fn organization_name(&self) -> &str; // the footer's organization
+    fn reason(&self) -> String { /* "you have sessions with {org} on Refactor Coach" */ } // why the footer says they got it
     fn subject(&self) -> String;
     fn attachments(&self) -> Vec<Attachment> { Vec::new() }
 }
@@ -152,6 +155,14 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   actions tab (`/coaching-sessions/{session_id}?tab=actions`). The copy names who assigned it, or tells an
   assignee who assigned it to themselves "You assigned yourself an action". It carries no
   calendar part.
+- **Added to organization**: the grant of a role to an existing user writes their email in
+  its transaction, after the membership, relationship and audit writes. Everything it names
+  is already read on that transaction (the organization, the locked user, and how many
+  organizations they now belong to) or passed in (the admin who added them and the role), so
+  nothing is loaded first. The copy names the admin and the role with its article ("as an
+  admin"), tells a user who now belongs to several organizations to pick this one from the
+  switcher, and links to `/dashboard`. It goes in the user's own conversation, carries no
+  calendar part, and is not written when the user added themselves.
 - **Session reminders**: the reminder sweep writes each claimed reminder in a transaction
   that locks the session, checks the claim still holds and keeps it. A `ReminderNotice`
   loads the parties before the transaction; inside it `Reminder::of` reads whether the
@@ -168,7 +179,8 @@ Production refuses to start without `FRONTEND_BASE_URL`, next to the email provi
 
 ## Tests
 
-- `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`: one snapshot
+- `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`,
+  `organization_tests.rs`: one snapshot
   of the subject, preheader and text per email and per branch that changes its copy, plus a
   test per optional fact shown both ways.
 - `email_composition/tests.rs`: one HTML snapshot (the session-scheduled email) as the

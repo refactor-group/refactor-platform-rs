@@ -19,10 +19,12 @@ use crate::gateway::ical::Method;
 use crate::{users, Id};
 
 pub mod action;
+pub mod organization;
 pub mod series;
 pub mod session;
 
 pub use action::ActionAssigned;
+pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
 
@@ -170,8 +172,20 @@ pub trait Email: Bodies {
     /// Stable name, for logs and the outbox `kind`.
     const KIND: &'static str;
 
-    /// Who receives it; the `to:` address.
+    /// Who receives it; the `to:` address and the layout's greeting.
     fn recipient(&self) -> &Person;
+
+    /// The organization the layout's footer names.
+    fn organization_name(&self) -> &str;
+
+    /// Why the recipient gets this email, as the layout's footer finishes "You're receiving
+    /// this because".
+    fn reason(&self) -> String {
+        format!(
+            "you have sessions with {} on Refactor Coach",
+            self.organization_name()
+        )
+    }
 
     fn subject(&self) -> String;
 

@@ -1,0 +1,13 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}You're now {{ email.membership.with_article() }} of {{ email.organization_name }} on Refactor Coach.{% endblock %}
+
+{% block title %}Added to {{ email.organization_name }}{% endblock %}
+
+{% block content -%}
+<p><strong>{{ email.inviter.full_name }}</strong> added you to {{ email.organization_name }} on Refactor Coach as {{ email.membership.with_article() }}.</p>
+<p>You already have an account, so there's nothing new to set up. {% if email.several_organizations %}Sign in as usual and pick {{ email.organization_name }} from the organization switcher.{% else %}Sign in as usual.{% endif %}</p>
+{% call m::button(email.url, "Open Refactor Coach") %}{% endcall %}
+<p class="secondary">Haven't set a password yet? Choose "Forgot password" on the sign-in page.</p>
+{% endblock %}

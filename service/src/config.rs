@@ -22,9 +22,6 @@ static X_VERSION: &str = "x-version";
 /// Default Resend API base URL used when `RESEND_BASE_URL` is not set or empty.
 pub const DEFAULT_RESEND_BASE_URL: &str = "https://api.resend.com";
 
-/// Default URL path for session-scheduled email links.
-const DEFAULT_SESSION_SCHEDULED_EMAIL_URL_PATH: &str = "/coaching-sessions/{session_id}";
-
 /// Default URL path for magic link setup page.
 const DEFAULT_MAGIC_LINK_EMAIL_URL_PATH: &str = "/setup/{token}";
 
@@ -33,9 +30,6 @@ const DEFAULT_MAGIC_LINK_EXPIRY_SECONDS: u64 = 259200;
 
 /// Default URL path for password reset page.
 const DEFAULT_PASSWORD_RESET_EMAIL_URL_PATH: &str = "/reset-password/{token}";
-
-/// Default URL path for added-to-organization email links.
-const DEFAULT_ADDED_TO_ORGANIZATION_EMAIL_URL_PATH: &str = "/dashboard";
 
 /// Default lead time, in hours, between a reminder email and the session it announces.
 const DEFAULT_SESSION_REMINDER_LEAD_HOURS: u64 = 24;
@@ -91,14 +85,11 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "resend_api_key",
     "welcome_email_template_id",
     "frontend_base_url",
-    "session_scheduled_email_url_path",
     "magic_link_email_url_path",
     "magic_link_expiry_seconds",
     "password_reset_email_template_id",
     "password_reset_email_url_path",
     "password_reset_token_expiry_seconds",
-    "added_to_organization_email_template_id",
-    "added_to_organization_email_url_path",
     "session_reminder_lead_hours",
     "session_reminder_poll_minutes",
     "session_reschedule_settle_seconds",
@@ -312,17 +303,10 @@ pub struct Config {
     /// The Resend template ID for welcome emails.
     #[arg(long, env)]
     welcome_email_template_id: Option<String>,
-    /// The Resend template ID for added-to-organization emails.
-    #[arg(long, env)]
-    added_to_organization_email_template_id: Option<String>,
     /// The base URL of the frontend application (e.g. https://app.myrefactor.com).
     /// Used to construct links in email notifications.
     #[arg(long, env)]
     frontend_base_url: Option<String>,
-    /// URL path template for session-scheduled email links.
-    /// Use `{session_id}` as a placeholder for the coaching session ID.
-    #[arg(long, env, default_value = "/coaching-sessions/{session_id}")]
-    session_scheduled_email_url_path: String,
     /// URL path template for magic link setup page.
     /// Use `{token}` as a placeholder for the magic link token.
     #[arg(long, env, default_value = DEFAULT_MAGIC_LINK_EMAIL_URL_PATH)]
@@ -341,10 +325,6 @@ pub struct Config {
     /// Expiry duration in seconds for password reset tokens (default: 30 minutes).
     #[arg(long, env, default_value_t = DEFAULT_PASSWORD_RESET_TOKEN_EXPIRY_SECONDS)]
     password_reset_token_expiry_seconds: u64,
-    /// URL path for the link in added-to-organization emails.
-    /// Use `{organization_id}` as a placeholder for the organization ID.
-    #[arg(long, env, default_value = DEFAULT_ADDED_TO_ORGANIZATION_EMAIL_URL_PATH)]
-    added_to_organization_email_url_path: String,
     /// How far ahead of a session its reminder email goes out, in hours.
     #[arg(long, env, default_value_t = DEFAULT_SESSION_REMINDER_LEAD_HOURS)]
     session_reminder_lead_hours: u64,
@@ -763,10 +743,6 @@ impl Config {
         self.debug_field("recall_ai_base_url", &self.recall_ai_base_url);
         self.debug_field("welcome_email_template_id", &self.welcome_email_template_id);
         self.debug_field("frontend_base_url", &self.frontend_base_url);
-        self.debug_field(
-            "session_scheduled_email_url_path",
-            &self.session_scheduled_email_url_path,
-        );
         self.debug_field("magic_link_email_url_path", &self.magic_link_email_url_path);
         self.debug_field("magic_link_expiry_seconds", &self.magic_link_expiry_seconds);
         self.debug_field(
@@ -780,14 +756,6 @@ impl Config {
         self.debug_field(
             "password_reset_token_expiry_seconds",
             &self.password_reset_token_expiry_seconds,
-        );
-        self.debug_field(
-            "added_to_organization_email_template_id",
-            &self.added_to_organization_email_template_id,
-        );
-        self.debug_field(
-            "added_to_organization_email_url_path",
-            &self.added_to_organization_email_url_path,
         );
         self.debug_field(
             "session_reminder_lead_hours",
@@ -886,16 +854,6 @@ impl Config {
         self.frontend_base_url.clone()
     }
 
-    /// Returns the URL path template for session-scheduled email links.
-    /// Falls back to the default if the configured value is empty.
-    pub fn session_scheduled_email_url_path(&self) -> &str {
-        if self.session_scheduled_email_url_path.is_empty() {
-            DEFAULT_SESSION_SCHEDULED_EMAIL_URL_PATH
-        } else {
-            &self.session_scheduled_email_url_path
-        }
-    }
-
     /// Returns the URL path template for magic link setup page.
     /// Falls back to the default if the configured value is empty.
     pub fn magic_link_email_url_path(&self) -> &str {
@@ -929,21 +887,6 @@ impl Config {
     /// Returns the expiry duration in seconds for password reset tokens.
     pub fn password_reset_token_expiry_seconds(&self) -> u64 {
         self.password_reset_token_expiry_seconds
-    }
-
-    /// Returns the Resend template ID for added-to-organization emails, if configured.
-    pub fn added_to_organization_email_template_id(&self) -> Option<String> {
-        self.added_to_organization_email_template_id.clone()
-    }
-
-    /// Returns the URL path for added-to-organization email links.
-    /// Falls back to the default if the configured value is empty.
-    pub fn added_to_organization_email_url_path(&self) -> &str {
-        if self.added_to_organization_email_url_path.is_empty() {
-            DEFAULT_ADDED_TO_ORGANIZATION_EMAIL_URL_PATH
-        } else {
-            &self.added_to_organization_email_url_path
-        }
     }
 
     /// Returns how far ahead of a session its reminder is sent.

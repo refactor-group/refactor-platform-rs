@@ -1,11 +1,12 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
+use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::{
-    calendar_attachments, compose, ActionAssigned, Actor, Bodies, Brand, Email, Parties, Person,
-    SeriesCancelled, SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder,
-    SessionRescheduled, SessionScheduled, When,
+    calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
+    Email, Parties, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled, SessionCancelled,
+    SessionReminder, SessionRescheduled, SessionScheduled, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -159,6 +160,23 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
+pub(crate) fn added_to_organization() -> AddedToOrganization {
+    let Parties {
+        recipient,
+        other,
+        organization_name,
+        ..
+    } = parties();
+    AddedToOrganization {
+        recipient,
+        inviter: other,
+        organization_name,
+        membership: Membership::Member,
+        several_organizations: false,
+        url: "https://app.example.com/dashboard".into(),
+    }
+}
+
 /// Every kind's sample, and the series reschedule from one session on, composed with
 /// `brand`, beside its name.
 pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
@@ -178,6 +196,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         ),
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
+        composed(&added_to_organization(), brand),
     ]
 }
 

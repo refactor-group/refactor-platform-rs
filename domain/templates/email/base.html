@@ -87,7 +87,7 @@
 <tr>
 <td class="content">
 <h1 class="title">{% block title %}{% endblock %}</h1>
-<p>Hi {{ email.parties.recipient.first_name }},</p>
+<p>Hi {{ email.recipient().first_name }},</p>
 {% block content %}{% endblock %}
 </td>
 </tr>
@@ -96,7 +96,7 @@
 </tr>
 <tr>
 <td class="footer">
-<p>You're receiving this because you have sessions with {{ email.parties.organization_name }} on Refactor Coach.</p>
+<p>You're receiving this because {{ email.reason() }}.</p>
 <p>Questions? Reply to this email or write to <a href="mailto:{{ brand.support_email }}">{{ brand.support_email }}</a>.</p>
 <p>Refactor Coach is a product of <a href="{{ brand.company_url }}">Refactor Group</a> · <a href="{{ brand.privacy_url }}">Privacy</a></p>
 </td>

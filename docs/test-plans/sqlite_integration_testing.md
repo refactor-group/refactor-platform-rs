@@ -257,6 +257,11 @@ extractor cannot break one.
   recipient no longer a member gets none and is released; a session moved after its claim
   writes nothing and is released; a claim another sweep took writes nothing and keeps the
   newer claim; and a failed write releases the claim.
+- **The added-to-organization email** (`domain/src/user_role_sqlite_tests.rs`): attaching
+  a user writes one email to them in their own conversation; an attach refused because they
+  are already a member, the organization is archived or the relationship is refused writes
+  none; a user who added themselves gets none; and the switcher line appears only for a user
+  who now belongs to more than one organization.
 - **The email outbox** (`domain/src/email_outbox_sqlite_tests.rs`,
   `domain/src/jobs/email_outbox_sqlite_tests.rs`): an email enqueued in a rolled-back
   transaction is not stored. A claim takes due rows oldest first up to its limit, skips a

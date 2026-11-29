@@ -1,0 +1,14 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Added to {{ email.organization_name }}{% endblock %}
+
+{% block content -%}
+{{ email.inviter.full_name }} added you to {{ email.organization_name }} on Refactor Coach as {{ email.membership.with_article() }}.
+
+You already have an account, so there's nothing new to set up. {% if email.several_organizations %}Sign in as usual and pick {{ email.organization_name }} from the organization switcher.{% else %}Sign in as usual.{% endif %}
+
+Open Refactor Coach:
+{{ email.url }}
+
+Haven't set a password yet? Choose "Forgot password" on the sign-in page.
+{%- endblock %}

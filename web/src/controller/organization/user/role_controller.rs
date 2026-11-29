@@ -12,9 +12,10 @@ use axum::{
     Json,
 };
 use domain::audit_event::DatabaseRecorder;
+use domain::user_role::Grant;
 use domain::users::Role;
 use domain::Actor;
-use domain::{emails as EmailsAPI, user_role as UserRoleApi, Id};
+use domain::{user_role as UserRoleApi, Id};
 use log::*;
 use service::config::ApiVersion;
 
@@ -89,28 +90,21 @@ pub(crate) async fn attach_role(
 
     let user = UserRoleApi::attach_to_organization(
         app_state.db_conn_ref(),
+        &app_state.config,
         &DatabaseRecorder,
-        Actor::new(authenticated_user.id),
-        organization.id,
-        user_id,
-        params.role,
-        params.relationship.map(Into::into),
+        &authenticated_user,
+        Grant {
+            organization_id: organization.id,
+            user_id,
+            role: params.role,
+            relationship: params.relationship.map(Into::into),
+        },
     )
     .await?;
     info!(
         "role_change actor={} target={} org={} previous=none new={}",
         authenticated_user.id, user_id, organization.id, params.role
     );
-
-    // Must stay after the commit: a refused relationship notifies nobody.
-    EmailsAPI::notify_added_to_organization(
-        &app_state.config,
-        &user,
-        &authenticated_user,
-        &organization,
-        params.role,
-    )
-    .await;
 
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))
 }
