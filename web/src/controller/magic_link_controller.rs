@@ -30,6 +30,7 @@ pub(crate) struct ValidateParams {
         (status = 200, description = "Successfully retrieved a User", body = domain::users::Model),
         (status = 400, description = "Invalid login token"),
         (status = 401, description = "Expired token"),
+        (status = 429, description = "Too many requests (per-IP throttle)"),
     )
 )]
 pub(crate) async fn validate(
@@ -60,6 +61,7 @@ pub(crate) async fn validate(
     responses(
         (status = 200, description = "User profile successfully updated", body = domain::users::Model),
         (status = 422, description = "Password confirmation does not match"),
+        (status = 429, description = "Too many requests (per-IP throttle)"),
         (status = 503, description = "Service temporarily unavailable")
     )
 )]

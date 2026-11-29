@@ -120,8 +120,8 @@ An email carrying a link whose token expires is written with `email_outbox::repl
 that purpose (`Subject::Token`). That conversation never waits behind the user's other
 emails, so a stuck reminder cannot hold up a password reset. `replace` takes the
 conversation lock, fails every pending row in it that no live lease holds ("superseded by
-a newer email", body cleared), sets the deadline of each leased one to now, then writes the
-new row, so a second reset leaves only the newest link deliverable. A row already in flight
+a newer email", body cleared), then sets the deadline of every row still pending to now
+(one claimed between the two statements included), then writes the new row, so a second reset leaves only the newest link deliverable. A row already in flight
 keeps its claim and body, so a delivery under way still records as sent; if it is released
 for a retry instead, it fails unsent at its next claim. A pending row past its deadline
 never holds back the rows behind it, so the new one is sent at once. A deadline is not a
@@ -149,7 +149,7 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
 | Layer | What |
 |---|---|
 | `entity::email_outbox` | The row. |
-| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows and setting its leased ones' deadline to now. |
+| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
 | `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `configured` logs a provider that fails to build and reads it as none. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |

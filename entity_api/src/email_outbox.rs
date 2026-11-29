@@ -209,16 +209,16 @@ pub async fn supersede(
         .add(Column::State.eq(State::Pending))
         .add(Column::SubjectKey.eq(row.subject_key.as_str()))
         .add(Column::RecipientUserId.eq(row.recipient_user_id));
+    let superseded = finishing(now, State::Failed, Some(error))
+        .filter(conversation.clone())
+        .filter(unleased(now))
+        .exec(db)
+        .await?;
+    // Every row still pending is held, including one claimed since the update above.
     Entity::update_many()
         .col_expr(Column::Deadline, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
-        .filter(conversation.clone())
-        .filter(Column::LeaseUntil.gt(now))
-        .exec(db)
-        .await?;
-    let superseded = finishing(now, State::Failed, Some(error))
         .filter(conversation)
-        .filter(unleased(now))
         .exec(db)
         .await?;
     Ok(superseded.rows_affected)

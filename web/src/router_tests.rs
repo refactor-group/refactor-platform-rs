@@ -1,6 +1,7 @@
-use super::{magic_link_routes, password_reset_routes, ApiDoc};
-use crate::middleware::throttle::ThrottlePolicy;
-use crate::AppState;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -8,11 +9,12 @@ use regex::Regex;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 use service::config::Config;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tower::ServiceExt;
 use utoipa::OpenApi;
+
+use super::{magic_link_routes, password_reset_routes, ApiDoc};
+use crate::middleware::throttle::ThrottlePolicy;
+use crate::AppState;
 
 const ROLE_PATH: &str = "/organizations/{organization_id}/users/{user_id}/role";
 const TRANSCRIPT_PATH: &str =

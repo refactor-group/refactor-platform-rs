@@ -23,8 +23,8 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/throttling.md`.
   provider's error, and an ERROR log line containing `cannot meet its deadline after`.
 - A token-conversation row never waits behind the same user's `user/{id}` rows.
 - `replace` fails every pending row in its conversation that no live lease holds
-  (`last_error` `superseded by a newer email`, body cleared), sets the deadline of each
-  leased one to now, then writes the new row. The new row is claimable at once, and a
+  (`last_error` `superseded by a newer email`, body cleared), then sets the deadline of
+  every row still pending to now, then writes the new row. The new row is claimable at once, and a
   leased older row released for a retry fails unsent at its next claim.
 - The CHECK `email_outbox_request_only_while_pending` requires `request` to be non-NULL
   exactly when `state` is `pending`.
