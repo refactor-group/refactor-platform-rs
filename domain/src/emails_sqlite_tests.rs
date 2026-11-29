@@ -15,11 +15,10 @@ use crate::action::Reassignment;
 use crate::coaching_session::{Frequency, Recurrence};
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
-use crate::error::ExternalErrorKind;
 use crate::events::EventPublisher;
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
-use crate::test_utils::sqlite::fixture::make_colleagues;
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
+use crate::test_utils::sqlite::read_back::take_outbox_addressees;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_membership, seed_organization,
     seed_topic, seed_user, within_time_limit,
@@ -787,52 +786,185 @@ async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
     .await;
 }
 
+/// Enough to compose an email, with a provider configured to send it.
+fn resending() -> Config {
+    Config::from_args([
+        "test",
+        "--resend-api-key=test_api_key",
+        "--frontend-base-url=https://app.example.com",
+    ])
+}
+
+/// Records that `session` moved an hour later than participants were last told.
+async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::Model) {
+    coaching_session_pending_reschedule::record_change(
+        db,
+        session.id,
+        Schedule {
+            date: session.date - TimeDelta::hours(1),
+            duration_minutes: session.duration_minutes,
+        },
+        Schedule::from(session),
+        Utc::now().naive_utc(),
+        coaching_session_pending_reschedule::LEASE,
+    )
+    .await
+    .expect("the change is pending");
+}
+
+async fn is_pending(db: &DatabaseConnection, session_id: Id) -> bool {
+    coaching_session_pending_reschedule::find(db, session_id)
+        .await
+        .expect("the pending row reads")
+        .is_some()
+}
+
+async fn session_by_id(db: &DatabaseConnection, id: Id) -> coaching_sessions::Model {
+    coaching_sessions::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("the session reads")
+        .expect("the session exists")
+}
+
 /// MAIL-04: a session resend skips a coach holding no role. The router refuses that coach,
 /// so only a call made here reaches the member filter.
 #[tokio::test]
 async fn session_resend_with_the_coach_holding_no_role_reaches_only_the_coachee() {
     within_time_limit(async {
-        let db = database().await;
-        let seeded = seed(&db).await;
-        seeded.grant_role(&db, seeded.coachee.id).await;
-        let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
+        let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
 
-        crate::coaching_session::resend_invite(&db, &sending(&server), seeded.session.id)
+        crate::coaching_session::resend_invite(&db, &resending(), seeded.session.id)
             .await
             .expect("the resend succeeds");
 
         assert_eq!(
-            sent.addressees(),
-            BTreeSet::from([seeded.coachee.email.clone()])
+            outbox_kinds(&db).await,
+            [(
+                seeded.coachee.email.clone(),
+                "session_scheduled".to_string()
+            )]
         );
     })
     .await;
 }
 
-/// MAIL-09: a series resend skips a coach holding no role, handing the coachee's copy to the
-/// provider now rather than to the outbox.
+/// MAIL-09: a series resend skips a coach holding no role.
 #[tokio::test]
 async fn series_resend_with_the_coach_holding_no_role_reaches_only_the_coachee() {
     within_time_limit(async {
-        let db = database().await;
-        let seeded = seed(&db).await;
-        seeded.grant_role(&db, seeded.coachee.id).await;
+        let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
         let (series, _) = seeded.series(&db).await;
-        let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
 
-        crate::coaching_session_series::resend_invite(&db, &sending(&server), series.id)
+        crate::coaching_session_series::resend_invite(&db, &resending(), series.id)
             .await
             .expect("the resend succeeds");
 
         assert_eq!(
-            sent.addressees(),
-            BTreeSet::from([seeded.coachee.email.clone()])
+            outbox_kinds(&db).await,
+            [(seeded.coachee.email.clone(), "series_scheduled".to_string())]
         );
-        assert!(outbox(&db).await.is_empty(), "a resend goes out now");
+    })
+    .await;
+}
+
+/// A session resend writes both participants' invites at the bumped `SEQUENCE`, each under
+/// the session's own `UID`, a legacy series member's included, and settles its pending
+/// reschedule, which the invite told everyone.
+#[tokio::test]
+async fn a_session_resend_writes_both_invites_and_settles_its_reschedule() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let (_, members) = seeded.series(&db).await;
+        let legacy = legacy_member(&db, &members[0]).await;
+
+        for session in [&seeded.session, &legacy] {
+            record_move(&db, session).await;
+
+            crate::coaching_session::resend_invite(&db, &resending(), session.id)
+                .await
+                .expect("the resend succeeds");
+
+            let rows = outbox(&db).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let sequence = session_by_id(&db, session.id).await.ical_sequence;
+            assert_eq!(sequence, session.ical_sequence + 1);
+            for (_, email) in &rows {
+                let invite = calendar_part(email);
+                assert!(
+                    invite.contains(&format!("UID:{}@myrefactor.com", session.id)),
+                    "{invite}"
+                );
+                assert!(invite.contains(&format!("SEQUENCE:{sequence}")), "{invite}");
+                assert!(!invite.contains("RECURRENCE-ID"), "{invite}");
+            }
+            assert!(!is_pending(&db, session.id).await);
+            take_outbox_addressees(&db).await;
+        }
+    })
+    .await;
+}
+
+/// A series resend writes both participants' invites at the bumped `SEQUENCE`, raises its
+/// members to it and settles each upcoming session's pending reschedule.
+#[tokio::test]
+async fn a_series_resend_writes_both_invites_and_settles_each_reschedule() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let (series, sessions) = seeded.series(&db).await;
+        for session in &sessions {
+            record_move(&db, session).await;
+        }
+
+        crate::coaching_session_series::resend_invite(&db, &resending(), series.id)
+            .await
+            .expect("the resend succeeds");
+
+        assert_eq!(
+            outbox_kinds(&db).await,
+            [
+                (seeded.coachee.email.clone(), "series_scheduled".to_string()),
+                (seeded.coach.email.clone(), "series_scheduled".to_string()),
+            ]
+        );
+        let bumped = series_entity::Entity::find_by_id(series.id)
+            .one(&db)
+            .await
+            .expect("the series reads")
+            .expect("the series exists");
+        assert_eq!(bumped.ical_sequence, series.ical_sequence + 1);
+        for session in &sessions {
+            assert_eq!(
+                session_by_id(&db, session.id).await.ical_sequence,
+                bumped.ical_sequence
+            );
+            assert!(!is_pending(&db, session.id).await);
+        }
+    })
+    .await;
+}
+
+/// Without an email provider a resend is refused before it bumps or writes anything.
+#[tokio::test]
+async fn a_resend_without_an_email_provider_bumps_and_writes_nothing() {
+    within_time_limit(async {
+        let (db, seeded) = seeded_with(Members::Both).await;
+        let (series, sessions) = seeded.series(&db).await;
+
+        for result in [
+            crate::coaching_session::resend_invite(&db, &composing(), seeded.session.id).await,
+            crate::coaching_session_series::resend_invite(&db, &composing(), series.id).await,
+        ] {
+            let err = result.expect_err("no email can leave");
+            assert_eq!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Config)
+            );
+        }
+        assert!(outbox(&db).await.is_empty());
+        for session in sessions.iter().chain([&seeded.session]) {
+            assert_eq!(session_by_id(&db, session.id).await.ical_sequence, 0);
+        }
     })
     .await;
 }
@@ -1413,109 +1545,6 @@ async fn an_action_create_whose_commit_fails_writes_no_email() {
             .await
             .expect("the actions read")
             .is_empty());
-    })
-    .await;
-}
-
-/// Resend answering 500 to `failing`'s address and 200 to `told`'s.
-async fn resend_failing_for(
-    server: &mut ServerGuard,
-    failing: &users::Model,
-    told: &users::Model,
-) -> [Mock; 2] {
-    [
-        server
-            .mock("POST", "/emails")
-            .match_body(Matcher::Regex(failing.email.clone()))
-            .with_status(500)
-            .with_body("down")
-            .create_async()
-            .await,
-        server
-            .mock("POST", "/emails")
-            .match_body(Matcher::Regex(told.email.clone()))
-            .with_status(200)
-            .with_body(r#"{"id":"email_test"}"#)
-            .create_async()
-            .await,
-    ]
-}
-
-/// Resends a colleague session the coachee-seat colleague scheduled, with a pending change
-/// and Resend failing for the coach seat's copy (`coach_fails`) or the coachee seat's.
-/// Returns the result and whether the change is still pending, which a resend recorded as
-/// announced clears.
-async fn resend_colleague_session_failing_for(coach_fails: bool) -> (Result<(), Error>, bool) {
-    let db = database().await;
-    let seeded = seed(&db).await;
-    seeded.grant_role(&db, seeded.coach.id).await;
-    seeded.grant_role(&db, seeded.coachee.id).await;
-    make_colleagues(&db, seeded.relationship.id).await;
-    let session = coaching_sessions::ActiveModel {
-        id: Set(seeded.session.id),
-        scheduled_by_user_id: Set(seeded.coachee.id),
-        ..Default::default()
-    }
-    .update(&db)
-    .await
-    .expect("the coachee-seat colleague scheduled it");
-    coaching_session_pending_reschedule::record_change(
-        &db,
-        session.id,
-        Schedule {
-            date: session.date - TimeDelta::hours(1),
-            duration_minutes: session.duration_minutes,
-        },
-        Schedule::from(&session),
-        Utc::now().naive_utc(),
-        coaching_session_pending_reschedule::LEASE,
-    )
-    .await
-    .expect("the change is pending");
-    let mut server = Server::new_async().await;
-    let (failing, told) = match coach_fails {
-        true => (&seeded.coach, &seeded.coachee),
-        false => (&seeded.coachee, &seeded.coach),
-    };
-    let _mocks = resend_failing_for(&mut server, failing, told).await;
-
-    let result = crate::coaching_session::resend_invite(&db, &sending(&server), session.id).await;
-
-    let pending = coaching_session_pending_reschedule::find(&db, session.id)
-        .await
-        .expect("the pending row reads")
-        .is_some();
-    (result, pending)
-}
-
-/// A colleague's resend is not done until the other colleague has it.
-#[tokio::test]
-async fn a_colleague_resend_the_other_colleague_missed_fails_and_stays_unannounced() {
-    within_time_limit(async {
-        let (result, pending) = resend_colleague_session_failing_for(true).await;
-
-        let err = result.expect_err("the other colleague was not told");
-        assert!(
-            matches!(
-                err.error_kind,
-                DomainErrorKind::External(ExternalErrorKind::Network)
-            ),
-            "{err:?}"
-        );
-        assert!(pending, "the session is not recorded as announced");
-    })
-    .await;
-}
-
-/// The colleague who scheduled a session already knows it, so missing their own copy is
-/// not a failed resend.
-#[tokio::test]
-async fn a_colleague_resend_that_missed_only_the_scheduler_succeeds_and_is_announced() {
-    within_time_limit(async {
-        let (result, pending) = resend_colleague_session_failing_for(false).await;
-
-        result.expect("the other colleague was told");
-        assert!(!pending, "the session is recorded as announced");
     })
     .await;
 }

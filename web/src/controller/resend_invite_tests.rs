@@ -1,28 +1,26 @@
 //! `POST /coaching_session_series/:id/resend_invite` and
 //! `POST /coaching_sessions/:id/resend_invite`, driven through the real routers with a
-//! logged-in session, a mock database, and a mock Resend.
+//! logged-in session and a mock database.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::{body::Body, extract::Request, http::StatusCode, routing::post, Router};
 use axum_login::{
     tower_sessions::{MemoryStore, SessionManagerLayer},
     AuthManagerLayerBuilder,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{NaiveDateTime, Utc};
-use mockito::{Mock, Server, ServerGuard};
 use password_auth::generate_hash;
-use sea_orm::{prelude::DateTimeWithTimeZone, DatabaseBackend, MockDatabase, MockExecResult};
+use sea_orm::{prelude::DateTimeWithTimeZone, DatabaseBackend, MockDatabase};
 use time::Duration;
 use tower::ServiceExt;
 use tower_sessions::Expiry;
 
 use domain::user::Backend;
 use domain::{
-    actions, coaching_relationships, coaching_session_series, coaching_session_topics,
-    coaching_sessions, goals, organizations, user_roles, users, Id,
+    coaching_relationships, coaching_session_series, coaching_sessions, organizations, user_roles,
+    users, Id,
 };
 use service::config::Config;
 
@@ -192,13 +190,6 @@ impl Fixture {
         }
     }
 
-    /// The loads `InviteParties::load` makes.
-    fn parties(&self, db: MockDatabase) -> MockDatabase {
-        db.append_query_results([vec![self.coach.clone()]])
-            .append_query_results([vec![self.coachee.clone()]])
-            .append_query_results([vec![self.organization.clone()]])
-    }
-
     /// The relationship, then which of `members` still hold a role in its organization.
     pub(super) fn membership(&self, db: MockDatabase, members: &[Id]) -> MockDatabase {
         let rows: Vec<_> = members
@@ -235,37 +226,6 @@ impl Fixture {
         })
     }
 
-    /// Up to the send with both participants members.
-    fn series_sent(&self, series: &Series, rows: Vec<Session>) -> Call {
-        self.series_sent_to(series, rows, &self.both())
-    }
-
-    /// Up to the send: the membership check, the parties, the goals the description lists,
-    /// the upcoming sessions' locks, the bump, then the members raised to it.
-    fn series_sent_to(&self, series: &Series, rows: Vec<Session>, members: &[Id]) -> Call {
-        let bumped = series.ical_sequence + 1;
-        let raised: Vec<_> = rows
-            .iter()
-            .map(|row| Session {
-                ical_sequence: row.ical_sequence.max(bumped),
-                ..row.clone()
-            })
-            .collect();
-        let bumped = Series {
-            ical_sequence: bumped,
-            ..series.clone()
-        };
-        let locks = rows.len();
-        self.series_loaded(series, rows).then(|db| {
-            self.parties(self.membership(db, members))
-                .append_query_results::<goals::Model, _, _>([vec![]])
-                // a session lock for each upcoming session, then the bump
-                .append_exec_results((0..locks).map(|_| MockExecResult::default()))
-                .append_query_results([vec![bumped]])
-                .append_query_results([raised])
-        })
-    }
-
     fn session_gate(&self, caller: &users::Model, session: &Session) -> Call {
         let path = format!("/coaching_sessions/{}/resend_invite", session.id);
         self.login(caller, path).then(|db| {
@@ -278,27 +238,6 @@ impl Fixture {
         self.session_gate(&self.coach, session)
             .then(|db| db.append_query_results([vec![session.clone()]]))
     }
-
-    /// Up to the send with both participants members.
-    fn session_sent(&self, session: &Session) -> Call {
-        self.session_sent_to(session, &self.both())
-    }
-
-    /// Up to the send: the membership check, the parties, the topics, goals and open
-    /// actions the description lists, then the bump.
-    fn session_sent_to(&self, session: &Session, members: &[Id]) -> Call {
-        let bumped = Session {
-            ical_sequence: session.ical_sequence + 1,
-            ..session.clone()
-        };
-        self.session_loaded(session).then(|db| {
-            self.parties(self.membership(db, members))
-                .append_query_results::<coaching_session_topics::Model, _, _>([vec![]])
-                .append_query_results::<goals::Model, _, _>([vec![]])
-                .append_query_results::<actions::Model, _, _>([vec![]])
-                .append_query_results([vec![bumped]])
-        })
-    }
 }
 
 struct Outcome {
@@ -306,99 +245,19 @@ struct Outcome {
     reason: Option<String>,
     /// The 409 body's `details`.
     details: serde_json::Value,
-    /// The unfolded `.ics` of every Resend request.
-    sent: Vec<String>,
     /// Every UPDATE that wrote an `ical_sequence`.
     sequence_updates: Vec<String>,
     /// Every INSERT, UPDATE and DELETE.
     writes: Vec<String>,
 }
 
-impl Outcome {
-    fn updated(&self, table: &str, also: &str) -> bool {
-        let target = format!(r#"UPDATE "refactor_platform"."{table}""#);
-        let updated = |sql: &&String| sql.contains(&target) && sql.contains(also);
-        self.sequence_updates.iter().any(|sql| updated(&sql))
-    }
-}
-
-/// How Resend answers each participant: `Some(status)` expects one request, `None` none.
-#[derive(Clone, Copy)]
-struct Mail {
-    coachee: Option<usize>,
-    coach: Option<usize>,
-}
-
-impl Mail {
-    const NONE: Mail = Mail {
-        coachee: None,
-        coach: None,
-    };
-
-    /// The coachee answered with `status`, the coach with 200.
-    fn coachee(status: usize) -> Mail {
-        Mail {
-            coachee: Some(status),
-            coach: Some(200),
-        }
-    }
-}
-
-/// Mocks Resend per participant as `mail` says.
-async fn mock_resend(
-    server: &mut ServerGuard,
-    sent: &Arc<Mutex<Vec<String>>>,
-    mail: Mail,
-) -> Vec<Mock> {
-    let mut mocks = Vec::new();
-    for (email, status) in [("coachee@", mail.coachee), ("coach@", mail.coach)] {
-        let sent = sent.clone();
-        let record = move |request: &mockito::Request| {
-            let ics = serde_json::from_slice::<serde_json::Value>(request.body().unwrap())
-                .ok()
-                .and_then(|body| body["attachments"][0]["content"].as_str().map(String::from))
-                .and_then(|content| STANDARD.decode(content).ok())
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .unwrap_or_default();
-            let unfolded = ics.replace("\r\n ", "").replace("\r\n\t", "");
-            sent.lock().unwrap().push(unfolded);
-            true
-        };
-        let to = mockito::Matcher::Regex(format!(r#""to":\[[^\]]*{email}"#));
-        let mock = server
-            .mock("POST", "/emails")
-            .match_body(to)
-            .match_request(record);
-        let mock = mock
-            .with_status(status.unwrap_or(200))
-            .with_body(r#"{"id":"e"}"#)
-            .expect(usize::from(status.is_some()));
-        mocks.push(mock.create_async().await);
-    }
-    mocks
-}
-
 /// Logs the caller in over the real routers, then sends the resend `POST`.
-async fn resend(call: Call, mail: Mail) -> Outcome {
-    resend_with(call, mail, true).await
-}
-
-/// [`resend`], with Resend configured as the email provider only when `provider`.
-async fn resend_with(call: Call, mail: Mail, provider: bool) -> Outcome {
-    let mut server = Server::new_async().await;
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let mocks = mock_resend(&mut server, &sent, mail).await;
-    let resend_url = format!("--resend-base-url={}", server.url());
-    let config = Config::from_args(
-        ["test", "--frontend-base-url=https://app.example.com"]
-            .into_iter()
-            .chain(
-                provider
-                    .then_some(["--resend-api-key=test_api_key_123", resend_url.as_str()])
-                    .into_iter()
-                    .flatten(),
-            ),
-    );
+async fn resend(call: Call) -> Outcome {
+    let config = Config::from_args([
+        "test",
+        "--frontend-base-url=https://app.example.com",
+        "--resend-api-key=test_api_key_123",
+    ]);
     let db = Arc::new(call.db.into_connection());
     let app_state = AppState::new(
         service::AppState::new(config, &db),
@@ -438,9 +297,6 @@ async fn resend_with(call: Call, mail: Mail, provider: bool) -> Outcome {
         .map(|body| body["details"].clone())
         .unwrap_or_default();
     let reason = details["reason"].as_str().map(String::from);
-    for mock in mocks {
-        mock.assert_async().await;
-    }
     let log = Arc::try_unwrap(db).expect("the app has been dropped");
     let writes: Vec<String> = log
         .into_transaction_log()
@@ -458,12 +314,10 @@ async fn resend_with(call: Call, mail: Mail, provider: bool) -> Outcome {
         .filter(|sql| sql.starts_with("UPDATE") && sql.contains("ical_sequence"))
         .cloned()
         .collect();
-    let sent = sent.lock().unwrap().clone();
     Outcome {
         status,
         reason,
         details,
-        sent,
         sequence_updates,
         writes,
     }
@@ -493,93 +347,11 @@ async fn refusals_send_nothing_and_bump_nothing() {
     ];
 
     for (case, (call, reason)) in cases.into_iter().enumerate() {
-        let out = resend(call, Mail::NONE).await;
+        let out = resend(call).await;
         assert_eq!(out.status, StatusCode::CONFLICT, "case {case}");
         assert_eq!(out.reason.as_deref(), Some(reason), "case {case}");
         assert!(out.sequence_updates.is_empty(), "case {case}");
     }
-}
-
-#[tokio::test]
-async fn series_resend_bumps_the_series_and_raises_its_members() {
-    let f = Fixture::new();
-    let series = f.series(start_in(7));
-    let mut rows = f.members(&series);
-    rows[1].date += chrono::Duration::days(1);
-    rows[1].ical_sequence = 1;
-
-    let out = resend(f.series_sent(&series, rows), Mail::coachee(200)).await;
-
-    assert_eq!(out.status, StatusCode::NO_CONTENT);
-    assert_eq!(out.sent.len(), 2);
-    assert!(out.updated("coaching_session_series", "ical_sequence"));
-    assert!(out.updated("coaching_sessions", "GREATEST"));
-}
-
-#[tokio::test]
-async fn series_resend_reports_an_unreached_coachee() {
-    let f = Fixture::new();
-    let series = f.series(start_in(7));
-
-    let out = resend(
-        f.series_sent(&series, f.members(&series)),
-        Mail::coachee(400),
-    )
-    .await;
-
-    assert_eq!(out.status, StatusCode::BAD_GATEWAY);
-}
-
-/// With no email provider a series resend answers 502 before bumping anything.
-#[tokio::test]
-async fn series_resend_without_a_provider_bumps_nothing() {
-    let f = Fixture::new();
-    let series = f.series(start_in(7));
-
-    let out = resend_with(
-        f.series_loaded(&series, f.members(&series))
-            .then(|db| f.membership(db, &f.both())),
-        Mail::NONE,
-        false,
-    )
-    .await;
-
-    assert_eq!(out.status, StatusCode::BAD_GATEWAY);
-    assert!(
-        out.sequence_updates.is_empty(),
-        "{:?}",
-        out.sequence_updates
-    );
-}
-
-#[tokio::test]
-async fn session_resend_sends_a_legacy_member_standalone() {
-    let f = Fixture::new();
-    let session = Session {
-        coaching_session_series_id: Some(Id::new_v4()),
-        ..f.session(start_in(7))
-    };
-
-    let out = resend(f.session_sent(&session), Mail::coachee(200)).await;
-
-    assert_eq!(out.status, StatusCode::NO_CONTENT);
-    assert_eq!(out.sent.len(), 2);
-    for ics in &out.sent {
-        assert!(ics.contains(&format!("UID:{}@myrefactor.com", session.id)));
-        assert!(!ics.contains("RECURRENCE-ID"), "{ics}");
-    }
-}
-
-#[tokio::test]
-async fn session_resend_bumps_a_one_off() {
-    let f = Fixture::new();
-    let session = f.session(start_in(7));
-
-    let out = resend(f.session_sent(&session), Mail::coachee(200)).await;
-
-    assert_eq!(out.status, StatusCode::NO_CONTENT);
-    assert_eq!(out.sent.len(), 2);
-    assert!(out.updated("coaching_sessions", "ical_sequence"));
 }
 
 /// With both participants gone from the organization, a resend is refused before anything
@@ -597,7 +369,7 @@ async fn resend_to_a_removed_coachee_is_refused() {
     ];
 
     for (case, call) in calls.into_iter().enumerate() {
-        let out = resend(call, Mail::NONE).await;
+        let out = resend(call).await;
         assert_eq!(out.status, StatusCode::CONFLICT, "case {case}");
         assert_eq!(
             out.reason.as_deref(),
@@ -615,29 +387,5 @@ async fn resend_to_a_removed_coachee_is_refused() {
             "case {case}"
         );
         assert!(out.writes.is_empty(), "case {case}: {:?}", out.writes);
-    }
-}
-
-/// A coach no longer in the organization still resends to a current coachee, who alone
-/// is mailed.
-#[tokio::test]
-async fn resend_with_a_removed_coach_mails_only_the_coachee() {
-    let f = Fixture::new();
-    let series = f.series(start_in(7));
-    let session = f.session(start_in(7));
-    let coachee_only = Mail {
-        coachee: Some(200),
-        coach: None,
-    };
-
-    let calls = [
-        f.series_sent_to(&series, f.members(&series), &[f.coachee.id]),
-        f.session_sent_to(&session, &[f.coachee.id]),
-    ];
-
-    for (case, call) in calls.into_iter().enumerate() {
-        let out = resend(call, coachee_only).await;
-        assert_eq!(out.status, StatusCode::NO_CONTENT, "case {case}");
-        assert_eq!(out.sent.len(), 1, "case {case}");
     }
 }

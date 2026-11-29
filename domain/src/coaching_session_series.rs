@@ -27,9 +27,8 @@ use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
 use entity_api::{coaching_session_pending_invite, coaching_session_series};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use futures::TryFutureExt;
 use log::{debug, warn};
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
 use std::collections::BTreeSet;
@@ -912,31 +911,7 @@ async fn record_following_notice(
     let at = chrono::Utc::now().into();
     let notices: Vec<_> = moved.iter().map(|session| (session.id, at)).collect();
     entity_api::coaching_session_notice::stamp_many(txn, &notices, written).await?;
-    settle_told(txn, relationship, reach, written, moved).await
-}
-
-/// Settles on `txn` the pending reschedule of each of `sessions`, as the transaction holds them,
-/// that an email written to `written` told everyone it owed: everyone but its schedule owner
-/// still in `reach`, since someone who left is owed nothing. Any other is left for the sweep's
-/// own email.
-async fn settle_told(
-    txn: &impl ConnectionTrait,
-    relationship: &coaching_relationships::Model,
-    reach: &[Id],
-    written: &[Id],
-    sessions: &[coaching_sessions::Model],
-) -> Result<(), Error> {
-    let told = emails::Delivered::of_written(relationship, reach, written);
-    stream::iter(
-        sessions
-            .iter()
-            .filter(|session| told.settles(relationship, session.scheduled_by_user_id)),
-    )
-    .map(Ok)
-    .try_for_each(|session| {
-        entity_api::coaching_session_pending_reschedule::clear(txn, session.id).map_err(Error::from)
-    })
-    .await
+    coaching_session::settle_told(txn, relationship, reach, written, moved).await
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
@@ -1020,46 +995,42 @@ pub(crate) async fn delete_with_future_sessions(
     Ok(())
 }
 
-/// Resend a series' invite to both participants as it stands today, under a bumped
-/// SEQUENCE so calendars replace the recurring event they hold. Refused when nothing is
-/// left to attend, when an upcoming member predates `ical_recurrence_id` (such a series
-/// was never published as one, so a snapshot would not line up with what calendars hold),
-/// or when the coachee is no longer in the organization.
+/// Writes a series' invite to both participants to the outbox as it stands today, under a
+/// bumped SEQUENCE so calendars replace the recurring event they hold, and settles each
+/// upcoming session's pending reschedule, in one transaction. Refused when nothing is left to
+/// attend, when an upcoming member predates `ical_recurrence_id` (such a series was never
+/// published as one, so a snapshot would not line up with what calendars hold), when the
+/// coachee is no longer in the organization or when no email provider is configured.
 pub(crate) async fn resend_invite(
     db: &DatabaseConnection,
     config: &Config,
     series_id: Id,
 ) -> Result<(), Error> {
+    mailer::ensure_configured(config)?;
     let series = coaching_session_series::find_by_id(db, series_id).await?;
-    let now = chrono::Utc::now().naive_utc();
-    let upcoming = upcoming_members(db, series_id, now).await?;
-    ensure_resendable(&upcoming)?;
-
+    let upcoming = upcoming_members(db, series_id, chrono::Utc::now().naive_utc()).await?;
+    let listed = ensure_resendable(&upcoming)?;
     let relationship =
         coaching_relationship::find_by_id(db, series.coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
-
-    let (upcoming, delivered) = send_invite_again(
-        db,
-        config,
-        &series,
-        &relationship,
-        member_ids,
-        upcoming,
-        now,
-    )
-    .await?;
-    upcoming.iter().try_for_each(|session| {
-        coaching_session::ensure_others_told(
-            &delivered,
+    let invite = Invite {
+        notice: emails::SeriesNotice::invite(
+            db,
+            config,
             &relationship,
-            session.scheduled_by_user_id,
+            member_ids.clone(),
+            &listed,
         )
-    })?;
-    stream::iter(&upcoming)
-        .for_each(|session| coaching_session::record_announced(db, session))
-        .await;
+        .await?,
+        upcoming_ids: upcoming.iter().map(|s| s.id).collect(),
+        relationship,
+        member_ids,
+    };
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    invite.enqueue(&txn, series_id).await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
     Ok(())
 }
 
@@ -1079,34 +1050,44 @@ pub(crate) async fn enqueue_owed_invite(
     let owed = owed_invite(db, config, id, claimed.user_id).await?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     if let Some(owed) = &owed {
-        // The bump takes the series' row lock before the outbox takes its conversation's.
-        let (bumped, rows) = bump_invite(&txn, id, owed.upcoming_ids.iter().copied()).await?;
-        let upcoming = upcoming_of(&rows, chrono::Utc::now().naive_utc());
-        if let Some(listed) = emails::Upcoming::of(&upcoming) {
-            let written = owed
-                .notice
-                .enqueue_invite(&txn, &bumped, &rows, &listed)
-                .await?;
-            settle_told(
-                &txn,
-                &owed.relationship,
-                &owed.member_ids,
-                &written,
-                &upcoming,
-            )
-            .await?;
-        }
+        owed.enqueue(&txn, id).await?;
     }
     coaching_session::settle_owed_invite(txn, claimed).await
 }
 
-/// A series invite owed to one participant: what it names, the upcoming sessions it lists,
-/// and the relationship's participants still in its organization.
-struct OwedInvite {
+/// A series invite: what it names, the upcoming sessions it lists, and the relationship's
+/// participants still in its organization.
+struct Invite {
     notice: emails::SeriesNotice,
     upcoming_ids: Vec<Id>,
     relationship: coaching_relationships::Model,
     member_ids: Vec<Id>,
+}
+
+impl Invite {
+    /// Writes this invite on `txn` under a bumped SEQUENCE that raises series `id`'s members,
+    /// listing the sessions still upcoming, and settles each one's pending reschedule it told
+    /// everyone it owed. Nothing left to attend writes nothing.
+    async fn enqueue(&self, txn: &DatabaseTransaction, id: Id) -> Result<(), Error> {
+        // The bump takes the series' row lock before the outbox takes its conversation's.
+        let (bumped, rows) = bump_invite(txn, id, self.upcoming_ids.iter().copied()).await?;
+        let upcoming = upcoming_of(&rows, chrono::Utc::now().naive_utc());
+        let Some(listed) = emails::Upcoming::of(&upcoming) else {
+            return Ok(());
+        };
+        let written = self
+            .notice
+            .enqueue_invite(txn, &bumped, &rows, &listed)
+            .await?;
+        coaching_session::settle_told(
+            txn,
+            &self.relationship,
+            &self.member_ids,
+            &written,
+            &upcoming,
+        )
+        .await
+    }
 }
 
 /// Refuses a following reschedule that the plan under the locks would carry out although its
@@ -1148,7 +1129,7 @@ async fn owed_invite(
     config: &Config,
     id: Id,
     user_id: Id,
-) -> Result<Option<OwedInvite>, Error> {
+) -> Result<Option<Invite>, Error> {
     let series = coaching_session_series::find_by_id(db, id).await?;
     let upcoming = upcoming_members(db, id, chrono::Utc::now().naive_utc()).await?;
     let Ok(listed) = ensure_resendable(&upcoming) else {
@@ -1162,7 +1143,7 @@ async fn owed_invite(
     }
     let notice =
         emails::SeriesNotice::invite(db, config, &relationship, vec![user_id], &listed).await?;
-    Ok(Some(OwedInvite {
+    Ok(Some(Invite {
         notice,
         upcoming_ids: upcoming.iter().map(|s| s.id).collect(),
         relationship,
@@ -1226,51 +1207,6 @@ async fn bump_invite(
         entity_api::coaching_session::raise_series_ical_sequence(db, id, bumped.ical_sequence)
             .await?;
     Ok((bumped, rows))
-}
-
-/// Bumps the series' SEQUENCE and hands its invite to the email provider now for those of
-/// `member_ids` who take part, reporting what each participant got and the sessions after
-/// `now` it listed, earliest first. `upcoming` is what was upcoming before the bump. Without
-/// a provider nothing is bumped and nobody is reached.
-async fn send_invite_again(
-    db: &DatabaseConnection,
-    config: &Config,
-    series: &Model,
-    relationship: &coaching_relationships::Model,
-    member_ids: Vec<Id>,
-    upcoming: Vec<coaching_sessions::Model>,
-    now: NaiveDateTime,
-) -> Result<(Vec<coaching_sessions::Model>, emails::Delivered), Error> {
-    let Some(mailer) = mailer::configured(config).await else {
-        warn!(
-            "No email provider is configured, so series {} cannot be resent",
-            series.id
-        );
-        return Ok((upcoming, emails::Delivered::default()));
-    };
-    let notice = emails::SeriesNotice::invite(
-        db,
-        config,
-        relationship,
-        member_ids,
-        &ensure_resendable(&upcoming)?,
-    )
-    .await?;
-    // Committed before the send: a failed send leaves a gap in SEQUENCE, which is harmless.
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (bumped, rows) = bump_invite(&txn, series.id, upcoming.iter().map(|s| s.id)).await?;
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-
-    let listed = upcoming_of(&rows, now);
-    let delivered = notice
-        .deliver_invite(
-            mailer.as_ref(),
-            &bumped,
-            &rows,
-            &ensure_resendable(&listed)?,
-        )
-        .await;
-    Ok((listed, delivered))
 }
 
 async fn cleanup_orphaned_docs(
@@ -3244,85 +3180,6 @@ mod tests {
             writes_of(sessions[0].id).is_empty(),
             "the session left behind keeps its scheduler: {session_writes:?}"
         );
-        Ok(())
-    }
-
-    /// A delivered series resend told participants every upcoming session's schedule.
-    #[tokio::test]
-    async fn series_resend_clears_each_upcoming_sessions_pending_reschedule() -> Result<(), Error> {
-        let mut resend = mockito::Server::new_async().await;
-        let sends = resend
-            .mock("POST", "/emails")
-            .with_status(200)
-            .with_body(r#"{"id":"email_test"}"#)
-            .expect(2)
-            .create_async()
-            .await;
-        let config = Config::from_args([
-            "test",
-            "--resend-api-key=test_api_key",
-            "--frontend-base-url=https://app.example.com",
-            &format!("--resend-base-url={}", resend.url()),
-        ]);
-
-        let (series, _, sessions) = following_fixture(2);
-        let now = chrono::Utc::now();
-        let (coach, coachee) = (coach_row("UTC"), coach_row("UTC"));
-        let organization = entity::organizations::Model {
-            id: Id::new_v4(),
-            name: "Acme".into(),
-            logo: None,
-            slug: "acme".into(),
-            created_at: now.into(),
-            updated_at: now.into(),
-            archived_at: None,
-            archived_by: None,
-        };
-        let relationship = entity::coaching_relationships::Model {
-            id: series.coaching_relationship_id,
-            organization_id: organization.id,
-            coach_id: coach.id,
-            coachee_id: coachee.id,
-            kind: crate::coaching_relationship_kind::Kind::Coaching,
-            slug: "test".into(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-        let bumped = Model {
-            ical_sequence: series.ical_sequence + 1,
-            ..series.clone()
-        };
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![series.clone()]])
-            .append_query_results(vec![sessions.clone()])
-            // the relationship and its members
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            // the email: parties, then the first session's goals
-            .append_query_results(vec![vec![coach]])
-            .append_query_results(vec![vec![coachee]])
-            .append_query_results(vec![vec![organization]])
-            .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-            // the series bump, then its members raised
-            .append_query_results(vec![vec![bumped]])
-            .append_query_results(vec![sessions.clone()])
-            // each upcoming session's locked re-read, then its clear
-            .append_query_results(vec![vec![sessions[0].clone()]])
-            .append_query_results(vec![vec![sessions[1].clone()]])
-            .append_exec_results(vec![exec_ok(), exec_ok()])
-            .into_connection();
-
-        resend_invite(&db, &config, series.id).await?;
-
-        sends.assert_async().await;
-        let clears = written_sql(db)
-            .into_iter()
-            .filter(|sql| {
-                sql.starts_with("DELETE") && sql.contains("coaching_session_pending_reschedules")
-            })
-            .count();
-        assert_eq!(clears, sessions.len(), "one clear per upcoming session");
         Ok(())
     }
 

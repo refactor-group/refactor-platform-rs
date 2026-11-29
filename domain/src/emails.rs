@@ -29,7 +29,7 @@ use crate::{
         },
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
-    email_outbox::{self, Attachment, Envelope, Mailer, Receipt, Subject, TokenEnvelope},
+    email_outbox::{self, Attachment, Envelope, Subject, TokenEnvelope},
     error::Error,
     error::{DomainErrorKind, InternalErrorKind},
     gateway::ical::{self, DescriptionParts, OpenAction},
@@ -324,11 +324,10 @@ fn build_occurrence_reschedule_ics(
     ical::build(&invite)
 }
 
-/// What a send did for one participant.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// What an email write did for one participant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     Sent,
-    #[default]
     Failed,
     /// Not sent: no longer a member of the relationship's organization.
     NoLongerAMember,
@@ -336,9 +335,9 @@ pub enum Delivery {
 
 /// What a session email did for each participant.
 ///
-/// The two sends fail independently, and each participant's notice is their own, so a
-/// single "it worked" would record notice for someone who was never told.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// Each participant's copy is written or skipped on its own, and each participant's notice is
+/// their own, so a single "it worked" would record notice for someone who was never told.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Delivered {
     pub coachee: Delivery,
     pub coach: Delivery,
@@ -459,57 +458,6 @@ impl<'a> Participants<'a> {
     }
 }
 
-/// Sends each of `copies` (coachee, then coach), skipping anyone not in `member_ids`. A failed
-/// send is logged rather than returned, so it never costs the other participant their copy.
-async fn send_to_participants<'r, 'p, F, Fut>(
-    copies: &'r [(coaching_relationship_kind::Role, Recipient<'p>); 2],
-    member_ids: &[Id],
-    notification: &str,
-    send: F,
-) -> Delivered
-where
-    F: Fn(&'r Recipient<'p>) -> Fut,
-    Fut: Future<Output = Result<(), Error>>,
-{
-    let [coachee, coach] = copies;
-    Delivered {
-        coachee: deliver(member_ids, notification, coachee, &send).await,
-        coach: deliver(member_ids, notification, coach, &send).await,
-    }
-}
-
-/// One participant's send, unless they are no longer a member.
-async fn deliver<'r, 'p, F, Fut>(
-    member_ids: &[Id],
-    notification: &str,
-    (role, to): &'r (coaching_relationship_kind::Role, Recipient<'p>),
-    send: &F,
-) -> Delivery
-where
-    F: Fn(&'r Recipient<'p>) -> Fut,
-    Fut: Future<Output = Result<(), Error>>,
-{
-    if !member_ids.contains(&to.user.id) {
-        debug!(
-            "Skipping {notification} email to {} {}: not a member of the organization",
-            role.as_str(),
-            to.user.id
-        );
-        return Delivery::NoLongerAMember;
-    }
-    match send(to).await {
-        Ok(()) => Delivery::Sent,
-        Err(e) => {
-            warn!(
-                "Failed to send {notification} email to {} {}: {e:?}",
-                role.as_str(),
-                to.user.email
-            );
-            Delivery::Failed
-        }
-    }
-}
-
 /// The invite for one session.
 ///
 /// A session inside a series is addressed as an override of its occurrence, under the
@@ -534,23 +482,6 @@ fn build_session_ics(
         (Some(series_id), Some(_)) => build_occurrence(series_id, description),
         _ => build_standalone(description),
     }
-}
-
-/// One key per resent invite: a resend bumps `SEQUENCE`, so each is its own email, while a
-/// repeat of the same one sends once.
-pub(crate) fn invite_resend_key(session: &coaching_sessions::Model, recipient_id: Id) -> String {
-    format!(
-        "session-invite-resend/{}/{}/{recipient_id}",
-        session.id, session.ical_sequence
-    )
-}
-
-/// One key per resent series invite, as [`invite_resend_key`] is for a session's.
-fn series_invite_resend_key(series: &coaching_session_series::Model, recipient_id: Id) -> String {
-    format!(
-        "series-invite-resend/{}/{}/{recipient_id}",
-        series.id, series.ical_sequence
-    )
 }
 
 /// Build the single-session cancellation `.ics` body. Pure: `dtstamp` is injected so the
@@ -1081,19 +1012,6 @@ fn owes_cancellation(session: &coaching_sessions::Model, now: NaiveDateTime) -> 
     session.date >= now
 }
 
-/// `Ok` once `receipt` says the provider accepted the email, else why it did not.
-fn accepted(receipt: Receipt) -> Result<(), Error> {
-    let kind = match receipt {
-        Receipt::Accepted => return Ok(()),
-        Receipt::Retry { error, .. } => InternalErrorKind::Unavailable(error),
-        Receipt::Rejected(error) => InternalErrorKind::Rejected(error),
-    };
-    Err(Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(kind),
-    })
-}
-
 impl SessionNotice {
     /// Loads what `session`'s cancellation names, or `None` when a load failed, which is
     /// logged and costs only the email. Both participants are told, members or not: a removed
@@ -1302,27 +1220,6 @@ impl SessionNotice {
         .await
         .map(|_| ())
     }
-
-    /// Hands the emails [`Self::envelopes`] renders to `mailer` now, each under the
-    /// idempotency key `key` gives its recipient, and reports what each participant got.
-    pub(crate) async fn deliver_now<E: Email>(
-        &self,
-        mailer: &dyn Mailer,
-        session: &coaching_sessions::Model,
-        calendar: &Calendar<'_>,
-        key: impl Fn(Id) -> String,
-        email_for: impl Fn(SessionCopy) -> E,
-    ) -> Delivered {
-        deliver_to(
-            mailer,
-            &self.parties.participants(),
-            &self.reach,
-            &self.envelopes(session, calendar, email_for),
-            E::KIND,
-            key,
-        )
-        .await
-    }
 }
 
 /// `envelopes`, or an error naming `kind` when anyone in `reach` has no copy.
@@ -1341,33 +1238,6 @@ fn require_all(reach: &[Id], envelopes: Vec<Envelope>, kind: &str) -> Result<Vec
             ))),
         }),
     }
-}
-
-/// Hands each of `participants` in `reach` their `kind` copy among `envelopes` through
-/// `mailer` now, under the idempotency key `key` gives them, and reports what each got.
-/// Someone with no copy counts as failed.
-async fn deliver_to(
-    mailer: &dyn Mailer,
-    participants: &Participants<'_>,
-    reach: &[Id],
-    envelopes: &[Envelope],
-    kind: &str,
-    key: impl Fn(Id) -> String,
-) -> Delivered {
-    send_to_participants(&participants.copies(), reach, kind, |to| {
-        let envelope = envelopes.iter().find(|e| e.recipient_id == to.user.id);
-        let key = key(to.user.id);
-        async move {
-            let envelope = envelope.ok_or_else(|| Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                    "the copy did not render".to_string(),
-                )),
-            })?;
-            accepted(mailer.deliver(&key, &envelope.email).await)
-        }
-    })
-    .await
 }
 
 /// What an action's assignment emails name, loaded before the transaction that assigns it, so
@@ -2209,26 +2079,6 @@ impl SeriesNotice {
         write(
             txn,
             require_all(&self.reach, emails, SeriesScheduled::KIND)?,
-        )
-        .await
-    }
-
-    /// Hands [`Self::invite_envelopes`] to `mailer` now, each under its recipient's resend
-    /// key, and reports what each participant got.
-    pub(crate) async fn deliver_invite(
-        &self,
-        mailer: &dyn Mailer,
-        series: &coaching_session_series::Model,
-        rows: &[coaching_sessions::Model],
-        upcoming: &Upcoming<'_>,
-    ) -> Delivered {
-        deliver_to(
-            mailer,
-            &self.parties.participants(),
-            &self.reach,
-            &self.invite_envelopes(series, rows, upcoming),
-            SeriesScheduled::KIND,
-            |recipient_id| series_invite_resend_key(series, recipient_id),
         )
         .await
     }

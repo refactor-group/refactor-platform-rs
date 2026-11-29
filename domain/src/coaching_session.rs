@@ -3,9 +3,7 @@ pub mod with_permit;
 
 use std::future::Future;
 
-use crate::coaching_relationship::{
-    ensure_required_participants_are_members, participant_not_a_member,
-};
+use crate::coaching_relationship::ensure_required_participants_are_members;
 use crate::coaching_relationships;
 use crate::coaching_session_hydration::{
     run_coaching_session_hydration_tasks, CoachingSessionHydrationContext,
@@ -15,7 +13,7 @@ use crate::coaching_sessions::Model;
 use crate::emails::{
     self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
 };
-use crate::error::{reason, DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
+use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
 use crate::events::{DomainEvent, EventPublisher};
 use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
@@ -33,6 +31,8 @@ use entity_api::{
     coaching_sessions, mutate, organization, query,
     query::{IntoQueryFilterMap, QuerySort},
 };
+use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::TryFutureExt;
 use log::*;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, IntoActiveModel, TransactionTrait,
@@ -557,34 +557,6 @@ async fn apply_update(
     Ok(updated)
 }
 
-/// Settles a session's pending reschedule once participants were told `sent`, keeping any
-/// change that landed during the send pending. Best-effort: a failure is logged.
-pub(crate) async fn record_announced(db: &DatabaseConnection, sent: &Model) {
-    let id = sent.id;
-    let _ = announce(db, sent).await.inspect_err(|e| {
-        warn!(
-            "Told the participants session {id}'s schedule but could not record it, so they \
-             may be told it again: {e:?}"
-        )
-    });
-}
-
-/// Locks the session as an edit does, so no edit lands between the read and the record.
-async fn announce(db: &DatabaseConnection, sent: &Model) -> Result<(), Error> {
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let current = coaching_session::find_by_id_for_update(&txn, sent.id).await?;
-    coaching_session_pending_reschedule::announce(
-        &txn,
-        sent.id,
-        Schedule::from(sent),
-        Schedule::from(&current),
-        Utc::now().naive_utc(),
-    )
-    .await?;
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-    Ok(())
-}
-
 /// Best-effort SSE notify that a session's own row changed (a title edit). The DB write is the
 /// contract; a failed participant lookup must NOT fail the mutation, so log and continue
 /// (mirrors the topics notify helper).
@@ -700,26 +672,42 @@ async fn delete_notes_document(config: &Config, coaching_session_id: Id, documen
     }
 }
 
-/// Resend a session's invite to both participants, under a bumped SEQUENCE so calendars
-/// update the event they already hold. A member of a current series is refused: its
-/// invite is the series', so it is resent from there. A legacy member never had a series
-/// invite and goes out standalone. Refused when the coachee is no longer in the
-/// organization.
+/// Writes a session's invite to both participants to the outbox, under a bumped SEQUENCE so
+/// calendars update the event they already hold, and settles its pending reschedule, in one
+/// transaction. A member of a current series is refused: its invite is the series', so it is
+/// resent from there. A legacy member never had a series invite and goes out standalone.
+/// Refused when the coachee is no longer in the organization or no email provider is
+/// configured.
 pub(crate) async fn resend_invite(
     db: &DatabaseConnection,
     config: &Config,
     id: Id,
 ) -> Result<(), Error> {
+    mailer::ensure_configured(config)?;
     let session = find_by_id(db, id).await?;
     ensure_own_invite_upcoming(&session)?;
-
     let (relationship, member_ids) = relationship_and_members(db, &session).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
+    // Loaded outside the transaction, which then only locks, renders and writes.
+    let (notice, agenda) =
+        SessionNotice::invite(db, config, &relationship, member_ids.clone(), &session).await?;
 
-    let (bumped, delivered) =
-        send_invite_again(db, config, &session, &relationship, &member_ids).await?;
-    ensure_others_told(&delivered, &relationship, bumped.scheduled_by_user_id)?;
-    record_announced(db, &bumped).await;
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    // The bump takes the session's row lock before the outbox takes its conversation's.
+    let bumped = coaching_session::increment_ical_sequence(&txn, id).await?;
+    let scheduled = notice.scheduled_by(&bumped, bumped.scheduled_by_user_id);
+    let written = notice
+        .enqueue_all(&txn, &bumped, &Calendar::Invite(&agenda), scheduled)
+        .await?;
+    settle_told(
+        &txn,
+        &relationship,
+        &member_ids,
+        &written,
+        std::slice::from_ref(&bumped),
+    )
+    .await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
     Ok(())
 }
 
@@ -823,6 +811,30 @@ pub(crate) async fn settle_owed_invite(
     }
     .map_err(entity_api::error::Error::from)?;
     Ok(())
+}
+
+/// Settles on `txn` the pending reschedule of each of `sessions`, as the transaction holds them,
+/// that an email written to `written` told everyone it owed: everyone but its schedule owner
+/// still in `reach`, since someone who left is owed nothing. Any other is left for the sweep's
+/// own email.
+pub(crate) async fn settle_told(
+    txn: &impl ConnectionTrait,
+    relationship: &coaching_relationships::Model,
+    reach: &[Id],
+    written: &[Id],
+    sessions: &[Model],
+) -> Result<(), Error> {
+    let told = emails::Delivered::of_written(relationship, reach, written);
+    stream::iter(
+        sessions
+            .iter()
+            .filter(|session| told.settles(relationship, session.scheduled_by_user_id)),
+    )
+    .map(Ok)
+    .try_for_each(|session| {
+        coaching_session_pending_reschedule::clear(txn, session.id).map_err(Error::from)
+    })
+    .await
 }
 
 /// Writes the session-rescheduled emails `claimed` owes to the participants still in the
@@ -965,60 +977,6 @@ fn ensure_own_invite_upcoming(session: &Model) -> Result<(), Error> {
         ));
     }
     Ok(())
-}
-
-/// Bumps the session's SEQUENCE and hands its invite to the email provider now for those of
-/// `member_ids` who take part, reporting what each participant got. Without a provider
-/// nothing is bumped and nobody is reached.
-async fn send_invite_again(
-    db: &DatabaseConnection,
-    config: &Config,
-    session: &Model,
-    relationship: &coaching_relationships::Model,
-    member_ids: &[Id],
-) -> Result<(Model, emails::Delivered), Error> {
-    let Some(mailer) = mailer::configured(config).await else {
-        warn!(
-            "No email provider is configured, so session {} cannot be resent",
-            session.id
-        );
-        return Ok((session.clone(), emails::Delivered::default()));
-    };
-    let (notice, agenda) =
-        SessionNotice::invite(db, config, relationship, member_ids.to_vec(), session).await?;
-    // Committed before the send: a failed send leaves a gap in SEQUENCE, which is harmless.
-    let bumped = coaching_session::increment_ical_sequence(db, session.id).await?;
-    let delivered = notice
-        .deliver_now(
-            mailer.as_ref(),
-            &bumped,
-            &Calendar::Invite(&agenda),
-            |recipient_id| emails::invite_resend_key(&bumped, recipient_id),
-            notice.scheduled_by(&bumped, bumped.scheduled_by_user_id),
-        )
-        .await;
-    Ok((bumped, delivered))
-}
-
-/// A resend of a session scheduled by `scheduler_id` is only done once everyone but its
-/// schedule owner has it. Missing the owner is not a failure: they set the schedule. Someone
-/// owed it whom the `Audience` left out of `member_ids` gets the not-a-member 409 for their seat.
-pub(crate) fn ensure_others_told(
-    delivered: &emails::Delivered,
-    relationship: &coaching_relationships::Model,
-    scheduler_id: Id,
-) -> Result<(), Error> {
-    delivered
-        .owed(relationship, scheduler_id)
-        .into_iter()
-        .try_for_each(|(seat, delivery)| match delivery {
-            emails::Delivery::Sent => Ok(()),
-            emails::Delivery::NoLongerAMember => Err(participant_not_a_member(relationship, seat)),
-            emails::Delivery::Failed => Err(Error {
-                source: None,
-                error_kind: DomainErrorKind::External(ExternalErrorKind::Network),
-            }),
-        })
 }
 
 /// The accounts a new meeting link for a session scheduled by `scheduler_id` may be made
@@ -1260,27 +1218,6 @@ mod tests {
     use sea_orm::{DatabaseBackend, MockDatabase, Statement, Transaction};
     use service::config::Config;
 
-    fn test_user_with_email(email: &str) -> entity_api::users::Model {
-        entity_api::users::Model {
-            id: Id::new_v4(),
-            email: email.to_string(),
-            first_name: "Test".to_string(),
-            last_name: "Person".to_string(),
-            display_name: None,
-            password: None,
-            github_username: None,
-            github_profile_url: None,
-            timezone: "UTC".to_string(),
-            roles: vec![],
-            invite_status: None,
-            created_at: chrono::Utc::now().into(),
-            updated_at: chrono::Utc::now().into(),
-            default_coaching_session_duration_minutes: 60,
-            working_hours_start: crate::working_hours::default_start(),
-            working_hours_end: crate::working_hours::default_end(),
-        }
-    }
-
     fn test_organization() -> organizations::Model {
         let now = chrono::Utc::now();
         organizations::Model {
@@ -1407,12 +1344,6 @@ mod tests {
             .contains(r#"INSERT INTO "refactor_platform"."coaching_session_pending_reschedules""#)
     }
 
-    /// Whether a logged statement drops a pending reschedule.
-    fn clears_a_pending_reschedule(sql: &str) -> bool {
-        sql.replace('\\', "")
-            .contains(r#"DELETE FROM "refactor_platform"."coaching_session_pending_reschedules""#)
-    }
-
     /// The edit only records a change; the sweep does the telling.
     #[tokio::test]
     async fn update_never_reaches_the_notify_path() {
@@ -1461,153 +1392,6 @@ mod tests {
                 .iter()
                 .any(|sql| records_a_pending_reschedule(sql)),
             "a moved start must record a pending reschedule: {moved_sql:?}"
-        );
-    }
-
-    /// Runs [`resend_invite`] for an upcoming standalone session with Resend answering
-    /// `status`, and returns its result and the SQL it issued. Each copy is sent once, under
-    /// a key naming the session, its bumped SEQUENCE and the recipient.
-    async fn statements_for_resend(status: usize) -> (Result<(), Error>, Vec<String>) {
-        let mut server = mockito::Server::new_async().await;
-        let config = Config::from_args([
-            "test",
-            "--resend-api-key=test_key",
-            "--frontend-base-url=https://app.example.com",
-            &format!("--resend-base-url={}", server.url()),
-        ]);
-
-        let organization = test_organization();
-        let coach = test_user_with_email("coach@example.com");
-        let coachee = test_user_with_email("coachee@example.com");
-        let relationship = coaching_relationships::Model {
-            coachee_id: coachee.id,
-            ..test_coaching_relationship(coach.id, organization.id)
-        };
-        let mut session = test_session(relationship.id, None);
-        session.date = chrono::Utc::now().naive_utc() + chrono::Duration::days(7);
-        let bumped = coaching_sessions::Model {
-            ical_sequence: session.ical_sequence + 1,
-            ..session.clone()
-        };
-        let sends = server
-            .mock("POST", "/emails")
-            .match_header(
-                "Idempotency-Key",
-                Matcher::Regex(format!(
-                    "^session-invite-resend/{}/{}/({}|{})$",
-                    session.id, bumped.ical_sequence, coach.id, coachee.id
-                )),
-            )
-            .with_status(status)
-            .with_body(r#"{"id":"sent"}"#)
-            .expect(2)
-            .create_async()
-            .await;
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            .append_query_results(vec![vec![coach]])
-            .append_query_results(vec![vec![coachee]])
-            .append_query_results(vec![vec![organization]])
-            // The invite body's topics, goals and actions.
-            .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
-            .append_query_results(vec![vec![bumped.clone()]])
-            // the locked re-read before the clear
-            .append_query_results(vec![vec![bumped]])
-            .append_exec_results(vec![exec_ok()])
-            .into_connection();
-
-        let result = resend_invite(&db, &config, session.id).await;
-        sends.assert_async().await;
-
-        let statements = db
-            .into_transaction_log()
-            .iter()
-            .map(|txn| format!("{txn:?}"))
-            .collect();
-        (result, statements)
-    }
-
-    #[tokio::test]
-    async fn session_resend_clears_the_pending_reschedule_once_delivered() {
-        let (result, statements) = statements_for_resend(200).await;
-        result.expect("the resend is delivered");
-        assert!(
-            statements
-                .iter()
-                .any(|sql| clears_a_pending_reschedule(sql)),
-            "a delivered resend told participants the schedule: {statements:?}"
-        );
-    }
-
-    /// A send to retry (500) or a refused one (422) is not delivered: the 502, and nobody
-    /// recorded as told.
-    #[tokio::test]
-    async fn session_resend_keeps_the_pending_reschedule_when_not_delivered() {
-        for status in [500, 422] {
-            let (result, statements) = statements_for_resend(status).await;
-            let err = result.expect_err("the resend is not delivered");
-            assert!(
-                matches!(
-                    err.error_kind,
-                    DomainErrorKind::External(ExternalErrorKind::Network)
-                ),
-                "{status}: {err:?}"
-            );
-            assert!(
-                !statements
-                    .iter()
-                    .any(|sql| clears_a_pending_reschedule(sql)),
-                "{status}: an undelivered resend told nobody: {statements:?}"
-            );
-        }
-    }
-
-    /// With no email provider a resend is not delivered, and neither bumps the SEQUENCE nor
-    /// loads the invite.
-    #[tokio::test]
-    async fn a_resend_without_an_email_provider_bumps_nothing() {
-        let organization = test_organization();
-        let coach = test_user_with_email("coach@example.com");
-        let coachee = test_user_with_email("coachee@example.com");
-        let relationship = coaching_relationships::Model {
-            coachee_id: coachee.id,
-            ..test_coaching_relationship(coach.id, organization.id)
-        };
-        let session = coaching_sessions::Model {
-            date: chrono::Utc::now().naive_utc() + chrono::Duration::days(7),
-            ..test_session(relationship.id, None)
-        };
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            .into_connection();
-
-        let err = resend_invite(
-            &db,
-            &Config::from_args(["test", "--frontend-base-url=https://app.example.com"]),
-            session.id,
-        )
-        .await
-        .expect_err("nothing is delivered");
-
-        assert!(
-            matches!(
-                err.error_kind,
-                DomainErrorKind::External(ExternalErrorKind::Network)
-            ),
-            "{err:?}"
-        );
-        let log = db.into_transaction_log();
-        assert_eq!(
-            log.len(),
-            3,
-            "only the session and its members are read: {log:?}"
         );
     }
 
@@ -3360,64 +3144,6 @@ mod tests {
         assert!(first.is_err(), "first attempt should surface the failure");
         assert!(second.is_err(), "second attempt should surface the failure");
         post_mock.assert_async().await;
-    }
-
-    fn coachee_delivery(coachee: emails::Delivery) -> emails::Delivered {
-        emails::Delivered {
-            coachee,
-            coach: emails::Delivery::Sent,
-        }
-    }
-
-    /// M7-06: a coachee the `Audience` skips as not a member gets the same 409 as the check.
-    #[test]
-    fn m7_06_a_coachee_skipped_as_not_a_member_is_the_resend_409() {
-        let relationship = test_coaching_relationship(Id::new_v4(), Id::new_v4());
-
-        let err = ensure_others_told(
-            &coachee_delivery(emails::Delivery::NoLongerAMember),
-            &relationship,
-            relationship.coach_id,
-        )
-        .unwrap_err();
-
-        let DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
-            details: Some(details),
-            ..
-        })) = err.error_kind
-        else {
-            panic!("expected a conflict, got {err:?}");
-        };
-        assert_eq!(details["reason"], "participant_not_a_member");
-        assert_eq!(
-            details["organization_id"],
-            serde_json::json!(relationship.organization_id)
-        );
-        assert_eq!(
-            details["user_id"],
-            serde_json::json!(relationship.coachee_id)
-        );
-    }
-
-    /// M7-07: a failed send to the coachee is still a network error.
-    #[test]
-    fn m7_07_a_failed_send_to_the_coachee_is_a_network_error() {
-        let relationship = test_coaching_relationship(Id::new_v4(), Id::new_v4());
-
-        let err = ensure_others_told(
-            &coachee_delivery(emails::Delivery::Failed),
-            &relationship,
-            relationship.coach_id,
-        )
-        .unwrap_err();
-
-        assert!(
-            matches!(
-                err.error_kind,
-                DomainErrorKind::External(ExternalErrorKind::Network)
-            ),
-            "{err:?}"
-        );
     }
 }
 

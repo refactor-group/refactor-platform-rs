@@ -611,67 +611,6 @@ async fn a_new_change_restores_the_full_retry_budget() {
     .await;
 }
 
-async fn announce(db: &DatabaseConnection, session_id: Id, sent: Schedule, current: Schedule) {
-    coaching_session_pending_reschedule::announce(db, session_id, sent, current, now() + secs(90))
-        .await
-        .expect("the announcement records");
-}
-
-#[tokio::test]
-async fn announcing_the_current_schedule_drops_the_pending_change() {
-    within_time_limit(async {
-        let db = database().await;
-        let session_id = later_session(&db).await;
-
-        record(&db, session_id, a(), b(), now()).await;
-        announce(&db, session_id, b(), b()).await;
-
-        assert_eq!(find(&db, session_id).await, None);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn announcing_a_superseded_schedule_keeps_the_newer_change_pending_from_it() {
-    within_time_limit(async {
-        let db = database().await;
-        let session_id = later_session(&db).await;
-
-        record(&db, session_id, a(), b(), now()).await;
-        record(&db, session_id, b(), c(), now() + secs(30)).await;
-        announce(&db, session_id, b(), c()).await;
-
-        let row = find(&db, session_id)
-            .await
-            .expect("the newer change stays pending");
-        assert_eq!(row.announced_date, b().date);
-        assert_eq!(row.announced_duration_minutes, b().duration_minutes);
-        assert_eq!(row.unannounced_since, now() + secs(90));
-        assert_eq!(row.changed_at, now() + secs(30));
-        assert_eq!(row.attempts, 0);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn announcing_after_an_undo_left_nothing_pending_records_the_way_back() {
-    within_time_limit(async {
-        let db = database().await;
-        let session_id = later_session(&db).await;
-
-        announce(&db, session_id, b(), a()).await;
-
-        let row = find(&db, session_id)
-            .await
-            .expect("the way back is pending");
-        assert_eq!(row.announced_date, b().date);
-        let due = claim(&db, now() + secs(90) + secs(60), Id::new_v4()).await;
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].announced, b());
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn clear_removes_a_pending_change_and_is_idempotent() {
     within_time_limit(async {

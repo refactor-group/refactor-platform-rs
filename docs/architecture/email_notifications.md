@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, the session reminder by the reminder sweep in the transaction that keeps its claim, and a resent session or series invite in the transaction that bumps its `SEQUENCE`. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -127,10 +127,9 @@ Every other session email stays immediate: creation, this-and-following edits, s
 edits, cancellations, and resends. Creation, series edits and cancellation write theirs to
 the outbox in the same transaction. A "this and following" edit settles each move whose
 email was written to everyone it owed in that transaction, under the rows it locked; a move
-it did not tell everyone stays pending for the sweep's own email. A resend that reaches
-everyone it owed settles the pending reschedule against the schedule that was sent, under
-the session's row lock: it is dropped if the session still matches, otherwise the newer
-change stays pending, now from what was sent. An owed series invite settles each upcoming
+it did not tell everyone stays pending for the sweep's own email. A resend writes its
+invite under the row lock its `SEQUENCE` bump takes, so it describes the session as it stands
+and drops the pending reschedule in the same transaction. An owed series invite settles each upcoming
 session's pending reschedule in its transaction when its one participant was everyone the
 change owed.
 
@@ -158,18 +157,17 @@ unsent.
 
 ### Resending a session's invite
 
-`POST /coaching_sessions/{id}/resend_invite` bumps the session's `SEQUENCE` and hands the
-composed session-scheduled email to the email provider at once, rather than through the
-outbox, so it can answer whether the invite was delivered: 204 once everyone but the
-schedule owner has it, 502 otherwise. Each copy is sent under the idempotency key
-`session-invite-resend/{session_id}/{ical_sequence}/{recipient_id}`. Without a provider
-the resend is a 502.
+`POST /coaching_sessions/{id}/resend_invite` writes the composed session-scheduled email to
+the outbox for both participants still in the organization, in one transaction that bumps
+the session's `SEQUENCE` (taking its row lock first) and drops its pending reschedule. The
+204 means the invite is queued behind any earlier email about the session; a provider
+rejection shows on the outbox row, not in the response. Without a provider the resend is a
+500 and nothing is bumped.
 
 `POST /coaching_session_series/{id}/resend_invite` does the same for a series: it bumps the
-series' `SEQUENCE`, raises its members to it and hands each member the composed
-series-scheduled email carrying a snapshot of the series as it stands, under
-`series-invite-resend/{series_id}/{ical_sequence}/{recipient_id}`. The email names whoever
-scheduled the first upcoming session. Without a provider it is a 502 and nothing is bumped.
+series' `SEQUENCE`, raises its members to it, writes the composed series-scheduled email
+carrying a snapshot of the series as it stands, and drops each upcoming session's pending
+reschedule. The email names whoever scheduled the first upcoming session.
 
 ## Timezone Handling
 

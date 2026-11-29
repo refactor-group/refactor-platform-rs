@@ -286,7 +286,9 @@ pub async fn delete(
 }
 
 /// `POST /coaching_session_series/:id/resend_invite` — resend the series invite to both
-/// participants as it stands today. Synchronous, so the answer says whether it went.
+/// participants as it stands today.
+///
+/// The invite is queued for delivery, after any email about the series sent before it.
 #[utoipa::path(
     post,
     path = "/coaching_session_series/{id}/resend_invite",
@@ -295,13 +297,13 @@ pub async fn delete(
         ("id" = Uuid, Path, description = "Series ID")
     ),
     responses(
-        (status = 204, description = "Invite resent"),
+        (status = 204, description = "Invite queued for delivery"),
         (status = 400, description = "Missing or unsupported API version header"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions"),
         (status = 404, description = "Not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `legacy_series`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 502, description = "The invite did not reach a participant other than the scheduler")
+        (status = 500, description = "Email is not configured on this server")
     ),
     security(("cookie_auth" = []))
 )]
