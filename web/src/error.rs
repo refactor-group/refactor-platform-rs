@@ -266,6 +266,15 @@ impl Error {
                 });
                 (StatusCode::CONFLICT, Json(body)).into_response()
             }
+            EntityErrorKind::TokenExpired => {
+                warn!("EntityErrorKind::TokenExpired: Responding with 410 Gone. Error: {self:?}");
+                let body = serde_json::json!({
+                    "status_code": 410,
+                    "error": "token_expired",
+                    "message": "This link has expired.",
+                });
+                (StatusCode::GONE, Json(body)).into_response()
+            }
             EntityErrorKind::InvalidOrExpiredToken => {
                 warn!(
                     "EntityErrorKind::InvalidOrExpiredToken: Responding with 400 Bad Request. Error: {self:?}"
@@ -752,5 +761,19 @@ mod tests {
             unauthenticated.into_response().status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    // An expired link is gone, not a sign-in failure, so it never triggers re-authentication.
+    #[tokio::test]
+    async fn an_expired_token_maps_to_410() {
+        let err = Error::Domain(DomainError {
+            source: None,
+            error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
+                EntityErrorKind::TokenExpired,
+            )),
+        });
+        let response = err.into_response();
+        assert_eq!(response.status(), StatusCode::GONE);
+        assert_eq!(json_body(response).await["error"], "token_expired");
     }
 }
