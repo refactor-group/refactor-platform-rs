@@ -20,22 +20,11 @@ a second organization must still hold their original role in the first one.
   - a SuperAdmin account,
   - a user who is Admin of two organizations (create in Scenario B),
   - a plain (non-admin) member.
-- Email (Scenario F only) requires a Resend template plus
-  `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` set in the backend environment.
-  **Without it no email sends and the backend logs a config warning. That is
-  expected, not a bug.** Every other scenario works without it.
-
-Template variables the backend supplies:
-
-| Variable | Value |
-|---|---|
-| `first_name` | added user's first name |
-| `last_name` | added user's last name |
-| `organization_name` | organization they were added to |
-| `role_name` | `Admin` or `Member` |
-| `inviter_first_name` | first name of whoever added them |
-| `inviter_full_name` | full name of whoever added them |
-| `organization_url` | link into the app |
+- Email (Scenario F only) requires `FRONTEND_BASE_URL` and `RESEND_API_KEY` set
+  in the backend environment. The email is composed in the backend and written
+  to the email outbox with the membership. **Without `FRONTEND_BASE_URL` no
+  email is written and the backend logs a warning. That is expected, not a
+  bug.** Every other scenario works without it.
 
 Note on role naming: the UI says **Member**, the JSON wire value is `"User"`,
 and the database stores `user`. All three refer to the same role.
@@ -185,24 +174,29 @@ configuration. Manual confirmation is the only coverage it has.
 
 ## 7. Scenario F: email delivery
 
-Requires `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` and the Resend template
-(see [§1](#1-prerequisites)).
+Requires `FRONTEND_BASE_URL` and `RESEND_API_KEY` (see [§1](#1-prerequisites)).
 
 1. Add an existing user to an organization as **Admin**. Confirm the email
-   arrives with the correct organization name and the role reading `Admin`.
-2. Add another existing user as **Member**. Confirm the role reads `Member`.
-3. Check the inviter's name in the body matches the account that performed the
-   add.
+   arrives with the subject "{your name} added you to {organization}" and the
+   body reading "as an admin".
+2. Add another existing user as **Member**. Confirm the body reads "as a
+   member".
+3. Check the inviter's name in the subject and body matches the account that
+   performed the add, and that the button opens `/dashboard`.
+4. For a user who now belongs to two organizations, confirm the body tells them
+   to pick this organization from the organization switcher; for a user in one
+   organization, confirm it says only "Sign in as usual."
 
-**No automated test covers the call site.** The handler could stop sending
-entirely and the whole backend suite would still pass. This manual check is the
-only thing standing between a working email and a silent regression.
+The automated tests check which attaches write the email
+(`domain/src/user_role_sqlite_tests.rs`) and its copy
+(`domain/src/email_composition/organization_tests.rs`); this check covers
+delivery and how it looks in a real inbox.
 
-If no email arrives, first check the backend log for the missing-template-id
-config warning before treating it as a defect:
+If no email arrives, first check the backend log for the warning that it
+cannot be composed before treating it as a defect:
 
 ```bash
-docker compose logs backend | grep -i 'added_to_organization'
+docker compose logs backend | grep -i 'added to organization'
 ```
 
 ## 8. Scenario G: re-adding a former member
@@ -307,4 +301,4 @@ The lookup is throttled per requester, 30 attempts per hour.
 - [ ] G: a user with no history in the admin's organizations stays invisible (G5, G7)
 - [ ] G: the lookup throttles at 30/hour per requester, not globally
 - [ ] E: create, resend invite, and single-org delete all still work for an admin, all 403 for a member
-- [ ] F: email arrives with the right organization name and role wording
+- [ ] F: email arrives with the right organization name, role wording and switcher line

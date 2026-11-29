@@ -35,6 +35,10 @@ impl Email for SeriesScheduled {
         &self.parties.recipient
     }
 
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
+    }
+
     fn subject(&self) -> String {
         format!(
             "Series with {} starts {}",
@@ -97,6 +101,10 @@ impl Email for SeriesRescheduled {
         &self.parties.recipient
     }
 
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
+    }
+
     fn subject(&self) -> String {
         let other = &self.parties.other.full_name;
         match (&self.scope, self.by) {
@@ -142,6 +150,10 @@ impl Email for SeriesCancelled {
 
     fn recipient(&self) -> &Person {
         &self.parties.recipient
+    }
+
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
     }
 
     fn subject(&self) -> String {

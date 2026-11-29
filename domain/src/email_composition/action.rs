@@ -30,6 +30,10 @@ impl Email for ActionAssigned {
         &self.parties.recipient
     }
 
+    fn organization_name(&self) -> &str {
+        &self.parties.organization_name
+    }
+
     fn subject(&self) -> String {
         match self.by {
             Actor::Other => format!("{} assigned you an action", self.parties.other.full_name),

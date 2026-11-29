@@ -8,10 +8,12 @@ use entity_api::error::{EntityApiErrorKind, Error as EntityApiError};
 use entity_api::{organization, user, user_role, user_role_change};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde::{Deserialize, Serialize};
+use service::config::Config;
 use utoipa::ToSchema;
 
 use crate::audit_event::{self, Recorder};
 use crate::coaching_relationship::{create_for_invitee, InviteeRelationship};
+use crate::emails::enqueue_added_to_organization;
 use crate::error::Error;
 use crate::organization::ensure_not_archived;
 use crate::user::Role;
@@ -29,12 +31,23 @@ pub struct UserLookupResult {
     pub email: String,
 }
 
+/// What attaching grants: `role` to `user_id` in `organization_id`, and the relationship,
+/// if any, to create with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grant {
+    pub organization_id: Id,
+    pub user_id: Id,
+    pub role: Role,
+    pub relationship: Option<InviteeRelationship>,
+}
+
 /// Grants an existing user a role in an organization, optionally creating their
 /// relationship with another member in the same transaction.
 ///
-/// The relationship shares the membership's transaction so that callers can
-/// notify the user only once both have committed, and a refused relationship
-/// grants no role.
+/// The relationship shares the membership's transaction, so a refused relationship
+/// grants no role. The same transaction writes the email telling the user that
+/// `inviter` added them, so it is owed exactly when the membership commits; none is
+/// written when the user added themselves.
 ///
 /// # Errors
 ///
@@ -42,16 +55,20 @@ pub struct UserLookupResult {
 /// when the organization is archived, `UserAlreadyInOrganization` when the user
 /// already holds a role there, a 422 (`role_not_in_kind`) before anything is written
 /// when `relationship.role` is no role of its kind, plus any error from the relationship
-/// create.
+/// create or the email's write.
 pub async fn attach_to_organization(
     db: &DatabaseConnection,
+    config: &Config,
     recorder: &dyn Recorder,
-    actor: Actor,
-    organization_id: Id,
-    user_id: Id,
-    role: Role,
-    relationship: Option<InviteeRelationship>,
+    inviter: &users::Model,
+    Grant {
+        organization_id,
+        user_id,
+        role,
+        relationship,
+    }: Grant,
 ) -> Result<users::Model, Error> {
+    let actor = Actor::new(inviter.id);
     let relationship = relationship.map(InviteeRelationship::seated).transpose()?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
@@ -91,6 +108,9 @@ pub async fn attach_to_organization(
     .chain(relationship_event)
     .collect();
     recorder.record_all(&txn, events).await?;
+
+    enqueue_added_to_organization(&txn, config, &attached_user, inviter, &organization, role)
+        .await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;
 

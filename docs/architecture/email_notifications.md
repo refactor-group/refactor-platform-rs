@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -11,6 +11,7 @@ Transactional emails are sent via [Resend](https://resend.com/). Most still use 
 | Session Reminder | Periodic sweep, 24h before the session starts | Coachee; both colleagues |
 | Session Rescheduled | Periodic sweep, once a single session's edited schedule settles | Coach + coachee |
 | Action Assigned | Action created, suggestion accepted, or assignees added | Each new assignee |
+| Added to Organization | An admin grants an existing user a role in an organization | The attached user, unless they added themselves |
 
 Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
@@ -49,6 +50,7 @@ All email sending is **best-effort** — failures never block the primary operat
 - **Series rescheduled**: Its reads run before the reschedule's transaction. Inside it, after the session locks, the series row and the moved or new sessions, each member's email is written with the series invite at its bumped `SEQUENCE` and a `CANCEL` for each legacy member's standalone event it replaced, plus a superseded session-cancelled email per such event for a participant without a series email, in one write; the subject tells the rescheduler "You rescheduled..." for the whole series and "You changed part of..." when earlier upcoming sessions keep their schedule. A "this and following" reschedule also restamps the notice of each participant written to and settles each move that told everyone it owed, in the same transaction. A failed read or render costs only the email; only the outbox write can fail the reschedule.
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
+- **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the outbox write can fail the grant.
 - **Welcome email**: Uses `?` propagation for config errors (missing API key/template ID is a deployment issue worth surfacing). HTTP delivery is still fire-and-forget via `tokio::spawn()`.
 
 ## EmailNotification Trait
@@ -57,7 +59,8 @@ Encapsulates config resolution so `send_*` functions don't leak config details t
 
 | Implementor | Env Var |
 |---|---|
-| `AddedToOrganization` | `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` |
+| `WelcomeEmail` | `WELCOME_EMAIL_TEMPLATE_ID` |
+| `PasswordResetEmail` | `PASSWORD_RESET_EMAIL_TEMPLATE_ID` |
 
 The composed session and series cancellations carry no link: the record is deleted by the
 time a recipient could click through.
@@ -226,14 +229,11 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 |---|---|
 | `RESEND_API_KEY` | API authentication |
 | `WELCOME_EMAIL_TEMPLATE_ID` | Welcome email template |
-| `ADDED_TO_ORGANIZATION_EMAIL_TEMPLATE_ID` | Added-to-organization template |
 | `SESSION_REMINDER_LEAD_HOURS` | How far ahead of a session its reminder is sent (default: `24`) |
 | `SESSION_REMINDER_POLL_MINUTES` | How often the reminder sweep runs (default: `15`) |
 | `SESSION_RESCHEDULE_SETTLE_SECONDS` | How long a single session's schedule must be quiet before its reschedule is emailed (default: `60`, minimum `1`) |
 | `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS` | Longest a reschedule waits for its email after the first unannounced change (default: `300`, never below the settle period) |
 | `FRONTEND_BASE_URL` | Base URL for email links (e.g. `https://app.myrefactor.com`), and for the composed emails' logo and privacy link. Unset disables the reminder sweep |
-| `SESSION_SCHEDULED_EMAIL_URL_PATH` | URL path template for session links (default: `/coaching-sessions/{session_id}`) |
-| `ADDED_TO_ORGANIZATION_EMAIL_URL_PATH` | URL path for added-to-organization links, supports `{organization_id}` (default: `/dashboard`) |
 
 ## Key Files
 

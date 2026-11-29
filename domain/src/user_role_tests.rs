@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::mock::{user_with_email, Mailbox};
 use crate::Actor;
 use crate::{coaching_relationships, organizations, user_roles};
 use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult};
@@ -220,12 +221,15 @@ async fn attach_to_organization_returns_the_user_scoped_to_the_target_org() -> R
 
     let attached = attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
-        user_id,
-        Role::User,
-        None,
+        &user(actor_user_id, vec![]),
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::User,
+            relationship: None,
+        },
     )
     .await?;
 
@@ -274,12 +278,15 @@ async fn attach_to_organization_audits_the_grant_inside_the_transaction() -> Res
 
     attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
-        user_id,
-        Role::Admin,
-        None,
+        &user(actor_user_id, vec![]),
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::Admin,
+            relationship: None,
+        },
     )
     .await?;
 
@@ -300,6 +307,75 @@ async fn attach_to_organization_audits_the_grant_inside_the_transaction() -> Res
         audited_transition(&statements[index]),
         (None, Some("admin".to_string())),
         "a grant must record no previous role and the granted one as new"
+    );
+
+    Ok(())
+}
+
+/// The added-to-organization email is written after the membership and its audit row,
+/// taking the outbox's conversation lock last before COMMIT, and calls no provider.
+#[tokio::test]
+async fn attach_to_organization_writes_the_email_last_in_its_transaction() -> Result<(), Error> {
+    let organization_id = Id::new_v4();
+    let user_id = Id::new_v4();
+    let inviter = user_with_email("admin@example.com");
+    let target_role = user_role_model(user_id, Some(organization_id), Role::User);
+
+    let db = MockDatabase::new(DatabaseBackend::Postgres)
+        .append_query_results([[organization(organization_id, false)]])
+        .append_query_results([[user(user_id, vec![])]])
+        .append_query_results([Vec::<user_roles::Model>::new()])
+        .append_query_results([[target_role.clone()]])
+        .append_query_results([[role_change(
+            inviter.id,
+            user_id,
+            organization_id,
+            None,
+            Some(Role::User),
+        )]])
+        .append_query_results::<(users::Model, Option<user_roles::Model>), _, _>([vec![(
+            user(user_id, vec![]),
+            Some(target_role),
+        )]])
+        .append_query_results([[count_row(1)]])
+        .append_exec_results((0..2).map(|_| exec_result(1)))
+        .into_connection();
+    let mailbox = Mailbox::new().await;
+
+    attach_to_organization(
+        &db,
+        &mailbox.config(),
+        &MemoryRecorder::default(),
+        &inviter,
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::User,
+            relationship: None,
+        },
+    )
+    .await?;
+
+    assert!(mailbox.recipients().is_empty(), "no provider is called");
+    let sql = statements(db);
+    let at = |needle: &str| {
+        sql.iter()
+            .position(|statement| statement.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
+    };
+    let begin = at("BEGIN");
+    let membership = at(r#"INSERT INTO "refactor_platform"."user_roles""#);
+    let audit = at(r#"INSERT INTO "refactor_platform"."user_role_changes""#);
+    let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
+    let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+    let commit = at("COMMIT");
+    assert!(
+        begin < membership
+            && membership < audit
+            && audit < outbox_lock
+            && outbox_lock < write
+            && write < commit,
+        "{sql:?}"
     );
 
     Ok(())
@@ -368,16 +444,19 @@ async fn attach_to_organization_commits_the_role_and_the_coach_together() -> Res
 
     attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
-        user_id,
-        Role::User,
-        Some(InviteeRelationship {
-            with_user_id: coach_id,
-            kind: crate::coaching_relationship_kind::Kind::Coaching,
-            role: None,
-        }),
+        &user(actor_user_id, vec![]),
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::User,
+            relationship: Some(InviteeRelationship {
+                with_user_id: coach_id,
+                kind: crate::coaching_relationship_kind::Kind::Coaching,
+                role: None,
+            }),
+        },
     )
     .await?;
 
@@ -406,16 +485,19 @@ async fn attach_to_organization_rolls_back_the_role_when_the_coach_assignment_fa
 
     attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(actor_user_id),
-        organization_id,
-        user_id,
-        Role::User,
-        Some(InviteeRelationship {
-            with_user_id: coach_id,
-            kind: crate::coaching_relationship_kind::Kind::Coaching,
-            role: None,
-        }),
+        &user(actor_user_id, vec![]),
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::User,
+            relationship: Some(InviteeRelationship {
+                with_user_id: coach_id,
+                kind: crate::coaching_relationship_kind::Kind::Coaching,
+                role: None,
+            }),
+        },
     )
     .await
     .expect_err("expected the failed coach assignment to fail the whole call");
@@ -443,12 +525,15 @@ async fn attach_to_organization_rejects_an_archived_organization() {
 
     let error = attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(Id::new_v4()),
-        organization_id,
-        Id::new_v4(),
-        Role::User,
-        None,
+        &user(Id::new_v4(), vec![]),
+        Grant {
+            organization_id,
+            user_id: Id::new_v4(),
+            role: Role::User,
+            relationship: None,
+        },
     )
     .await
     .expect_err("expected archived-org rejection");
@@ -476,12 +561,15 @@ async fn attach_to_organization_rejects_an_existing_membership() {
 
     let error = attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(Id::new_v4()),
-        organization_id,
-        user_id,
-        Role::Admin,
-        None,
+        &user(Id::new_v4(), vec![]),
+        Grant {
+            organization_id,
+            user_id,
+            role: Role::Admin,
+            relationship: None,
+        },
     )
     .await
     .expect_err("expected duplicate-membership rejection");
@@ -1056,12 +1144,15 @@ async fn attach_to_organization_rejects_a_missing_organization() {
 
     let error = attach_to_organization(
         &db,
+        &Config::default(),
         &MemoryRecorder::default(),
-        Actor::new(Id::new_v4()),
-        Id::new_v4(),
-        Id::new_v4(),
-        Role::User,
-        None,
+        &user(Id::new_v4(), vec![]),
+        Grant {
+            organization_id: Id::new_v4(),
+            user_id: Id::new_v4(),
+            role: Role::User,
+            relationship: None,
+        },
     )
     .await
     .expect_err("expected a not-found rejection");
