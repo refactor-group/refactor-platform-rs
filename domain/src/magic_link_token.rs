@@ -136,7 +136,7 @@ pub async fn validate_token(
         return Err(Error {
             source: None,
             error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-                EntityErrorKind::Unauthenticated,
+                EntityErrorKind::TokenExpired,
             )),
         });
     }
@@ -350,9 +350,7 @@ mod tests {
             let err = result.unwrap_err();
             assert_eq!(
                 err.error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::Unauthenticated
-                ))
+                DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::TokenExpired))
             );
         }
 

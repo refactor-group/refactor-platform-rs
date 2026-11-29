@@ -95,7 +95,8 @@ ORDER BY created_at DESC LIMIT 5;
 2. Add a third member with the third inbox address. The email says the link expires in
    2 minutes.
 3. Wait more than 2 minutes, then open the email's button.
-4. Expected: the frontend shows its expired or invalid link error.
+4. Expected: `GET /magic-link/validate` answers 410 (`token_expired`), and the frontend shows its
+   expired link message, pointing to "Forgot password" rather than asking to retry.
 5. On the sign-in page choose "Forgot password", enter the third address, and follow the
    reset email to set a password. Sign in with it.
 6. Restart the backend without `MAGIC_LINK_EXPIRY_SECONDS` when done.
