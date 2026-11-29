@@ -116,7 +116,7 @@ pub async fn claim(
     limit: u64,
     claim_id: Id,
 ) -> Result<Vec<Claimed>, Error> {
-    let eligible = Condition::all().add(due(now)).add(first_in_line());
+    let eligible = Condition::all().add(due(now)).add(first_in_line(now));
     let oldest = Query::select()
         .column(Column::Id)
         .from(Entity.table_ref())
@@ -194,17 +194,30 @@ pub async fn release(
 }
 
 /// Fails every pending row in `row`'s conversation that no live claim holds, dropping its
-/// body, so `row` can take its place; returns how many. A row in flight is left to finish.
+/// body, so `row` can take its place; returns how many.
+///
+/// A row a live claim holds keeps its claim and body, so a delivery under way still
+/// records as sent, but its deadline becomes `now`, so it is never sent on a retry and
+/// never holds `row` back.
 pub async fn supersede(
     db: &impl ConnectionTrait,
     row: &New,
     now: NaiveDateTime,
     error: &str,
 ) -> Result<u64, Error> {
+    let conversation = Condition::all()
+        .add(Column::State.eq(State::Pending))
+        .add(Column::SubjectKey.eq(row.subject_key.as_str()))
+        .add(Column::RecipientUserId.eq(row.recipient_user_id));
+    Entity::update_many()
+        .col_expr(Column::Deadline, Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
+        .filter(conversation.clone())
+        .filter(Column::LeaseUntil.gt(now))
+        .exec(db)
+        .await?;
     let superseded = finishing(now, State::Failed, Some(error))
-        .filter(Column::State.eq(State::Pending))
-        .filter(Column::SubjectKey.eq(row.subject_key.as_str()))
-        .filter(Column::RecipientUserId.eq(row.recipient_user_id))
+        .filter(conversation)
         .filter(unleased(now))
         .exec(db)
         .await?;
@@ -280,8 +293,9 @@ fn unleased(now: NaiveDateTime) -> Condition {
         .add(Column::LeaseUntil.lte(now))
 }
 
-/// No pending row ahead of this one in `ORDER` exists for the same subject and recipient.
-fn first_in_line() -> Condition {
+/// No pending row ahead of this one in `ORDER` exists for the same subject and recipient,
+/// apart from rows past their deadline at `now`, which fail at their next claim.
+fn first_in_line(now: NaiveDateTime) -> Condition {
     let older = Alias::new("older");
     let theirs = |column: Column| Expr::col((older.clone(), column));
     let ours = |column: Column| Expr::col((Entity, column));
@@ -292,6 +306,11 @@ fn first_in_line() -> Condition {
         .and_where(theirs(Column::SubjectKey).equals((Entity, Column::SubjectKey)))
         .and_where(theirs(Column::RecipientUserId).equals((Entity, Column::RecipientUserId)))
         .and_where(Expr::tuple(ORDER.map(theirs)).lt(Expr::tuple(ORDER.map(ours))))
+        .and_where(
+            theirs(Column::Deadline)
+                .is_null()
+                .or(theirs(Column::Deadline).gt(now)),
+        )
         .to_owned();
     Condition::all().add(Expr::exists(ahead).not())
 }

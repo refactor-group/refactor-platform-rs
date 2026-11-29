@@ -437,7 +437,7 @@ async fn a_token_email_never_waits_behind_its_users_other_emails() {
 }
 
 #[tokio::test]
-async fn replace_fails_the_older_unsent_email_and_leaves_one_in_flight() {
+async fn replace_fails_the_older_unsent_email_and_ends_the_deadline_of_one_in_flight() {
     within_time_limit(async {
         let db = database().await;
         let user = seed_user(&db).await;
@@ -467,16 +467,17 @@ async fn replace_fails_the_older_unsent_email_and_leaves_one_in_flight() {
         let txn = db.begin().await?;
         replace(
             &txn,
-            Envelope {
+            TokenEnvelope {
                 kind: "password_reset",
-                subject: Subject::Token(user, TokenPurpose::PasswordReset),
                 recipient_id: user,
+                purpose: TokenPurpose::PasswordReset,
                 email: outgoing_email("newer"),
+                deadline,
             },
-            Some(deadline),
         )
         .await?;
         txn.commit().await?;
+        let replaced = now..=Utc::now().naive_utc();
 
         let label = |row: &entity_api::email_outbox::Model| {
             row.request.as_ref().map(|request| {
@@ -491,29 +492,27 @@ async fn replace_fails_the_older_unsent_email_and_leaves_one_in_flight() {
         assert_eq!(
             stored
                 .iter()
-                .map(|row| (
-                    label(row),
-                    row.state,
-                    row.last_error.as_deref(),
-                    row.deadline
-                ))
+                .map(|row| (label(row), row.state, row.last_error.as_deref()))
                 .collect::<Vec<_>>(),
             [
-                (Some("in flight".to_string()), State::Pending, None, None),
-                (
-                    None,
-                    State::Failed,
-                    Some("superseded by a newer email"),
-                    None
-                ),
-                (Some("other".to_string()), State::Pending, None, None),
-                (
-                    Some("newer".to_string()),
-                    State::Pending,
-                    None,
-                    Some(deadline)
-                ),
+                (Some("in flight".to_string()), State::Pending, None),
+                (None, State::Failed, Some("superseded by a newer email")),
+                (Some("other".to_string()), State::Pending, None),
+                (Some("newer".to_string()), State::Pending, None),
             ]
+        );
+        assert!(
+            stored[0]
+                .deadline
+                .is_some_and(|ended| replaced.contains(&ended)),
+            "the one in flight is never sent after the newer one is written"
+        );
+        assert_eq!(
+            stored[1..]
+                .iter()
+                .map(|row| row.deadline)
+                .collect::<Vec<_>>(),
+            [None, None, Some(deadline)]
         );
         assert_eq!(stored[0].claim_id, Some(in_flight[0].claim_id));
         assert!(stored[1].finished_at.is_some() && stored[1].claim_id.is_none());

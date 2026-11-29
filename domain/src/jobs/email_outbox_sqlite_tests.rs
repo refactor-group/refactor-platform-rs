@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::email_outbox::{Model, New, State};
-use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, IntoActiveModel, Set, TransactionTrait};
 use serde_json::{json, Value};
 use service::config::Config;
 
 use super::*;
+use crate::email_outbox::{replace, Receipt, Subject, TokenEnvelope};
 use crate::test_utils::email_outbox::{only_row, outgoing_email, rows};
 use crate::test_utils::jobs::job_context;
 use crate::test_utils::sqlite::{database, seed_user, within_time_limit};
+use crate::token_purpose::TokenPurpose;
 
 /// A mailer that answers from a script and records every delivery.
 #[derive(Clone, Default)]
@@ -266,7 +268,7 @@ async fn a_retry_that_would_land_past_the_deadline_fails_now() {
             (
                 State::Failed,
                 None,
-                Some("deadline passed before it could be sent")
+                Some("would miss its deadline: 503 - down")
             )
         );
         assert_eq!(mailer.delivered().len(), 1, "it was tried once");
@@ -305,6 +307,75 @@ async fn a_newer_email_is_sent_after_the_older_one_finishes() {
             .await
             .iter()
             .all(|row| row.state == State::Sent));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_replaced_email_in_flight_never_holds_back_the_newer_one_or_goes_on_a_retry() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let ctx = job_context(db);
+        let reset = Subject::Token(user, TokenPurpose::PasswordReset).key();
+        let deadline = now() + TimeDelta::minutes(30);
+        store(&ctx, user, &reset, body("older"), Some(deadline), now()).await;
+        let policy = RetryPolicy::default();
+        let in_flight = email_outbox::claim(&*ctx.db, now(), policy.lease, 1, Id::new_v4())
+            .await
+            .expect("the claim runs");
+        let txn = ctx.db.begin().await.expect("the transaction begins");
+        replace(
+            &txn,
+            TokenEnvelope {
+                kind: "password_reset",
+                recipient_id: user,
+                purpose: TokenPurpose::PasswordReset,
+                email: outgoing_email("newer"),
+                deadline,
+            },
+        )
+        .await
+        .expect("the newer email is written");
+        txn.commit().await.expect("the transaction commits");
+        let mailer = Scripted::answering([Receipt::Accepted]);
+        let sweep = sending(&mailer);
+
+        assert_eq!(
+            tick(&sweep, &ctx).await,
+            (1, 1),
+            "the newer one goes at once"
+        );
+        assert!(
+            email_outbox::release(&*ctx.db, &in_flight[0], now(), now(), "503 - down")
+                .await
+                .expect("the release runs")
+        );
+        assert_eq!(
+            tick(&sweep, &ctx).await,
+            (0, 1),
+            "the older one fails unsent"
+        );
+
+        let labels: Vec<_> = mailer
+            .delivered()
+            .iter()
+            .map(|(_, email)| email.subject.clone())
+            .collect();
+        assert_eq!(labels, ["newer"]);
+        let older = rows(&*ctx.db)
+            .await
+            .into_iter()
+            .find(|row| row.id == in_flight[0].id)
+            .expect("the older row is kept");
+        assert_eq!(
+            (older.state, older.request, older.last_error.as_deref()),
+            (
+                State::Failed,
+                None,
+                Some("deadline passed before it could be sent")
+            )
+        );
     })
     .await;
 }

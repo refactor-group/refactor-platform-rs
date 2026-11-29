@@ -16,13 +16,16 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/throttling.md`.
 - A row expires at the earlier of `created_at + 20h` and its `deadline`. A claimed row past
   its deadline is failed without a delivery: `state` `failed`, `request` NULL, `last_error`
   `deadline passed before it could be sent`, and an ERROR log line containing
-  `passed its deadline after`. A row past the 20-hour cutoff keeps its own text,
+  `cannot meet its deadline after`. A row past the 20-hour cutoff keeps its own text,
   `expired before it could be sent`, and its own log line, `expired after`.
-- A delivery the provider asks to retry is failed at once, with the same deadline text,
-  when its next attempt would land at or past the deadline.
+- A delivery the provider asks to retry is failed at once when its next attempt would land
+  at or past the deadline: `last_error` `would miss its deadline: ` followed by the
+  provider's error, and an ERROR log line containing `cannot meet its deadline after`.
 - A token-conversation row never waits behind the same user's `user/{id}` rows.
 - `replace` fails every pending row in its conversation that no live lease holds
-  (`last_error` `superseded by a newer email`, body cleared), then writes the new row.
+  (`last_error` `superseded by a newer email`, body cleared), sets the deadline of each
+  leased one to now, then writes the new row. The new row is claimable at once, and a
+  leased older row released for a retry fails unsent at its next claim.
 - The CHECK `email_outbox_request_only_while_pending` requires `request` to be non-NULL
   exactly when `state` is `pending`.
 - A row with no deadline behaves exactly as before.
@@ -121,8 +124,8 @@ Insert a row in `user/<user>/password_reset` labelled `too late`, with `not_befo
 - **Expect** within about a second: `state` `failed`, `request` NULL, `finished_at` set,
   `last_error` `deadline passed before it could be sent`.
 - **Expect** no capture for `too late` in `/tmp/resend_capture.jsonl`.
-- **Expect** a log line `[email-outbox] manual_test email <id> passed its deadline after 0
-  attempt(s) and will not be sent` at ERROR.
+- **Expect** a log line `[email-outbox] manual_test email <id> cannot meet its deadline after
+  0 attempt(s) and will not be sent` at ERROR.
 
 ### 2. A retry that would land past the deadline fails at once
 
@@ -132,10 +135,10 @@ is 30 seconds, so a retry could only come after the deadline.
 
 - **Expect** one capture for `short-lived`.
 - **Expect** the row `failed` with `request` NULL and `last_error`
-  `deadline passed before it could be sent` straight away, not `pending` with a later
-  `not_before`.
-- **Expect** a log line containing `passed its deadline after 1 attempt(s) and will not be
-  sent:` followed by the mock's error, and no `will be retried` line for it.
+  `would miss its deadline: ` followed by the mock's error straight away, not `pending`
+  with a later `not_before`.
+- **Expect** a log line containing `cannot meet its deadline after 1 attempt(s) and will not
+  be sent:` followed by the mock's error, and no `will be retried` line for it.
 
 `rm /tmp/resend_fail` afterwards.
 
@@ -152,7 +155,8 @@ one in `user/<user>/password_reset` labelled `reset`, both due now with no deadl
 ### 4. Supersede
 
 No route calls `replace` yet, so it cannot be driven from the API. Its behavior is covered
-by `domain/src/email_outbox_sqlite_tests.rs::replace_fails_the_older_unsent_email_and_leaves_one_in_flight`.
+by `domain/src/email_outbox_sqlite_tests.rs::replace_fails_the_older_unsent_email_and_ends_the_deadline_of_one_in_flight`
+and `domain/src/jobs/email_outbox_sqlite_tests.rs::a_replaced_email_in_flight_never_holds_back_the_newer_one_or_goes_on_a_retry`.
 When the first sender moves onto it (a password reset requested twice, say), its end state
 reads back as:
 
@@ -166,8 +170,11 @@ ORDER BY created_at;
 
 - **Expect** every older row that was not mid-send `failed`, `body_cleared` true,
   `last_error` `superseded by a newer email`.
-- **Expect** an older row that was mid-send (leased) left as it was, and the newest row
-  `pending` with its deadline, delivered after the in-flight one finishes.
+- **Expect** an older row that was mid-send (leased) to keep its body and claim, with its
+  `deadline` set to the moment of the replace: `sent` if that delivery succeeded, and if it
+  was released for a retry, `failed` unsent at its next claim with `last_error`
+  `deadline passed before it could be sent` and `body_cleared` true.
+- **Expect** the newest row delivered at once, not waiting behind the in-flight one.
 
 ### 5. The CHECK refuses a finished row that keeps its body
 
@@ -198,7 +205,7 @@ no deadline.
   NULL.
 - Insert one more row labelled `old`, `created_at` 21 hours ago, due now, no deadline.
   **Expect** `failed`, `last_error` `expired before it could be sent`, and a log line
-  `expired after 0 attempt(s)`, never `passed its deadline`.
+  `expired after 0 attempt(s)`, never `cannot meet its deadline`.
 
 ### 7. The magic-link routes answer 429 past the per-IP burst
 

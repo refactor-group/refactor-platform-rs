@@ -130,8 +130,8 @@ fn a_retry_that_cannot_come_before_the_deadline_fails_now() {
 
     assert_eq!(
         settle(&retry(), 2, Some(now + wait), now, &policy()),
-        Transition::Fail("deadline passed before it could be sent".into()),
-        "a retry due exactly at the deadline is too late"
+        Transition::MissedDeadline("503".into()),
+        "a retry due exactly at the deadline is too late, and keeps the provider's error"
     );
     assert_eq!(
         settle(
@@ -174,8 +174,8 @@ fn keys_and_subjects_have_stable_forms() {
         "user/00000000-0000-0000-0000-000000000000/password_reset"
     );
     assert_eq!(
-        Subject::Token(id, TokenPurpose::AccountSetup).key(),
-        "user/00000000-0000-0000-0000-000000000000/account_setup"
+        Subject::Token(id, TokenPurpose::Setup).key(),
+        "user/00000000-0000-0000-0000-000000000000/setup"
     );
 }
 

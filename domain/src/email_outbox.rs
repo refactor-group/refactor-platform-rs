@@ -20,6 +20,7 @@ use sea_orm::DatabaseTransaction;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::token_purpose::TokenPurpose;
 use crate::Id;
 
 /// An address, with the name shown beside it when there is one.
@@ -89,30 +90,13 @@ pub enum Subject {
     Token(Id, TokenPurpose),
 }
 
-/// What an expiring link in an email lets its reader do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenPurpose {
-    PasswordReset,
-    AccountSetup,
-}
-
 impl Subject {
     /// The stored form of this subject.
     pub fn key(&self) -> String {
         match self {
             Subject::CoachingRelationship(id) => format!("coaching_relationship/{id}"),
             Subject::User(id) => format!("user/{id}"),
-            Subject::Token(id, purpose) => format!("user/{id}/{}", purpose.key()),
-        }
-    }
-}
-
-impl TokenPurpose {
-    /// The stored form of this purpose.
-    fn key(self) -> &'static str {
-        match self {
-            TokenPurpose::PasswordReset => "password_reset",
-            TokenPurpose::AccountSetup => "account_setup",
+            Subject::Token(id, purpose) => format!("user/{id}/{purpose}"),
         }
     }
 }
@@ -141,6 +125,36 @@ impl TryFrom<Envelope> for New {
     }
 }
 
+/// A rendered email carrying one user's expiring link, with when that link expires.
+#[derive(Debug)]
+pub struct TokenEnvelope {
+    /// Stable notification name, for logs and audit.
+    pub kind: &'static str,
+    pub recipient_id: Id,
+    /// What the link lets its reader do.
+    pub purpose: TokenPurpose,
+    pub email: OutgoingEmail,
+    /// When the link expires, naive UTC; the email is never sent after it.
+    pub deadline: NaiveDateTime,
+}
+
+impl TryFrom<TokenEnvelope> for New {
+    type Error = Error;
+
+    fn try_from(envelope: TokenEnvelope) -> Result<Self, Error> {
+        let row = New::try_from(Envelope {
+            kind: envelope.kind,
+            subject: Subject::Token(envelope.recipient_id, envelope.purpose),
+            recipient_id: envelope.recipient_id,
+            email: envelope.email,
+        })?;
+        Ok(New {
+            deadline: Some(envelope.deadline),
+            ..row
+        })
+    }
+}
+
 /// Writes `envelopes` to the outbox on `txn`, in order; returns how many were written.
 ///
 /// Takes the transaction that makes the change the emails announce, so the rows commit or
@@ -163,21 +177,15 @@ pub async fn enqueue(
 /// What a row an email replaced is failed with.
 const SUPERSEDED: &str = "superseded by a newer email";
 
-/// Writes `envelope` to the outbox on `txn` under `deadline`, failing every older email in
-/// its conversation that has not gone out yet.
+/// Writes `envelope` to the outbox on `txn` in its [`Subject::Token`] conversation, failing
+/// every older email there that has not gone out yet.
 ///
-/// For an email whose link a newer one makes useless, in a [`Subject::Token`] conversation.
-/// An older email already being sent is left to finish, and this one waits behind it. Locks
-/// the conversation as [`enqueue`] does, so take it after the change's own writes.
-pub async fn replace(
-    txn: &DatabaseTransaction,
-    envelope: Envelope,
-    deadline: Option<NaiveDateTime>,
-) -> Result<(), Error> {
-    let row = New {
-        deadline,
-        ..New::try_from(envelope)?
-    };
+/// For an email whose link a newer one makes useless. An older email already being sent
+/// finishes if it can, but its deadline becomes now, so it is never sent on a retry and
+/// this one is sent at once. Locks the conversation as [`enqueue`] does, so take it after
+/// the change's own writes.
+pub async fn replace(txn: &DatabaseTransaction, envelope: TokenEnvelope) -> Result<(), Error> {
+    let row = New::try_from(envelope)?;
     email_outbox::lock_conversations(txn, slice::from_ref(&row)).await?;
     let now = Utc::now().naive_utc();
     email_outbox::supersede(txn, &row, now, SUPERSEDED).await?;
@@ -220,6 +228,9 @@ pub enum Transition {
         error: String,
     },
     Fail(String),
+    /// Failed, since its retry could not come before its deadline; carries the provider's
+    /// error.
+    MissedDeadline(String),
 }
 
 /// Why a row is failed without another attempt.
@@ -312,7 +323,7 @@ pub fn settle(
         Receipt::Retry { after, error } => {
             let not_before = now + policy.backoff(attempts, *after);
             if deadline.is_some_and(|deadline| not_before >= deadline) {
-                Transition::Fail(Lapse::PastDeadline.reason().to_string())
+                Transition::MissedDeadline(error.clone())
             } else {
                 Transition::Retry {
                     not_before,

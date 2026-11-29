@@ -18,7 +18,7 @@ a sender has moved, it still sends through a Resend-hosted template.
 | **Safe with many replicas.** | Rows are claimed with `FOR UPDATE SKIP LOCKED` and every state change is conditional on the caller still holding the claim. |
 | **Ordered per conversation.** | A row is not claimed while an older pending row exists for the same subject and recipient. Writers to one conversation are serialized by a transaction-scoped advisory lock taken before the rows are stamped, so rows are ordered by commit, assuming replica clocks are NTP-synced. |
 | **Never outlives the key window.** | Resend remembers a key for 24 hours. A row older than 20 hours is failed without an attempt, so a late retry can never become a duplicate. |
-| **Never sends a dead link.** | A row written with a deadline is failed unsent once the deadline passes, and a newer email in its token conversation fails the older unsent one. |
+| **Never sends a dead link.** | A row written with a deadline is failed unsent once the deadline passes, and a newer email in its token conversation fails the older unsent one and ends the deadline of one in flight. |
 | **A render error never undoes the user's action.** | Senders render before enqueueing and log and skip a render or configuration failure. Only the insert itself can fail the caller's transaction. |
 | **Requests never wait on Resend.** | Requests only insert rows. |
 
@@ -62,7 +62,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}/{purpose}` for an email carrying an expiring link (`password_reset`, `account_setup`), `user/{id}` otherwise. |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}/{purpose}` for an email carrying an expiring link (`setup`, `password_reset`), `user/{id}` otherwise. |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
 | `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Present exactly while the row is pending (CHECK `email_outbox_request_only_while_pending`). |
@@ -108,9 +108,10 @@ pending (unclaimed) ──replaced by a newer email in its conversation──▶
 - **Rejected**: any other 4xx. Logged at ERROR. A failed row no longer blocks later rows.
 - **Lapsed**: a claimed row past the earlier of its 20-hour cutoff and its deadline is failed
   without an attempt, with "expired before it could be sent" or "deadline passed before it
-  could be sent", logged at ERROR as "expired after" or "passed its deadline after". So a
-  deadline already past at enqueue fails at the first claim. A retry whose next attempt
-  would come at or past the deadline is failed at once the same way.
+  could be sent", logged at ERROR as "expired after" or "cannot meet its deadline after". So
+  a deadline already past at enqueue fails at the first claim. A retry whose next attempt
+  would come at or past the deadline is failed at once with "would miss its deadline: "
+  and the provider's error, logged at ERROR as "cannot meet its deadline after" too.
 
 ### Deadlines and token conversations
 
@@ -119,10 +120,13 @@ An email carrying a link whose token expires is written with `email_outbox::repl
 that purpose (`Subject::Token`). That conversation never waits behind the user's other
 emails, so a stuck reminder cannot hold up a password reset. `replace` takes the
 conversation lock, fails every pending row in it that no live lease holds ("superseded by
-a newer email", body cleared), then writes the new row, so a second reset leaves only the
-newest link deliverable. A row already in flight is left to finish, and the new one waits
-behind it. A deadline is not a priority or a send time: every other email leaves it unset
-and is bounded by the 20-hour cutoff alone.
+a newer email", body cleared), sets the deadline of each leased one to now, then writes the
+new row, so a second reset leaves only the newest link deliverable. A row already in flight
+keeps its claim and body, so a delivery under way still records as sent; if it is released
+for a retry instead, it fails unsent at its next claim. A pending row past its deadline
+never holds back the rows behind it, so the new one is sent at once. A deadline is not a
+priority or a send time: every other email leaves it unset and is bounded by the 20-hour
+cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff
 30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days. The sweep polls
@@ -145,8 +149,8 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
 | Layer | What |
 |---|---|
 | `entity::email_outbox` | The row. |
-| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `supersede`, `purge`: one statement each, every transition filtered by the held claim, or for `supersede` by no live claim. |
-| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `replace` (enqueue under a deadline, superseding the conversation's unsent rows), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
+| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows and setting its leased ones' deadline to now. |
+| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `configured` logs a provider that fails to build and reads it as none. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |
 | `domain::jobs::email_outbox` | The sweep and the purge, composed from a `Mailer` and a `RetryPolicy`. |
