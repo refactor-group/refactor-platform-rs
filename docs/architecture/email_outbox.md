@@ -18,6 +18,7 @@ a sender has moved, it still sends through a Resend-hosted template.
 | **Safe with many replicas.** | Rows are claimed with `FOR UPDATE SKIP LOCKED` and every state change is conditional on the caller still holding the claim. |
 | **Ordered per conversation.** | A row is not claimed while an older pending row exists for the same subject and recipient. Writers to one conversation are serialized by a transaction-scoped advisory lock taken before the rows are stamped, so rows are ordered by commit, assuming replica clocks are NTP-synced. |
 | **Never outlives the key window.** | Resend remembers a key for 24 hours. A row older than 20 hours is failed without an attempt, so a late retry can never become a duplicate. |
+| **Never sends a dead link.** | A row written with a deadline is failed unsent once the deadline passes, and a newer email in its token conversation fails the older unsent one. |
 | **A render error never undoes the user's action.** | Senders render before enqueueing and log and skip a render or configuration failure. Only the insert itself can fail the caller's transaction. |
 | **Requests never wait on Resend.** | Requests only insert rows. |
 
@@ -61,18 +62,20 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}` otherwise. |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}/{purpose}` for an email carrying an expiring link (`password_reset`, `account_setup`), `user/{id}` otherwise. |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
-| `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Cleared when the row finishes. |
+| `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Present exactly while the row is pending (CHECK `email_outbox_request_only_while_pending`). |
 | `state` text | `pending`, `sent` or `failed` (CHECK constraint, not a Postgres enum). |
 | `attempts` smallint | Attempts so far. |
 | `not_before` timestamp | Earliest next attempt. |
+| `deadline` timestamp null | When sending stops being worth it, such as when the email's link expires. Unset for every other email. |
 | `claim_id` uuid null, `lease_until` timestamp null | The current claim and when it lapses. |
 | `last_error` text null | Last failure as Resend described it. Never the body. |
 | `created_at`, `updated_at`, `finished_at` | `finished_at` is set when the row becomes `sent` or `failed`. |
 
-Pending rows are ordered by `(created_at, position, id)`. Partial indexes on pending rows
+Timestamps the sweep compares (`not_before`, `lease_until`, `deadline`) are naive UTC
+`TIMESTAMP`s written from the app clock. Pending rows are ordered by `(created_at, position, id)`. Partial indexes on pending rows
 serve the claim and the ordering check; a partial index on finished rows' `finished_at`
 serves the purge.
 
@@ -80,14 +83,17 @@ serves the purge.
 
 Bodies hold addresses, names, meeting links, session details and, for welcome and
 password-reset emails, sign-in links. So a body is cleared the moment its row finishes,
-finished rows are deleted after 7 days, and bodies are never logged.
+which the CHECK enforces, finished rows are deleted after 7 days, and bodies are never
+logged. A link-carrying email's body is also cleared once its deadline passes or a newer
+email replaces it, so a live link is never stored past its token's expiry.
 
 ## Lifecycle
 
 ```
 pending ──claim──▶ claimed ──Accepted──▶ sent
-   ▲                  │  ├──Rejected──▶ failed
-   └──Retry(backoff)──┘  └──older than 20h──▶ failed (no attempt)
+   ▲                  │  ├──Rejected, or a Retry due at or past the deadline──▶ failed
+   └──Retry(backoff)──┘  └──older than 20h or past its deadline──▶ failed (no attempt)
+pending (unclaimed) ──replaced by a newer email in its conversation──▶ failed
 ```
 
 - **Claim**, one statement: pending rows whose `not_before` has passed, whose lease is free
@@ -100,6 +106,23 @@ pending ──claim──▶ claimed ──Accepted──▶ sent
   `concurrent_idempotent_requests`. The next attempt waits for the backoff or Resend's
   `Retry-After`, whichever is longer.
 - **Rejected**: any other 4xx. Logged at ERROR. A failed row no longer blocks later rows.
+- **Lapsed**: a claimed row past the earlier of its 20-hour cutoff and its deadline is failed
+  without an attempt, with "expired before it could be sent" or "deadline passed before it
+  could be sent", logged at ERROR as "expired after" or "passed its deadline after". So a
+  deadline already past at enqueue fails at the first claim. A retry whose next attempt
+  would come at or past the deadline is failed at once the same way.
+
+### Deadlines and token conversations
+
+An email carrying a link whose token expires is written with `email_outbox::replace`, not
+`enqueue`, with the token's expiry as its deadline, in the user's token conversation for
+that purpose (`Subject::Token`). That conversation never waits behind the user's other
+emails, so a stuck reminder cannot hold up a password reset. `replace` takes the
+conversation lock, fails every pending row in it that no live lease holds ("superseded by
+a newer email", body cleared), then writes the new row, so a second reset leaves only the
+newest link deliverable. A row already in flight is left to finish, and the new one waits
+behind it. A deadline is not a priority or a send time: every other email leaves it unset
+and is bounded by the 20-hour cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff
 30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days. The sweep polls
@@ -122,8 +145,8 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
 | Layer | What |
 |---|---|
 | `entity::email_outbox` | The row. |
-| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. |
-| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, the `Mailer` trait and its `Receipt`, `RetryPolicy` and the pure `settle`, which maps a receipt to the row's next state. |
+| `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `supersede`, `purge`: one statement each, every transition filtered by the held claim, or for `supersede` by no live claim. |
+| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `replace` (enqueue under a deadline, superseding the conversation's unsent rows), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `configured` logs a provider that fails to build and reads it as none. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |
 | `domain::jobs::email_outbox` | The sweep and the purge, composed from a `Mailer` and a `RetryPolicy`. |
@@ -141,6 +164,8 @@ fails to build. Elsewhere the sweep warns once at startup and fails each due row
    (scheduled, rescheduled and cancelled), the action-assigned email, the session
    reminder and the added-to-organization email have moved. A session
    or series invite resent on request is composed the same way but handed to the `Mailer`
-   directly, since its endpoint still reports whether it was delivered.
+   directly, since its endpoint still reports whether it was delivered. The outbox has
+   deadlines, token conversations and `replace` ready for the welcome and password-reset
+   emails, which have not moved yet.
 3. Once every sender has moved, `gateway::resend::Client::send_email` and the template
    path are removed, and the outbox is the only way email leaves.

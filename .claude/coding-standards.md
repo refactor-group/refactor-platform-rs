@@ -335,6 +335,15 @@ insert_new(&txn, items).await?;
 txn.commit().await?;  // Rolls back automatically if we never reach here
 ```
 
+### Outbox Emails
+
+New and moved senders write their emails through `domain::email_outbox`; see `docs/architecture/email_outbox.md` for the details.
+
+- Write the email in the transaction that makes the change it announces, after that change's own writes, since the conversation lock is taken last. Load everything the email names before the transaction begins; never read through the pool inside it.
+- Pick the `Subject` by conversation: `CoachingRelationship` for session and series emails, `User` for any other email to one person, `Token` for an email carrying an expiring link.
+- Set a deadline only when there is a known instant after which delivering the email is worse than not delivering it, chiefly a link whose token expires; set it to that expiry. Leave it unset for every email that still informs when late, which the outbox's max age bounds. A deadline is not a priority or a send time.
+- Write an email with a deadline with `email_outbox::replace` in its `Token` conversation, so a newer token's email replaces the older unsent one. Use `enqueue` for everything else.
+
 ## Module Organization
 
 ### Layer Responsibilities

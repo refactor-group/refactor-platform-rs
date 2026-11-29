@@ -138,11 +138,11 @@ The wiring lives in [`web::lib::init_server`](../../web/src/lib.rs); the inline 
 | Endpoint group | Policy | Layer attached |
 |---|---|---|
 | `/password-reset/*` | `AUTH_ENDPOINT` | [`web::router::password_reset_routes`](../../web/src/router.rs) |
+| `/magic-link/*` | `AUTH_ENDPOINT` | [`web::router::magic_link_routes`](../../web/src/router.rs) |
 | `/health/ready` | `HEALTH_ENDPOINT` | [`web::router::health_routes`](../../web/src/router.rs) |
 
 Future candidates (not yet throttled — add when they ship):
 
-- `/magic-link/*` — same threat profile as password-reset (unauthenticated, email-issuing). The reason it's not throttled today is grandfathered; a follow-up should add `AUTH_ENDPOINT` throttling.
 - `/login` — once we implement signup or login lockout / brute-force protection.
 
 ## Adding throttling to a new endpoint

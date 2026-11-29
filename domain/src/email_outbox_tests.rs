@@ -15,6 +15,13 @@ fn policy() -> RetryPolicy {
     RetryPolicy::default()
 }
 
+fn retry() -> Receipt {
+    Receipt::Retry {
+        after: None,
+        error: "503".into(),
+    }
+}
+
 #[test]
 fn backoff_doubles_from_the_base_up_to_the_cap() {
     let waits: Vec<_> = [1, 2, 3, 7, 8, i16::MAX]
@@ -53,14 +60,45 @@ fn backoff_waits_for_retry_after_only_when_it_is_longer() {
 }
 
 #[test]
-fn a_row_expires_at_the_max_age() {
+fn a_row_without_a_deadline_expires_at_the_max_age() {
     let created = at(0);
+    let aged = created + TimeDelta::hours(20);
 
-    assert!(!policy().is_expired(
-        created,
-        created + TimeDelta::hours(20) - TimeDelta::seconds(1)
-    ));
-    assert!(policy().is_expired(created, created + TimeDelta::hours(20)));
+    assert_eq!(
+        policy().lapsed(created, None, aged - TimeDelta::seconds(1)),
+        None
+    );
+    assert_eq!(policy().lapsed(created, None, aged), Some(Lapse::Expired));
+}
+
+#[test]
+fn a_row_expires_at_the_earlier_of_its_deadline_and_the_max_age() {
+    let created = at(0);
+    let aged = created + TimeDelta::hours(20);
+    let soon = created + TimeDelta::minutes(30);
+
+    assert_eq!(
+        policy().lapsed(created, Some(soon), soon - TimeDelta::seconds(1)),
+        None
+    );
+    assert_eq!(
+        policy().lapsed(created, Some(soon), soon),
+        Some(Lapse::PastDeadline),
+        "a deadline before the max age ends it first"
+    );
+    assert_eq!(
+        policy().lapsed(created, Some(aged + TimeDelta::hours(52)), aged),
+        Some(Lapse::Expired),
+        "a deadline after the max age does not extend it"
+    );
+    assert_eq!(
+        policy().lapsed(
+            created,
+            Some(aged + TimeDelta::hours(52)),
+            aged - TimeDelta::seconds(1)
+        ),
+        None
+    );
 }
 
 #[test]
@@ -68,27 +106,50 @@ fn settle_maps_each_receipt_to_the_rows_next_state() {
     let now = at(12);
 
     assert_eq!(
-        settle(&Receipt::Accepted, 1, now, &policy()),
+        settle(&Receipt::Accepted, 1, None, now, &policy()),
         Transition::Sent
     );
     assert_eq!(
-        settle(
-            &Receipt::Retry {
-                after: None,
-                error: "503".into()
-            },
-            2,
-            now,
-            &policy()
-        ),
+        settle(&retry(), 2, None, now, &policy()),
         Transition::Retry {
             not_before: now + TimeDelta::seconds(60),
             error: "503".into()
         }
     );
     assert_eq!(
-        settle(&Receipt::Rejected("422".into()), 1, now, &policy()),
+        settle(&Receipt::Rejected("422".into()), 1, None, now, &policy()),
         Transition::Fail("422".into())
+    );
+}
+
+#[test]
+fn a_retry_that_cannot_come_before_the_deadline_fails_now() {
+    let now = at(12);
+    // The second attempt's backoff is 60 seconds.
+    let wait = TimeDelta::seconds(60);
+
+    assert_eq!(
+        settle(&retry(), 2, Some(now + wait), now, &policy()),
+        Transition::Fail("deadline passed before it could be sent".into()),
+        "a retry due exactly at the deadline is too late"
+    );
+    assert_eq!(
+        settle(
+            &retry(),
+            2,
+            Some(now + wait + TimeDelta::seconds(1)),
+            now,
+            &policy()
+        ),
+        Transition::Retry {
+            not_before: now + wait,
+            error: "503".into()
+        }
+    );
+    assert_eq!(
+        settle(&Receipt::Accepted, 2, Some(now), now, &policy()),
+        Transition::Sent,
+        "an accepted email was sent whatever its deadline"
     );
 }
 
@@ -107,6 +168,14 @@ fn keys_and_subjects_have_stable_forms() {
     assert_eq!(
         Subject::User(id).key(),
         "user/00000000-0000-0000-0000-000000000000"
+    );
+    assert_eq!(
+        Subject::Token(id, TokenPurpose::PasswordReset).key(),
+        "user/00000000-0000-0000-0000-000000000000/password_reset"
+    );
+    assert_eq!(
+        Subject::Token(id, TokenPurpose::AccountSetup).key(),
+        "user/00000000-0000-0000-0000-000000000000/account_setup"
     );
 }
 

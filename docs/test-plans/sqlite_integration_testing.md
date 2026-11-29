@@ -271,7 +271,13 @@ extractor cannot break one.
   accepted email sent, retries under the same key after its backoff, fails a rejected or
   expired one, fails one whose stored email no longer parses, drains rows unsent without a
   mailer, and sends a held-back email once the
-  older one finishes. Rows stamped at the same instant are ordered by id.
+  older one finishes. Rows stamped at the same instant are ordered by id. A row past its
+  deadline fails unsent with its body cleared and the deadline error, and a retry that would
+  land past the deadline fails at once. A token-conversation row is claimed while the same
+  user's own conversation is held back by a stuck row. `replace` fails the conversation's
+  older unclaimed row, clearing its body, leaves a claimed one alone, and touches no other
+  conversation. The CHECK that a body exists exactly while a row is pending lives only in
+  the migration, so this tier cannot exercise it; the manual plan does.
 - **The coaching session image purge**, below.
 
 ### The coaching session image purge

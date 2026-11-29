@@ -1,7 +1,7 @@
 //! Which outbox rows a claim takes and what each transition leaves behind, against a real
 //! SQL engine.
 
-use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
+use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use entity_api::email_outbox::{self, Claimed, New, State};
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use serde_json::json;
@@ -24,6 +24,7 @@ fn new(subject: &str, recipient: Id, label: &str) -> New {
         subject_key: subject.to_string(),
         recipient_user_id: recipient,
         request: json!({ "label": label }),
+        deadline: None,
     }
 }
 
@@ -409,4 +410,115 @@ async fn purge_deletes_only_rows_finished_before_the_cutoff() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_token_email_never_waits_behind_its_users_other_emails() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let theirs = Subject::User(user).key();
+        let reset = Subject::Token(user, TokenPurpose::PasswordReset).key();
+        write(&db, vec![new(&theirs, user, "stuck")], at(1)).await;
+        let stuck = claim(&db, at(2), 10).await;
+        email_outbox::release(&db, &stuck[0], at(2), at(59), "503")
+            .await
+            .expect("it is released");
+        write(&db, vec![new(&theirs, user, "behind")], at(3)).await;
+        write(&db, vec![new(&reset, user, "reset")], at(4)).await;
+
+        assert_eq!(
+            claim_labels(&db, at(5), 10).await,
+            ["reset"],
+            "the user's stuck email holds back only their own conversation"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replace_fails_the_older_unsent_email_and_leaves_one_in_flight() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let reset = Subject::Token(user, TokenPurpose::PasswordReset).key();
+        let now = Utc::now().naive_utc();
+        write(
+            &db,
+            vec![new(&reset, user, "in flight")],
+            now - TimeDelta::minutes(3),
+        )
+        .await;
+        write(
+            &db,
+            vec![new(&reset, user, "unsent")],
+            now - TimeDelta::minutes(2),
+        )
+        .await;
+        let in_flight = claim(&db, now - TimeDelta::minutes(1), 10).await;
+        write(
+            &db,
+            vec![new(&Subject::User(user).key(), user, "other")],
+            now - TimeDelta::seconds(30),
+        )
+        .await;
+        let deadline = now + TimeDelta::minutes(30);
+
+        let txn = db.begin().await?;
+        replace(
+            &txn,
+            Envelope {
+                kind: "password_reset",
+                subject: Subject::Token(user, TokenPurpose::PasswordReset),
+                recipient_id: user,
+                email: outgoing_email("newer"),
+            },
+            Some(deadline),
+        )
+        .await?;
+        txn.commit().await?;
+
+        let label = |row: &entity_api::email_outbox::Model| {
+            row.request.as_ref().map(|request| {
+                request["label"]
+                    .as_str()
+                    .or(request["subject"].as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            })
+        };
+        let stored = rows(&db).await;
+        assert_eq!(
+            stored
+                .iter()
+                .map(|row| (
+                    label(row),
+                    row.state,
+                    row.last_error.as_deref(),
+                    row.deadline
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Some("in flight".to_string()), State::Pending, None, None),
+                (
+                    None,
+                    State::Failed,
+                    Some("superseded by a newer email"),
+                    None
+                ),
+                (Some("other".to_string()), State::Pending, None, None),
+                (
+                    Some("newer".to_string()),
+                    State::Pending,
+                    None,
+                    Some(deadline)
+                ),
+            ]
+        );
+        assert_eq!(stored[0].claim_id, Some(in_flight[0].claim_id));
+        assert!(stored[1].finished_at.is_some() && stored[1].claim_id.is_none());
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+    .await
+    .expect("the test runs");
 }
