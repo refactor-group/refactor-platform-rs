@@ -18,7 +18,9 @@ use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
-use crate::test_utils::sqlite::read_back::take_outbox_addressees;
+use crate::test_utils::sqlite::read_back::{
+    series_state, session_ical_sequence, take_outbox_addressees,
+};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_membership, seed_organization,
     seed_topic, seed_user, within_time_limit,
@@ -819,14 +821,6 @@ async fn is_pending(db: &DatabaseConnection, session_id: Id) -> bool {
         .is_some()
 }
 
-async fn session_by_id(db: &DatabaseConnection, id: Id) -> coaching_sessions::Model {
-    coaching_sessions::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .expect("the session reads")
-        .expect("the session exists")
-}
-
 /// MAIL-04: a session resend skips a coach holding no role. The router refuses that coach,
 /// so only a call made here reaches the member filter.
 #[tokio::test]
@@ -887,7 +881,9 @@ async fn a_session_resend_writes_both_invites_and_settles_its_reschedule() {
 
             let rows = outbox(&db).await;
             assert_eq!(rows.len(), 2, "{rows:?}");
-            let sequence = session_by_id(&db, session.id).await.ical_sequence;
+            let sequence = session_ical_sequence(&db, session.id)
+                .await
+                .expect("the session is kept");
             assert_eq!(sequence, session.ical_sequence + 1);
             for (_, email) in &rows {
                 let invite = calendar_part(email);
@@ -927,17 +923,12 @@ async fn a_series_resend_writes_both_invites_and_settles_each_reschedule() {
                 (seeded.coach.email.clone(), "series_scheduled".to_string()),
             ]
         );
-        let bumped = series_entity::Entity::find_by_id(series.id)
-            .one(&db)
+        let (_, bumped, _) = series_state(&db, series.id)
             .await
-            .expect("the series reads")
-            .expect("the series exists");
-        assert_eq!(bumped.ical_sequence, series.ical_sequence + 1);
+            .expect("the series is kept");
+        assert_eq!(bumped, series.ical_sequence + 1);
         for session in &sessions {
-            assert_eq!(
-                session_by_id(&db, session.id).await.ical_sequence,
-                bumped.ical_sequence
-            );
+            assert_eq!(session_ical_sequence(&db, session.id).await, Some(bumped));
             assert!(!is_pending(&db, session.id).await);
         }
     })
@@ -963,7 +954,7 @@ async fn a_resend_without_an_email_provider_bumps_and_writes_nothing() {
         }
         assert!(outbox(&db).await.is_empty());
         for session in sessions.iter().chain([&seeded.session]) {
-            assert_eq!(session_by_id(&db, session.id).await.ical_sequence, 0);
+            assert_eq!(session_ical_sequence(&db, session.id).await, Some(0));
         }
     })
     .await;

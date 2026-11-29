@@ -27,6 +27,7 @@ use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
 use entity_api::{coaching_session_pending_invite, coaching_session_series};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::TryFutureExt;
 use log::{debug, warn};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
@@ -911,7 +912,31 @@ async fn record_following_notice(
     let at = chrono::Utc::now().into();
     let notices: Vec<_> = moved.iter().map(|session| (session.id, at)).collect();
     entity_api::coaching_session_notice::stamp_many(txn, &notices, written).await?;
-    coaching_session::settle_told(txn, relationship, reach, written, moved).await
+    settle_told(txn, relationship, reach, written, moved).await
+}
+
+/// Settles on `txn` the pending reschedule of each of `sessions`, as the transaction holds them,
+/// that an email written to `written` told everyone it owed: everyone but its schedule owner
+/// still in `reach`, since someone who left is owed nothing. Any other is left for the sweep's
+/// own email.
+async fn settle_told(
+    txn: &impl ConnectionTrait,
+    relationship: &coaching_relationships::Model,
+    reach: &[Id],
+    written: &[Id],
+    sessions: &[coaching_sessions::Model],
+) -> Result<(), Error> {
+    let told = emails::Delivered::of_written(relationship, reach, written);
+    stream::iter(
+        sessions
+            .iter()
+            .filter(|session| told.settles(relationship, session.scheduled_by_user_id)),
+    )
+    .map(Ok)
+    .try_for_each(|session| {
+        entity_api::coaching_session_pending_reschedule::clear(txn, session.id).map_err(Error::from)
+    })
+    .await
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
@@ -1029,7 +1054,9 @@ pub(crate) async fn resend_invite(
     };
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    invite.enqueue(&txn, series_id).await?;
+    if !invite.enqueue(&txn, series_id).await? {
+        return Err(no_upcoming_sessions());
+    }
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     Ok(())
 }
@@ -1067,26 +1094,27 @@ struct Invite {
 impl Invite {
     /// Writes this invite on `txn` under a bumped SEQUENCE that raises series `id`'s members,
     /// listing the sessions still upcoming, and settles each one's pending reschedule it told
-    /// everyone it owed. Nothing left to attend writes nothing.
-    async fn enqueue(&self, txn: &DatabaseTransaction, id: Id) -> Result<(), Error> {
+    /// everyone it owed. Nothing left to attend writes nothing; returns whether it wrote.
+    async fn enqueue(&self, txn: &DatabaseTransaction, id: Id) -> Result<bool, Error> {
         // The bump takes the series' row lock before the outbox takes its conversation's.
         let (bumped, rows) = bump_invite(txn, id, self.upcoming_ids.iter().copied()).await?;
         let upcoming = upcoming_of(&rows, chrono::Utc::now().naive_utc());
         let Some(listed) = emails::Upcoming::of(&upcoming) else {
-            return Ok(());
+            return Ok(false);
         };
         let written = self
             .notice
             .enqueue_invite(txn, &bumped, &rows, &listed)
             .await?;
-        coaching_session::settle_told(
+        settle_told(
             txn,
             &self.relationship,
             &self.member_ids,
             &written,
             &upcoming,
         )
-        .await
+        .await?;
+        Ok(true)
     }
 }
 
@@ -1155,13 +1183,7 @@ async fn owed_invite(
 /// nothing left to attend or an upcoming member predates `ical_recurrence_id` (such a series
 /// was never published as one, so a snapshot would not line up with what calendars hold).
 fn ensure_resendable(upcoming: &[coaching_sessions::Model]) -> Result<emails::Upcoming<'_>, Error> {
-    let listed = emails::Upcoming::of(upcoming).ok_or_else(|| {
-        Error::conflict_because(
-            reason::NO_UPCOMING_SESSIONS,
-            "This series has no upcoming sessions.",
-            serde_json::json!({}),
-        )
-    })?;
+    let listed = emails::Upcoming::of(upcoming).ok_or_else(no_upcoming_sessions)?;
     if upcoming.iter().any(|s| s.ical_recurrence_id.is_none()) {
         return Err(Error::conflict_because(
             reason::LEGACY_SERIES,
@@ -1170,6 +1192,15 @@ fn ensure_resendable(upcoming: &[coaching_sessions::Model]) -> Result<emails::Up
         ));
     }
     Ok(listed)
+}
+
+/// The refusal of a resend with nothing left to attend.
+fn no_upcoming_sessions() -> Error {
+    Error::conflict_because(
+        reason::NO_UPCOMING_SESSIONS,
+        "This series has no upcoming sessions.",
+        serde_json::json!({}),
+    )
 }
 
 /// The series' sessions starting after `now`, earliest first.

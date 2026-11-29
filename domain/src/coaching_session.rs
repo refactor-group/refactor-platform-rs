@@ -31,8 +31,6 @@ use entity_api::{
     coaching_sessions, mutate, organization, query,
     query::{IntoQueryFilterMap, QuerySort},
 };
-use futures::stream::{self, StreamExt, TryStreamExt};
-use futures::TryFutureExt;
 use log::*;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, IntoActiveModel, TransactionTrait,
@@ -693,20 +691,10 @@ pub(crate) async fn resend_invite(
         SessionNotice::invite(db, config, &relationship, member_ids.clone(), &session).await?;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    // The bump takes the session's row lock before the outbox takes its conversation's.
-    let bumped = coaching_session::increment_ical_sequence(&txn, id).await?;
-    let scheduled = notice.scheduled_by(&bumped, bumped.scheduled_by_user_id);
-    let written = notice
-        .enqueue_all(&txn, &bumped, &Calendar::Invite(&agenda), scheduled)
-        .await?;
-    settle_told(
-        &txn,
-        &relationship,
-        &member_ids,
-        &written,
-        std::slice::from_ref(&bumped),
-    )
-    .await?;
+    let bumped = enqueue_invite(&txn, id, &notice, &agenda).await?;
+    // Under the lock, so an edit since the check above cannot slip an invite through.
+    ensure_own_invite_upcoming(&bumped)?;
+    coaching_session_pending_reschedule::clear(&txn, id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     Ok(())
 }
@@ -725,14 +713,26 @@ pub(crate) async fn enqueue_owed_invite(
     let owed = owed_invite(db, config, id, claimed.user_id).await?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     if let Some((notice, agenda)) = &owed {
-        // The bump takes the session's row lock before the outbox takes its conversation's.
-        let bumped = coaching_session::increment_ical_sequence(&txn, id).await?;
-        let scheduled = notice.scheduled_by(&bumped, bumped.scheduled_by_user_id);
-        notice
-            .enqueue(&txn, &bumped, &Calendar::Invite(agenda), scheduled)
-            .await?;
+        enqueue_invite(&txn, id, notice, agenda).await?;
     }
     settle_owed_invite(txn, claimed).await
+}
+
+/// Writes session `id`'s own invite on `txn` under a bumped SEQUENCE, failing unless everyone
+/// `notice` reaches has a copy; returns the bumped session.
+async fn enqueue_invite(
+    txn: &DatabaseTransaction,
+    id: Id,
+    notice: &SessionNotice,
+    agenda: &Agenda,
+) -> Result<Model, Error> {
+    // The bump takes the session's row lock before the outbox takes its conversation's.
+    let bumped = coaching_session::increment_ical_sequence(txn, id).await?;
+    let scheduled = notice.scheduled_by(&bumped, bumped.scheduled_by_user_id);
+    notice
+        .enqueue_all(txn, &bumped, &Calendar::Invite(agenda), scheduled)
+        .await?;
+    Ok(bumped)
 }
 
 /// Writes `due`'s reminder to the outbox, keeping its claim, in one transaction that locks the
@@ -811,30 +811,6 @@ pub(crate) async fn settle_owed_invite(
     }
     .map_err(entity_api::error::Error::from)?;
     Ok(())
-}
-
-/// Settles on `txn` the pending reschedule of each of `sessions`, as the transaction holds them,
-/// that an email written to `written` told everyone it owed: everyone but its schedule owner
-/// still in `reach`, since someone who left is owed nothing. Any other is left for the sweep's
-/// own email.
-pub(crate) async fn settle_told(
-    txn: &impl ConnectionTrait,
-    relationship: &coaching_relationships::Model,
-    reach: &[Id],
-    written: &[Id],
-    sessions: &[Model],
-) -> Result<(), Error> {
-    let told = emails::Delivered::of_written(relationship, reach, written);
-    stream::iter(
-        sessions
-            .iter()
-            .filter(|session| told.settles(relationship, session.scheduled_by_user_id)),
-    )
-    .map(Ok)
-    .try_for_each(|session| {
-        coaching_session_pending_reschedule::clear(txn, session.id).map_err(Error::from)
-    })
-    .await
 }
 
 /// Writes the session-rescheduled emails `claimed` owes to the participants still in the
