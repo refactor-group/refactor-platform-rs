@@ -633,12 +633,15 @@ pub fn user_session_routes() -> Router {
 }
 
 fn magic_link_routes(app_state: AppState) -> Router {
+    // Per-IP rate limit on every magic-link endpoint: unauthenticated and token-guessable,
+    // the same threat profile as password reset. See `docs/architecture/throttling.md`.
     Router::new()
         .route("/magic-link/validate", get(magic_link_controller::validate))
         .route(
             "/magic-link/complete-setup",
             post(magic_link_controller::complete_setup),
         )
+        .layer(PerIpThrottle::new(ThrottlePolicy::AUTH_ENDPOINT).into_layer())
         .with_state(app_state)
 }
 

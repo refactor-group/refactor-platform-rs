@@ -1,9 +1,20 @@
-use super::ApiDoc;
-use regex::Regex;
-use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use regex::Regex;
+use sea_orm::DatabaseConnection;
+use serde_json::Value;
+use service::config::Config;
+use tower::ServiceExt;
 use utoipa::OpenApi;
+
+use super::{magic_link_routes, password_reset_routes, ApiDoc};
+use crate::middleware::throttle::ThrottlePolicy;
+use crate::AppState;
 
 const ROLE_PATH: &str = "/organizations/{organization_id}/users/{user_id}/role";
 const TRANSCRIPT_PATH: &str =
@@ -482,4 +493,63 @@ fn the_session_read_documents_its_organization() {
         schema.to_string().contains("\"organization_id\""),
         "the new field is documented: {schema}"
     );
+}
+
+/// A function building one group of routes.
+type Routes = fn(AppState) -> Router;
+
+/// The statuses of `burst + 1` requests to `method uri` from one address, over a fresh `routes`.
+async fn statuses_past_the_burst(routes: Routes, method: &str, uri: &str) -> Vec<StatusCode> {
+    let app = routes(AppState::new(
+        service::AppState::new(Config::default(), &Arc::new(DatabaseConnection::default())),
+        Arc::new(sse::Manager::default()),
+        domain::events::EventPublisher::default(),
+        None,
+        None,
+        None,
+    ));
+    let mut statuses = Vec::new();
+    for _ in 0..=ThrottlePolicy::AUTH_ENDPOINT.burst {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-Forwarded-For", "203.0.113.7")
+            .body(Body::empty())
+            .expect("the request builds");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        statuses.push(response.status());
+    }
+    statuses
+}
+
+/// Only the request past the burst is refused with 429.
+fn throttled_past_the_burst(statuses: &[StatusCode]) -> bool {
+    statuses.split_last().is_some_and(|(last, within)| {
+        *last == StatusCode::TOO_MANY_REQUESTS
+            && within
+                .iter()
+                .all(|status| *status != StatusCode::TOO_MANY_REQUESTS)
+    })
+}
+
+#[tokio::test]
+async fn the_unauthenticated_token_routes_are_throttled_per_address() {
+    let groups: [(Routes, &str, &str); 4] = [
+        (magic_link_routes, "GET", "/magic-link/validate"),
+        (magic_link_routes, "POST", "/magic-link/complete-setup"),
+        (password_reset_routes, "POST", "/password-reset/request"),
+        (password_reset_routes, "POST", "/password-reset/validate"),
+    ];
+
+    for (routes, method, uri) in groups {
+        let statuses = statuses_past_the_burst(routes, method, uri).await;
+        assert!(
+            throttled_past_the_burst(&statuses),
+            "{method} {uri}: {statuses:?}"
+        );
+    }
 }

@@ -3,11 +3,14 @@
 //! A sender renders its email into an [`OutgoingEmail`], wraps it in an [`Envelope`] and
 //! [`enqueue`]s it on the caller's
 //! transaction, so a committed change always owes its email and a rolled-back one owes
-//! none. The sweep in [`crate::jobs::email_outbox`] delivers each row through a [`Mailer`]
-//! under the row's own idempotency key, and [`settle`] decides what the [`Receipt`] leaves
-//! behind. See `docs/architecture/email_outbox.md`.
+//! none. An email carrying an expiring link is written with [`replace`] instead, under a
+//! deadline, replacing any older unsent one. The sweep in [`crate::jobs::email_outbox`]
+//! delivers each row through a [`Mailer`] under the row's own idempotency key, and
+//! [`settle`] decides what the [`Receipt`] leaves behind. See
+//! `docs/architecture/email_outbox.md`.
 
 use std::fmt;
+use std::slice;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,6 +20,7 @@ use sea_orm::DatabaseTransaction;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::token_purpose::TokenPurpose;
 use crate::Id;
 
 /// An address, with the name shown beside it when there is one.
@@ -79,8 +83,11 @@ impl fmt::Debug for OutgoingEmail {
 pub enum Subject {
     /// Every session and series email in one coaching relationship, except the reminder.
     CoachingRelationship(Id),
-    /// Every other email about one user.
+    /// Every other email about one user, except those carrying an expiring link.
     User(Id),
+    /// The emails carrying one user's expiring link for one purpose, so they never wait
+    /// behind that user's other emails.
+    Token(Id, TokenPurpose),
 }
 
 impl Subject {
@@ -89,6 +96,7 @@ impl Subject {
         match self {
             Subject::CoachingRelationship(id) => format!("coaching_relationship/{id}"),
             Subject::User(id) => format!("user/{id}"),
+            Subject::Token(id, purpose) => format!("user/{id}/{purpose}"),
         }
     }
 }
@@ -112,6 +120,37 @@ impl TryFrom<Envelope> for New {
             subject_key: envelope.subject.key(),
             recipient_user_id: envelope.recipient_id,
             request: serde_json::to_value(&envelope.email)?,
+            deadline: None,
+        })
+    }
+}
+
+/// A rendered email carrying one user's expiring link, with when that link expires.
+#[derive(Debug)]
+pub struct TokenEnvelope {
+    /// Stable notification name, for logs and audit.
+    pub kind: &'static str,
+    pub recipient_id: Id,
+    /// What the link lets its reader do.
+    pub purpose: TokenPurpose,
+    pub email: OutgoingEmail,
+    /// When the link expires, naive UTC; the email is never sent after it.
+    pub deadline: NaiveDateTime,
+}
+
+impl TryFrom<TokenEnvelope> for New {
+    type Error = Error;
+
+    fn try_from(envelope: TokenEnvelope) -> Result<Self, Error> {
+        let row = New::try_from(Envelope {
+            kind: envelope.kind,
+            subject: Subject::Token(envelope.recipient_id, envelope.purpose),
+            recipient_id: envelope.recipient_id,
+            email: envelope.email,
+        })?;
+        Ok(New {
+            deadline: Some(envelope.deadline),
+            ..row
         })
     }
 }
@@ -133,6 +172,25 @@ pub async fn enqueue(
     email_outbox::lock_conversations(txn, &rows).await?;
     email_outbox::insert(txn, rows, Utc::now().naive_utc()).await?;
     Ok(count)
+}
+
+/// What a row an email replaced is failed with.
+const SUPERSEDED: &str = "superseded by a newer email";
+
+/// Writes `envelope` to the outbox on `txn` in its [`Subject::Token`] conversation, failing
+/// every older email there that has not gone out yet.
+///
+/// For an email whose link a newer one makes useless. An older email already being sent
+/// finishes if it can, but its deadline becomes now, so it is never sent on a retry and
+/// this one is sent at once. Locks the conversation as [`enqueue`] does, so take it after
+/// the change's own writes.
+pub async fn replace(txn: &DatabaseTransaction, envelope: TokenEnvelope) -> Result<(), Error> {
+    let row = New::try_from(envelope)?;
+    email_outbox::lock_conversations(txn, slice::from_ref(&row)).await?;
+    let now = Utc::now().naive_utc();
+    email_outbox::supersede(txn, &row, now, SUPERSEDED).await?;
+    email_outbox::insert(txn, vec![row], now).await?;
+    Ok(())
 }
 
 /// What the provider made of one delivery.
@@ -170,6 +228,28 @@ pub enum Transition {
         error: String,
     },
     Fail(String),
+    /// Failed, since its retry could not come before its deadline; carries the provider's
+    /// error.
+    MissedDeadline(String),
+}
+
+/// Why a row is failed without another attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lapse {
+    /// Older than the policy's max age.
+    Expired,
+    /// Past the deadline it was written with.
+    PastDeadline,
+}
+
+impl Lapse {
+    /// What the row's `last_error` records.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Lapse::Expired => "expired before it could be sent",
+            Lapse::PastDeadline => "deadline passed before it could be sent",
+        }
+    }
 }
 
 /// How retries back off, when a row is too old to try, and how long a claim lasts.
@@ -211,25 +291,46 @@ impl RetryPolicy {
         exponential.max(requested)
     }
 
-    /// Whether a row written at `created_at` is too old to attempt at `now`.
-    pub fn is_expired(&self, created_at: NaiveDateTime, now: NaiveDateTime) -> bool {
-        now - created_at >= self.max_age
+    /// Why a row written at `created_at` with `deadline` may no longer be attempted at `now`,
+    /// if so. It expires at the earlier of its max age and its deadline.
+    pub fn lapsed(
+        &self,
+        created_at: NaiveDateTime,
+        deadline: Option<NaiveDateTime>,
+        now: NaiveDateTime,
+    ) -> Option<Lapse> {
+        let aged = created_at + self.max_age;
+        let (expires_at, lapse) = deadline
+            .filter(|deadline| *deadline < aged)
+            .map_or((aged, Lapse::Expired), |deadline| {
+                (deadline, Lapse::PastDeadline)
+            });
+        (now >= expires_at).then_some(lapse)
     }
 }
 
-/// What `receipt` for attempt number `attempts` at `now` leaves the row as.
+/// What `receipt` for attempt number `attempts` at `now` leaves a row with `deadline` as.
+/// A retry that could not come before the deadline fails now.
 pub fn settle(
     receipt: &Receipt,
     attempts: i16,
+    deadline: Option<NaiveDateTime>,
     now: NaiveDateTime,
     policy: &RetryPolicy,
 ) -> Transition {
     match receipt {
         Receipt::Accepted => Transition::Sent,
-        Receipt::Retry { after, error } => Transition::Retry {
-            not_before: now + policy.backoff(attempts, *after),
-            error: error.clone(),
-        },
+        Receipt::Retry { after, error } => {
+            let not_before = now + policy.backoff(attempts, *after);
+            if deadline.is_some_and(|deadline| not_before >= deadline) {
+                Transition::MissedDeadline(error.clone())
+            } else {
+                Transition::Retry {
+                    not_before,
+                    error: error.clone(),
+                }
+            }
+        }
         Receipt::Rejected(error) => Transition::Fail(error.clone()),
     }
 }

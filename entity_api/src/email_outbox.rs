@@ -2,8 +2,8 @@
 //!
 //! A sweep claims due rows under a lease, delivers them, then marks each sent, releases it
 //! for a later attempt, or fails it. Every transition acts only while the caller still
-//! holds the claim, so a sweep whose lease lapsed changes nothing. Every time comes from
-//! the caller.
+//! holds the claim, so a sweep whose lease lapsed changes nothing. A newer email can
+//! supersede the unsent ones in its conversation. Every time comes from the caller.
 
 use std::collections::BTreeSet;
 
@@ -28,13 +28,16 @@ const ORDER: [Column; 3] = [Column::CreatedAt, Column::Position, Column::Id];
 /// The first key of every conversation lock, apart from the other two-key locks.
 const CONVERSATION_LOCK_NAMESPACE: i32 = 3;
 
-/// One email to write: what it is, the conversation it belongs to, and its request body.
+/// One email to write: what it is, the conversation it belongs to, its request body, and
+/// when sending it stops being worth it, if ever.
 #[derive(Clone, Debug, PartialEq)]
 pub struct New {
     pub kind: String,
     pub subject_key: String,
     pub recipient_user_id: Id,
     pub request: serde_json::Value,
+    /// Naive UTC.
+    pub deadline: Option<NaiveDateTime>,
 }
 
 /// A row the sweep holds: deliver it, then `mark_sent`, `release` or `fail` it.
@@ -46,6 +49,8 @@ pub struct Claimed {
     pub attempts: i16,
     /// When the row was written, naive UTC.
     pub created_at: NaiveDateTime,
+    /// When sending it stops being worth it, naive UTC.
+    pub deadline: Option<NaiveDateTime>,
     pub request: serde_json::Value,
     pub claim_id: Id,
 }
@@ -74,6 +79,7 @@ pub async fn insert(
             state: Set(State::Pending),
             attempts: Set(0),
             not_before: Set(now),
+            deadline: Set(row.deadline),
             claim_id: Set(None),
             lease_until: Set(None),
             last_error: Set(None),
@@ -110,7 +116,7 @@ pub async fn claim(
     limit: u64,
     claim_id: Id,
 ) -> Result<Vec<Claimed>, Error> {
-    let eligible = Condition::all().add(due(now)).add(first_in_line());
+    let eligible = Condition::all().add(due(now)).add(first_in_line(now));
     let oldest = Query::select()
         .column(Column::Id)
         .from(Entity.table_ref())
@@ -142,6 +148,7 @@ pub async fn claim(
             kind: row.kind,
             attempts: row.attempts,
             created_at: row.created_at.naive_utc(),
+            deadline: row.deadline,
             // A pending row always has a request; the schema enforces it.
             request: row.request.unwrap_or_default(),
             claim_id,
@@ -186,6 +193,37 @@ pub async fn release(
     Ok(released.rows_affected > 0)
 }
 
+/// Fails every pending row in `row`'s conversation that no live claim holds, dropping its
+/// body, so `row` can take its place; returns how many.
+///
+/// A row a live claim holds keeps its claim and body, so a delivery under way still
+/// records as sent, but its deadline becomes `now`, so it is never sent on a retry and
+/// never holds `row` back.
+pub async fn supersede(
+    db: &impl ConnectionTrait,
+    row: &New,
+    now: NaiveDateTime,
+    error: &str,
+) -> Result<u64, Error> {
+    let conversation = Condition::all()
+        .add(Column::State.eq(State::Pending))
+        .add(Column::SubjectKey.eq(row.subject_key.as_str()))
+        .add(Column::RecipientUserId.eq(row.recipient_user_id));
+    let superseded = finishing(now, State::Failed, Some(error))
+        .filter(conversation.clone())
+        .filter(unleased(now))
+        .exec(db)
+        .await?;
+    // Every row still pending is held, including one claimed since the update above.
+    Entity::update_many()
+        .col_expr(Column::Deadline, Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
+        .filter(conversation)
+        .exec(db)
+        .await?;
+    Ok(superseded.rows_affected)
+}
+
 /// Deletes rows that finished before `finished_before`.
 pub async fn purge(
     db: &impl ConnectionTrait,
@@ -207,6 +245,15 @@ async fn finish(
     state: State,
     error: Option<&str>,
 ) -> Result<bool, Error> {
+    let finished = finishing(now, state, error)
+        .filter(held(claimed))
+        .exec(db)
+        .await?;
+    Ok(finished.rows_affected > 0)
+}
+
+/// An update moving rows to a finished `state` at `now`, dropping their body and claim.
+fn finishing(now: NaiveDateTime, state: State, error: Option<&str>) -> UpdateMany<Entity> {
     let finished = unclaim(Entity::update_many())
         .col_expr(Column::State, Expr::value(state))
         .col_expr(
@@ -215,12 +262,10 @@ async fn finish(
         )
         .col_expr(Column::FinishedAt, Expr::value(utc(now)))
         .col_expr(Column::UpdatedAt, Expr::value(utc(now)));
-    let finished = match error {
+    match error {
         Some(error) => finished.col_expr(Column::LastError, Expr::value(error)),
         None => finished,
-    };
-    let finished = finished.filter(held(claimed)).exec(db).await?;
-    Ok(finished.rows_affected > 0)
+    }
 }
 
 /// Clears the claim and its lease.
@@ -238,15 +283,19 @@ fn due(now: NaiveDateTime) -> Condition {
     Condition::all()
         .add(Column::State.eq(State::Pending))
         .add(Column::NotBefore.lte(now))
-        .add(
-            Condition::any()
-                .add(Column::LeaseUntil.is_null())
-                .add(Column::LeaseUntil.lte(now)),
-        )
+        .add(unleased(now))
 }
 
-/// No pending row ahead of this one in `ORDER` exists for the same subject and recipient.
-fn first_in_line() -> Condition {
+/// Unclaimed, or its lease has lapsed.
+fn unleased(now: NaiveDateTime) -> Condition {
+    Condition::any()
+        .add(Column::LeaseUntil.is_null())
+        .add(Column::LeaseUntil.lte(now))
+}
+
+/// No pending row ahead of this one in `ORDER` exists for the same subject and recipient,
+/// apart from rows past their deadline at `now`, which fail at their next claim.
+fn first_in_line(now: NaiveDateTime) -> Condition {
     let older = Alias::new("older");
     let theirs = |column: Column| Expr::col((older.clone(), column));
     let ours = |column: Column| Expr::col((Entity, column));
@@ -257,6 +306,11 @@ fn first_in_line() -> Condition {
         .and_where(theirs(Column::SubjectKey).equals((Entity, Column::SubjectKey)))
         .and_where(theirs(Column::RecipientUserId).equals((Entity, Column::RecipientUserId)))
         .and_where(Expr::tuple(ORDER.map(theirs)).lt(Expr::tuple(ORDER.map(ours))))
+        .and_where(
+            theirs(Column::Deadline)
+                .is_null()
+                .or(theirs(Column::Deadline).gt(now)),
+        )
         .to_owned();
     Condition::all().add(Expr::exists(ahead).not())
 }

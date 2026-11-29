@@ -40,6 +40,8 @@ pub struct Model {
     pub attempts: i16,
     /// Earliest next attempt, naive UTC.
     pub not_before: DateTime,
+    /// When delivering stops being worth it, naive UTC; none when only the max age applies.
+    pub deadline: Option<DateTime>,
     /// The sweep's lease: which claim holds the row.
     pub claim_id: Option<Id>,
     /// The sweep's lease: when it lapses, naive UTC.

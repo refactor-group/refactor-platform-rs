@@ -1,10 +1,10 @@
 //! Delivers outbox rows and purges finished ones.
 //!
 //! The sweep is the only code that hands an outbox email to the provider. Each tick claims
-//! due rows under a lease, fails those past the key window without an attempt, delivers
-//! the rest a few at a time under each row's idempotency key, and records what each
-//! receipt settles to. A row whose sender died comes back when its lease lapses, and the
-//! key makes the repeat safe. Bodies are never logged. See
+//! due rows under a lease, fails those past the key window or their deadline without an
+//! attempt, delivers the rest a few at a time under each row's idempotency key, and
+//! records what each receipt settles to. A row whose sender died comes back when its lease
+//! lapses, and the key makes the repeat safe. Bodies are never logged. See
 //! `docs/architecture/email_outbox.md`.
 //!
 //! Without a mailer the sweep still runs, failing due rows unsent, so pending bodies and
@@ -25,7 +25,7 @@ use service::config::Config;
 
 use crate::email_composition::Brand;
 use crate::email_outbox::{
-    idempotency_key, settle, Mailer, OutgoingEmail, Receipt, RetryPolicy, Transition,
+    idempotency_key, settle, Lapse, Mailer, OutgoingEmail, RetryPolicy, Transition,
 };
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::gateway::mailer;
@@ -50,8 +50,9 @@ const RETENTION: TimeDelta = TimeDelta::days(7);
 /// What a row drained without a mailer is failed with.
 const NOT_CONFIGURED: &str = "email is not configured";
 
-/// What a row too old to send is failed with.
-const EXPIRED: &str = "expired before it could be sent";
+/// What a row whose retry could not come before its deadline is failed with, before the
+/// provider's error.
+const MISSED_DEADLINE: &str = "would miss its deadline";
 
 /// What a row whose stored email does not parse is failed with.
 const UNREADABLE: &str = "stored email could not be read";
@@ -133,9 +134,9 @@ impl Sweep {
         record(db, claimed, transition).await && handled
     }
 
-    /// What becomes of a claimed row: drained without a mailer, failed unsent when expired
-    /// or unreadable, otherwise delivered and settled by its receipt. Paired with whether
-    /// that counts as handled.
+    /// What becomes of a claimed row: drained without a mailer, failed unsent when expired,
+    /// past its deadline or unreadable, otherwise delivered and settled by its receipt.
+    /// Paired with whether that counts as handled.
     async fn decide(&self, claimed: &Claimed) -> (Transition, bool) {
         let Some(mailer) = &self.mailer else {
             debug!(
@@ -144,17 +145,12 @@ impl Sweep {
             );
             return (Transition::Fail(NOT_CONFIGURED.to_string()), true);
         };
-        if self
-            .policy
-            .is_expired(claimed.created_at, Utc::now().naive_utc())
+        if let Some(lapse) =
+            self.policy
+                .lapsed(claimed.created_at, claimed.deadline, Utc::now().naive_utc())
         {
-            error!(
-                "[email-outbox] {} email {} expired after {} attempt(s) and will not be sent",
-                claimed.kind,
-                claimed.id,
-                claimed.attempts - 1
-            );
-            return (Transition::Fail(EXPIRED.to_string()), false);
+            log_lapse(claimed, lapse);
+            return (Transition::Fail(lapse.reason().to_string()), false);
         }
         // The parse error can quote the body, so it is not logged.
         let Ok(email) = OutgoingEmail::deserialize(&claimed.request) else {
@@ -165,13 +161,14 @@ impl Sweep {
             return (Transition::Fail(UNREADABLE.to_string()), false);
         };
         let receipt = mailer.deliver(&idempotency_key(claimed.id), &email).await;
-        log_receipt(claimed, &receipt);
         let transition = settle(
             &receipt,
             claimed.attempts,
+            claimed.deadline,
             Utc::now().naive_utc(),
             &self.policy,
         );
+        log_attempt(claimed, &transition);
         let sent = transition == Transition::Sent;
         (transition, sent)
     }
@@ -214,19 +211,46 @@ impl Job for Sweep {
     }
 }
 
+/// Logs a row failed before its attempt; alerting finds "expired" and "cannot meet its
+/// deadline".
+fn log_lapse(claimed: &Claimed, lapse: Lapse) {
+    let attempts = claimed.attempts - 1;
+    match lapse {
+        Lapse::Expired => error!(
+            "[email-outbox] {} email {} expired after {attempts} attempt(s) and will not be sent",
+            claimed.kind, claimed.id
+        ),
+        Lapse::PastDeadline => log_missed_deadline(claimed, attempts, None),
+    }
+}
+
 /// Logs a delivery that did not succeed, by row and kind.
-fn log_receipt(claimed: &Claimed, receipt: &Receipt) {
-    match receipt {
-        Receipt::Accepted => {}
-        Receipt::Retry { error, .. } => warn!(
+fn log_attempt(claimed: &Claimed, transition: &Transition) {
+    match transition {
+        Transition::Sent => {}
+        Transition::Retry { error, .. } => warn!(
             "[email-outbox] {} email {} attempt {} will be retried: {error}",
             claimed.kind, claimed.id, claimed.attempts
         ),
-        Receipt::Rejected(error) => error!(
+        Transition::MissedDeadline(error) => {
+            log_missed_deadline(claimed, claimed.attempts, Some(error.as_str()))
+        }
+        Transition::Fail(error) => error!(
             "[email-outbox] {} email {} was rejected and will not be sent: {error}",
             claimed.kind, claimed.id
         ),
     }
+}
+
+/// Logs a row failed after `attempts` attempt(s) because it cannot be sent by its deadline,
+/// with the provider's `error` when one caused it.
+fn log_missed_deadline(claimed: &Claimed, attempts: i16, error: Option<&str>) {
+    let cause = error.map_or(String::new(), |error| format!(": {error}"));
+    error!(
+        "[email-outbox] {} email {} cannot meet its deadline after {attempts} attempt(s) and \
+         will not be sent{cause}",
+        claimed.kind, claimed.id
+    );
 }
 
 /// Writes `transition` for a held row; false when it could not be recorded.
@@ -238,6 +262,10 @@ async fn record(db: &DatabaseConnection, claimed: &Claimed, transition: Transiti
             email_outbox::release(db, claimed, now, *not_before, error).await
         }
         Transition::Fail(error) => email_outbox::fail(db, claimed, now, error).await,
+        Transition::MissedDeadline(error) => {
+            let error = format!("{MISSED_DEADLINE}: {error}");
+            email_outbox::fail(db, claimed, now, &error).await
+        }
     };
     match written {
         Ok(true) => true,

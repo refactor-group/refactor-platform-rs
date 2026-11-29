@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::email_outbox::{Model, New, State};
-use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, IntoActiveModel, Set, TransactionTrait};
 use serde_json::{json, Value};
 use service::config::Config;
 
 use super::*;
+use crate::email_outbox::{replace, Receipt, Subject, TokenEnvelope};
 use crate::test_utils::email_outbox::{only_row, outgoing_email, rows};
 use crate::test_utils::jobs::job_context;
 use crate::test_utils::sqlite::{database, seed_user, within_time_limit};
+use crate::token_purpose::TokenPurpose;
 
 /// A mailer that answers from a script and records every delivery.
 #[derive(Clone, Default)]
@@ -62,12 +64,27 @@ fn retry() -> Receipt {
 
 /// Writes one email titled `label` to `recipient` in conversation `subject`, as of `at`.
 async fn write(ctx: &Context, recipient: Id, subject: &str, label: &str, at: NaiveDateTime) {
-    let stored = serde_json::to_value(outgoing_email(label)).expect("the email serializes");
-    store(ctx, recipient, subject, stored, at).await;
+    store(ctx, recipient, subject, body(label), None, at).await;
+}
+
+/// Writes one email titled `label` to `recipient`, due now and worth sending until `deadline`.
+async fn write_due_by(ctx: &Context, recipient: Id, label: &str, deadline: NaiveDateTime) {
+    store(ctx, recipient, "user/a", body(label), Some(deadline), now()).await;
+}
+
+fn body(label: &str) -> Value {
+    serde_json::to_value(outgoing_email(label)).expect("the email serializes")
 }
 
 /// Stores `request` as one row's body, whatever its shape.
-async fn store(ctx: &Context, recipient: Id, subject: &str, request: Value, at: NaiveDateTime) {
+async fn store(
+    ctx: &Context,
+    recipient: Id,
+    subject: &str,
+    request: Value,
+    deadline: Option<NaiveDateTime>,
+    at: NaiveDateTime,
+) {
     email_outbox::insert(
         &*ctx.db,
         vec![New {
@@ -75,6 +92,7 @@ async fn store(ctx: &Context, recipient: Id, subject: &str, request: Value, at: 
             subject_key: subject.to_string(),
             recipient_user_id: recipient,
             request,
+            deadline,
         }],
         at,
     )
@@ -207,6 +225,58 @@ async fn an_expired_email_fails_without_a_delivery() {
 }
 
 #[tokio::test]
+async fn an_email_past_its_deadline_fails_without_a_delivery() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let ctx = job_context(db);
+        write_due_by(&ctx, user, "too late", now() - TimeDelta::seconds(1)).await;
+        let mailer = Scripted::default();
+
+        let lapsed = tick(&sending(&mailer), &ctx).await;
+
+        let row = only_row(&*ctx.db).await;
+        assert_eq!(lapsed, (0, 1), "a lapsed email leaves the tick short");
+        assert_eq!(
+            (row.state, row.request, row.last_error.as_deref()),
+            (
+                State::Failed,
+                None,
+                Some("deadline passed before it could be sent")
+            )
+        );
+        assert!(mailer.delivered().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_retry_that_would_land_past_the_deadline_fails_now() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let ctx = job_context(db);
+        // Inside the first backoff, so the retry could only come after it.
+        write_due_by(&ctx, user, "short-lived", now() + TimeDelta::seconds(10)).await;
+        let mailer = Scripted::answering([retry()]);
+
+        tick(&sending(&mailer), &ctx).await;
+
+        let row = only_row(&*ctx.db).await;
+        assert_eq!(
+            (row.state, row.request, row.last_error.as_deref()),
+            (
+                State::Failed,
+                None,
+                Some("would miss its deadline: 503 - down")
+            )
+        );
+        assert_eq!(mailer.delivered().len(), 1, "it was tried once");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_newer_email_is_sent_after_the_older_one_finishes() {
     within_time_limit(async {
         let db = database().await;
@@ -242,6 +312,75 @@ async fn a_newer_email_is_sent_after_the_older_one_finishes() {
 }
 
 #[tokio::test]
+async fn a_replaced_email_in_flight_never_holds_back_the_newer_one_or_goes_on_a_retry() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let ctx = job_context(db);
+        let reset = Subject::Token(user, TokenPurpose::PasswordReset).key();
+        let deadline = now() + TimeDelta::minutes(30);
+        store(&ctx, user, &reset, body("older"), Some(deadline), now()).await;
+        let policy = RetryPolicy::default();
+        let in_flight = email_outbox::claim(&*ctx.db, now(), policy.lease, 1, Id::new_v4())
+            .await
+            .expect("the claim runs");
+        let txn = ctx.db.begin().await.expect("the transaction begins");
+        replace(
+            &txn,
+            TokenEnvelope {
+                kind: "password_reset",
+                recipient_id: user,
+                purpose: TokenPurpose::PasswordReset,
+                email: outgoing_email("newer"),
+                deadline,
+            },
+        )
+        .await
+        .expect("the newer email is written");
+        txn.commit().await.expect("the transaction commits");
+        let mailer = Scripted::answering([Receipt::Accepted]);
+        let sweep = sending(&mailer);
+
+        assert_eq!(
+            tick(&sweep, &ctx).await,
+            (1, 1),
+            "the newer one goes at once"
+        );
+        assert!(
+            email_outbox::release(&*ctx.db, &in_flight[0], now(), now(), "503 - down")
+                .await
+                .expect("the release runs")
+        );
+        assert_eq!(
+            tick(&sweep, &ctx).await,
+            (0, 1),
+            "the older one fails unsent"
+        );
+
+        let labels: Vec<_> = mailer
+            .delivered()
+            .iter()
+            .map(|(_, email)| email.subject.clone())
+            .collect();
+        assert_eq!(labels, ["newer"]);
+        let older = rows(&*ctx.db)
+            .await
+            .into_iter()
+            .find(|row| row.id == in_flight[0].id)
+            .expect("the older row is kept");
+        assert_eq!(
+            (older.state, older.request, older.last_error.as_deref()),
+            (
+                State::Failed,
+                None,
+                Some("deadline passed before it could be sent")
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn without_a_mailer_due_emails_are_dropped_unsent() {
     within_time_limit(async {
         let (ctx, _, _) = one_row([]).await;
@@ -264,7 +403,15 @@ async fn an_unreadable_stored_email_fails_without_a_delivery() {
         let db = database().await;
         let user = seed_user(&db).await;
         let ctx = job_context(db);
-        store(&ctx, user, "user/a", json!({ "template": "t" }), now()).await;
+        store(
+            &ctx,
+            user,
+            "user/a",
+            json!({ "template": "t" }),
+            None,
+            now(),
+        )
+        .await;
         let mailer = Scripted::default();
 
         let unreadable = tick(&sending(&mailer), &ctx).await;
