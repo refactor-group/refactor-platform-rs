@@ -34,6 +34,37 @@ pub struct AuditEntry {
 /// The addressee of each email written to the outbox since the last call, sorted; the rows
 /// are removed as they are read.
 pub async fn take_outbox_addressees(db: &DatabaseConnection) -> Vec<String> {
+    let mut addressees: Vec<String> = take_outbox_rows(db)
+        .await
+        .into_iter()
+        .filter_map(|row| addressee(&row.request?))
+        .collect();
+    addressees.sort();
+    addressees
+}
+
+/// Each pending email written to the outbox since the last call, as its addressee and its
+/// plain text, sorted; the rows are removed as they are read.
+pub async fn take_outbox_emails(db: &DatabaseConnection) -> Vec<(String, String)> {
+    let mut emails: Vec<(String, String)> = take_outbox_rows(db)
+        .await
+        .into_iter()
+        .filter_map(|row| {
+            let request = row.request?;
+            Some((addressee(&request)?, request["text"].as_str()?.to_string()))
+        })
+        .collect();
+    emails.sort();
+    emails
+}
+
+/// The address an outbox request is sent to.
+fn addressee(request: &Value) -> Option<String> {
+    request["to"][0]["email"].as_str().map(String::from)
+}
+
+/// Every row in the outbox, removed as it is read.
+async fn take_outbox_rows(db: &DatabaseConnection) -> Vec<email_outbox::Model> {
     let rows = email_outbox::Entity::find()
         .all(db)
         .await
@@ -42,13 +73,7 @@ pub async fn take_outbox_addressees(db: &DatabaseConnection) -> Vec<String> {
         .exec(db)
         .await
         .expect("the outbox clears");
-    let mut addressees: Vec<String> = rows
-        .into_iter()
-        .filter_map(|row| row.request)
-        .filter_map(|request| request["to"][0]["email"].as_str().map(String::from))
-        .collect();
-    addressees.sort();
-    addressees
+    rows
 }
 
 /// Whether `user_id` holds any role in `organization_id`.

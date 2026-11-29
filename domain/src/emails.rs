@@ -18,6 +18,7 @@ use crate::{
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
+        account::{expires_in, Welcome},
         action::ActionAssigned,
         calendar_attachments, compose,
         organization::AddedToOrganization,
@@ -27,15 +28,19 @@ use crate::{
         },
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
-    email_outbox::{self, Attachment, Envelope, Mailer, Receipt, Subject},
+    email_outbox::{
+        self, Attachment, Envelope, Mailer, OutgoingEmail, Receipt, Subject, TokenEnvelope,
+    },
     error::Error,
     error::{DomainErrorKind, InternalErrorKind},
     gateway::ical::{self, DescriptionParts, OpenAction},
     gateway::resend::{Client as ResendClient, SendEmailRequestBuilder},
     goal,
+    magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
     text::capitalized,
+    token_purpose::TokenPurpose,
     user, users,
     users::Role,
     Id,
@@ -100,19 +105,6 @@ fn frontend_base_url(config: &Config) -> Result<String, Error> {
     })
 }
 
-struct WelcomeEmail;
-impl EmailNotification for WelcomeEmail {
-    fn template_id(config: &Config) -> Option<String> {
-        config.welcome_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "welcome"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.magic_link_email_url_path().to_owned())
-    }
-}
-
 struct PasswordResetEmail;
 impl EmailNotification for PasswordResetEmail {
     fn template_id(config: &Config) -> Option<String> {
@@ -124,115 +116,6 @@ impl EmailNotification for PasswordResetEmail {
     fn url_path_template(config: &Config) -> Option<String> {
         Some(config.password_reset_email_url_path().to_owned())
     }
-}
-
-/// Create a magic link token and send a welcome email to a user.
-///
-/// `inviter` is the user who triggered the invite (typically the coach or
-/// org admin); their name is interpolated into the email body so the
-/// recipient sees who added them.
-///
-/// `kinds` are the kinds of the user's relationships, which name their sessions.
-///
-/// Returns an error if token creation or email delivery fails.
-pub async fn create_and_send_welcome_email(
-    db: &sea_orm::DatabaseConnection,
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    kinds: &[Kind],
-) -> Result<(), Error> {
-    let raw_token = crate::magic_link_token::create_setup_link(db, user.id, config).await?;
-    send_welcome_email(config, user, inviter, kinds, &raw_token).await
-}
-
-/// Create a magic link token and send a best-effort welcome email to a newly created user.
-///
-/// `inviter` is the user who triggered the invite (typically the coach or
-/// org admin); their name is interpolated into the email body. `kinds` are the kinds of the
-/// user's relationships, which name their sessions.
-///
-/// Both token creation and email delivery are best-effort — errors are logged
-/// internally and never propagate to the caller.
-pub async fn notify_welcome_email(
-    db: &sea_orm::DatabaseConnection,
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    kinds: &[Kind],
-) {
-    match crate::magic_link_token::create_setup_link(db, user.id, config).await {
-        Ok(raw_token) => {
-            if let Err(e) = send_welcome_email(config, user, inviter, kinds, &raw_token).await {
-                warn!("Failed to send welcome email to {}: {e:?}", user.email);
-            }
-        }
-        Err(e) => {
-            warn!(
-                "Failed to create magic link token for user {}: {e:?}",
-                user.id
-            );
-        }
-    }
-}
-
-/// What the welcome email calls a session when the invitee's relationships share no one kind.
-const WELCOME_SESSION_LABEL: &str = "session";
-
-/// The label `kinds` share, or [`WELCOME_SESSION_LABEL`] when there are none or they differ.
-fn welcome_session_label(kinds: &[Kind]) -> &'static str {
-    kinds
-        .split_first()
-        .filter(|(first, rest)| rest.iter().all(|kind| kind == *first))
-        .map_or(WELCOME_SESSION_LABEL, |(kind, _)| {
-            kind.rules().session_label()
-        })
-}
-
-/// Build and send the welcome email to a single user.
-async fn send_welcome_email(
-    config: &Config,
-    user: &users::Model,
-    inviter: &users::Model,
-    kinds: &[Kind],
-    magic_link_token: &str,
-) -> Result<(), Error> {
-    info!(
-        "Initiating welcome email for user: {} ({})",
-        user.email, user.id
-    );
-
-    let email_config = ResolvedEmailConfig::new::<WelcomeEmail>(config).await?;
-    info!("Using template ID: {}", email_config.template_id);
-
-    let magic_link_url = email_config
-        .session_url_builder
-        .as_ref()
-        .map(|b| b.build(TOKEN_PLACEHOLDER, magic_link_token))
-        .unwrap_or_default();
-
-    let inviter_full_name = format!("{} {}", inviter.first_name, inviter.last_name);
-
-    debug!("Preparing template variables for {}", user.email);
-
-    let email_request = SendEmailRequestBuilder::new()
-        .from(FROM_ADDRESS)
-        .to_with_name(
-            &user.email,
-            format!("{} {}", user.first_name, user.last_name),
-        )
-        .template_id(&email_config.template_id)
-        .add_variable("first_name", user.first_name.as_str())
-        .add_variable("last_name", user.last_name.as_str())
-        .add_variable("inviter_first_name", inviter.first_name.as_str())
-        .add_variable("inviter_full_name", inviter_full_name.as_str())
-        .add_variable("magic_link_url", magic_link_url.as_str())
-        .add_variable("session_label", welcome_session_label(kinds))
-        .build()
-        .await?;
-    debug!("Email request created for {}", user.email);
-
-    email_config.client.send_email(email_request).await
 }
 
 /// Build and send a password-reset email to a single user.
@@ -474,7 +357,7 @@ impl SessionUrlBuilder {
 struct ResolvedEmailConfig {
     client: ResendClient,
     template_id: String,
-    /// `None` for notification types that don't include app links (e.g. welcome emails).
+    /// `None` for notification types that don't include app links.
     session_url_builder: Option<SessionUrlBuilder>,
 }
 
@@ -1756,6 +1639,91 @@ pub(crate) async fn enqueue_added_to_organization(
     )
     .await
     .map(drop)
+}
+
+/// What the welcome email calls a session, singular and plural, when the invitee's
+/// relationships share no one kind.
+const WELCOME_SESSION_LABELS: (&str, &str) = ("session", "sessions");
+
+/// The session labels `kinds` share, singular and plural, or [`WELCOME_SESSION_LABELS`] when
+/// there are none or they differ.
+fn welcome_session_labels(kinds: &[Kind]) -> (&'static str, &'static str) {
+    kinds
+        .split_first()
+        .filter(|(first, rest)| rest.iter().all(|kind| kind == *first))
+        .map_or(WELCOME_SESSION_LABELS, |(kind, _)| {
+            let rules = kind.rules();
+            (rules.session_label(), rules.session_label_plural())
+        })
+}
+
+/// A welcome email composed around a new setup link, not yet written.
+pub(crate) struct WelcomeInvite {
+    recipient_id: Id,
+    token: Token,
+    email: OutgoingEmail,
+}
+
+impl WelcomeInvite {
+    /// Composes the email inviting `user`, whom `inviter` gave an account in `organization` with
+    /// relationships of `kinds`, around a new setup link, touching no database. Fails when
+    /// `config` composes no email, its link lifetime is out of range, or the copy fails to
+    /// render.
+    pub(crate) fn compose(
+        config: &Config,
+        user: &users::Model,
+        inviter: &users::Model,
+        organization: &organizations::Model,
+        kinds: &[Kind],
+    ) -> Result<Self, Error> {
+        let composing = Composing::at(config, config.magic_link_email_url_path())?;
+        let token = Token::generate(config.magic_link_expiry_seconds())?;
+        let (session_label, session_label_plural) = welcome_session_labels(kinds);
+        let email = compose(
+            &Welcome {
+                recipient: Person::from(user),
+                inviter: Person::from(inviter),
+                organization_name: organization.name.clone(),
+                session_label,
+                session_label_plural,
+                url: composing.page.build(TOKEN_PLACEHOLDER, &token.raw),
+                expires_in: expires_in(config.magic_link_expiry_seconds()),
+            },
+            &composing.brand,
+        )?;
+        Ok(Self {
+            recipient_id: user.id,
+            token,
+            email,
+        })
+    }
+}
+
+/// Writes `invite` on `txn` in its user's setup conversation, failing any older email there not
+/// yet sent, then stores its token, ending any older setup link. The email is never sent after
+/// the token expires. Call it after the change's own writes and audit events, so the outbox's
+/// conversation lock is taken last. That lock comes before the token, so a concurrent resend
+/// waits for this one to commit and then ends its link.
+pub(crate) async fn enqueue_welcome(
+    txn: &DatabaseTransaction,
+    WelcomeInvite {
+        recipient_id,
+        token,
+        email,
+    }: WelcomeInvite,
+) -> Result<(), Error> {
+    email_outbox::replace(
+        txn,
+        TokenEnvelope {
+            kind: Welcome::KIND,
+            recipient_id,
+            purpose: TokenPurpose::Setup,
+            email,
+            deadline: token.expires_at.naive_utc(),
+        },
+    )
+    .await?;
+    token.store(txn, recipient_id, TokenPurpose::Setup).await
 }
 
 /// The title of goal `id`, when there is one and it has a title. A failed read is logged and

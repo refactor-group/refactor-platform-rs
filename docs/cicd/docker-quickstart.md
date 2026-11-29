@@ -63,7 +63,6 @@ PLATFORM="linux/arm64/v8"                    # Or linux/amd64
 #   Email Service Configuration
 # ==============================
 RESEND_API_KEY=""                            # Resend API key for sending emails
-WELCOME_EMAIL_TEMPLATE_ID=""                 # Template ID for welcome emails
 SESSION_REMINDER_LEAD_HOURS=""               # Reminder lead time in hours (default: 24)
 SESSION_REMINDER_POLL_MINUTES=""             # Reminder sweep cadence in minutes (default: 15)
 

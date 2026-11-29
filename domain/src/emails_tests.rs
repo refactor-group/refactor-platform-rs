@@ -25,27 +25,6 @@ fn expect_resend_body(expected: serde_json::Value) -> mockito::Matcher {
     mockito::Matcher::Json(expected)
 }
 
-fn create_test_user() -> users::Model {
-    users::Model {
-        id: Id::new_v4(),
-        first_name: "John".to_string(),
-        last_name: "Doe".to_string(),
-        email: "john.doe@example.com".to_string(),
-        display_name: Some("John Doe".to_string()),
-        password: Some("hashed_password".to_string()),
-        github_username: None,
-        github_profile_url: None,
-        timezone: "UTC".to_string(),
-        default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
-        working_hours_start: crate::working_hours::default_start(),
-        working_hours_end: crate::working_hours::default_end(),
-        roles: vec![],
-        invite_status: None,
-        created_at: chrono::Utc::now().fixed_offset(),
-        updated_at: chrono::Utc::now().fixed_offset(),
-    }
-}
-
 fn create_test_user_with(
     first_name: &str,
     last_name: &str,
@@ -122,11 +101,11 @@ fn create_test_organization() -> organizations::Model {
     }
 }
 
+#[cfg(feature = "mock")]
 fn create_config_with_mock(server_url: &str) -> Config {
     Config::from_args([
         "test",
         "--resend-api-key=test_api_key_123",
-        "--welcome-email-template-id=template_123",
         "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={server_url}"),
     ])
@@ -288,207 +267,26 @@ fn calendar_part(envelope: &Envelope, method: &str) -> String {
     crate::test_utils::email_outbox::calendar_part(&envelope.email)
 }
 
-#[tokio::test]
-async fn test_send_welcome_email_success() {
-    let mut server = setup_test_server().await;
-    let user = create_test_user();
-    let inviter = create_test_user_with("Sarah", "Coach", "sarah.coach@example.com", "UTC");
-    let config = create_config_with_mock(&server.url());
-
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_header("authorization", "Bearer test_api_key_123")
-        .match_header("content-type", "application/json")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"John Doe\" <john.doe@example.com>"],
-            "template": {
-                "id": "template_123",
-                "variables": {
-                    "first_name": "John",
-                    "last_name": "Doe",
-                    "inviter_first_name": "Sarah",
-                    "inviter_full_name": "Sarah Coach",
-                    "magic_link_url": "https://app.example.com/setup/test-magic-link-token",
-                    "session_label": "session"
-                }
-            }
-        })))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r#"{"id":"email_msg_123456789"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let result = send_welcome_email(&config, &user, &inviter, &[], "test-magic-link-token").await;
-    assert!(result.is_ok());
-}
-
-#[tokio::test]
-async fn test_send_welcome_email_missing_api_key() {
-    let config = Config::from_args(["test", "--welcome-email-template-id=template_123"]);
-    assert!(config.resend_api_key().is_none(), "API key should be None");
-
-    let user = create_test_user();
-    let inviter = create_test_user();
-
-    let result = send_welcome_email(&config, &user, &inviter, &[], "test-magic-link-token").await;
-    assert!(result.is_err());
-
-    if let Err(e) = result {
-        match e.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Config) => {}
-            _ => panic!("Expected Config error, got: {:?}", e.error_kind),
-        }
-    }
-}
-
-#[tokio::test]
-async fn test_send_welcome_email_missing_template_id() {
-    let config = Config::from_args(["test", "--resend-api-key=test_api_key_123"]);
-    assert!(
-        config.resend_api_key().is_some(),
-        "API key should be present"
-    );
-    assert!(
-        config.welcome_email_template_id().is_none(),
-        "Template ID should be None"
-    );
-
-    let user = create_test_user();
-    let inviter = create_test_user();
-
-    let result = send_welcome_email(&config, &user, &inviter, &[], "test-magic-link-token").await;
-    assert!(result.is_err());
-
-    if let Err(e) = result {
-        match e.error_kind {
-            DomainErrorKind::Internal(InternalErrorKind::Config) => {}
-            _ => panic!("Expected Config error, got: {:?}", e.error_kind),
-        }
-    }
-}
-
-#[tokio::test]
-async fn test_send_welcome_email_http_error() {
-    let mut server = setup_test_server().await;
-    let user = create_test_user();
-    let inviter = create_test_user();
-    let config = create_config_with_mock(&server.url());
-
-    let _mock = server
-        .mock("POST", "/emails")
-        .with_status(400)
-        .with_body(r#"{"message": "Invalid request"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    // A 400 carries the response body, the caller's only diagnostic, and classifies as
-    // Rejected: retrying sends the same request and gets the same answer.
-    let result = send_welcome_email(&config, &user, &inviter, &[], "test-magic-link-token").await;
-    let err = result.unwrap_err();
-    match err.error_kind {
-        DomainErrorKind::Internal(InternalErrorKind::Rejected(text)) => assert!(
-            text.contains("Invalid request"),
-            "response body not propagated into error, got: {text}"
+#[test]
+fn the_welcome_email_names_sessions_by_the_one_kind_every_relationship_shares() {
+    for (kinds, labels) in [
+        (
+            vec![Kind::Coaching],
+            ("coaching session", "coaching sessions"),
         ),
-        other => panic!("expected Internal(Rejected), got: {other:?}"),
+        (
+            vec![Kind::Coaching, Kind::Coaching],
+            ("coaching session", "coaching sessions"),
+        ),
+        (vec![Kind::Colleague], ("session", "sessions")),
+        (vec![], ("session", "sessions")),
+        (
+            vec![Kind::Coaching, Kind::Colleague],
+            ("session", "sessions"),
+        ),
+    ] {
+        assert_eq!(welcome_session_labels(&kinds), labels, "{kinds:?}");
     }
-}
-
-#[tokio::test]
-async fn test_send_welcome_email_escapes_name_with_specials() {
-    // Integration-level counterpart to gateway::resend's
-    // `test_format_mailbox_quotes_and_escapes_specials`: a user whose
-    // assembled name contains a comma must land in the `to` field as a
-    // quoted-string, not as two malformed mailboxes.
-    let mut server = setup_test_server().await;
-    let user = create_test_user_with("Jane", "Doe, Jr.", "jane.jr@example.com", "UTC");
-    let inviter = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
-    let config = create_config_with_mock(&server.url());
-
-    let _mock = server
-        .mock("POST", "/emails")
-        .match_body(expect_resend_body(serde_json::json!({
-            "from": FROM_ADDRESS,
-            "to": ["\"Jane Doe, Jr.\" <jane.jr@example.com>"],
-            "template": {
-                "id": "template_123",
-                "variables": {
-                    "first_name": "Jane",
-                    "last_name": "Doe, Jr.",
-                    "inviter_first_name": "Alex",
-                    "inviter_full_name": "Alex Smith",
-                    "magic_link_url": "https://app.example.com/setup/test-magic-link-token",
-                    "session_label": "session"
-                }
-            }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    let result = send_welcome_email(&config, &user, &inviter, &[], "test-magic-link-token").await;
-    assert!(result.is_ok());
-}
-
-/// Sends a welcome email to an invitee whose relationships are of `kinds`, expecting it to carry
-/// `label`.
-async fn assert_welcome_session_label(kinds: &[coaching_relationship_kind::Kind], label: &str) {
-    let mut server = setup_test_server().await;
-    let user = create_test_user();
-    let inviter = create_test_user_with("Sarah", "Coach", "sarah.coach@example.com", "UTC");
-    let config = create_config_with_mock(&server.url());
-    let mock = server
-        .mock("POST", "/emails")
-        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-            "template": { "variables": { "session_label": label } }
-        })))
-        .with_status(200)
-        .with_body(r#"{"id":"email_test"}"#)
-        .expect(1)
-        .create_async()
-        .await;
-
-    send_welcome_email(&config, &user, &inviter, kinds, "test-magic-link-token")
-        .await
-        .expect("the welcome email sends");
-    mock.assert_async().await;
-}
-
-#[tokio::test]
-async fn a_coaching_invites_welcome_email_says_coaching_session() {
-    assert_welcome_session_label(
-        &[coaching_relationship_kind::Kind::Coaching],
-        "coaching session",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn a_colleague_invites_welcome_email_says_session() {
-    assert_welcome_session_label(&[coaching_relationship_kind::Kind::Colleague], "session").await;
-}
-
-#[tokio::test]
-async fn a_welcome_email_with_no_relationship_says_session() {
-    assert_welcome_session_label(&[], "session").await;
-}
-
-#[tokio::test]
-async fn a_welcome_email_with_mixed_kinds_says_session() {
-    assert_welcome_session_label(
-        &[
-            coaching_relationship_kind::Kind::Coaching,
-            coaching_relationship_kind::Kind::Colleague,
-        ],
-        "session",
-    )
-    .await;
 }
 
 // ── Password Reset Email Tests ─────────────────────────────────────

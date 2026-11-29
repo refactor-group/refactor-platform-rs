@@ -28,8 +28,9 @@ pub(crate) struct ValidateParams {
     ),
     responses(
         (status = 200, description = "Successfully retrieved a User", body = domain::users::Model),
-        (status = 400, description = "Invalid login token"),
-        (status = 401, description = "Expired token"),
+        (status = 400, description = "Missing token"),
+        (status = 404, description = "Unknown, used or replaced setup link"),
+        (status = 410, description = "Expired setup link"),
         (status = 429, description = "Too many requests (per-IP throttle)"),
     )
 )]
@@ -60,6 +61,8 @@ pub(crate) async fn validate(
     request_body = CompleteSetupParams,
     responses(
         (status = 200, description = "User profile successfully updated", body = domain::users::Model),
+        (status = 404, description = "Unknown, used or replaced setup link"),
+        (status = 410, description = "Expired setup link"),
         (status = 422, description = "Password confirmation does not match"),
         (status = 429, description = "Too many requests (per-IP throttle)"),
         (status = 503, description = "Service temporarily unavailable")
@@ -209,7 +212,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_setup_returns_401_for_expired_token() {
+    async fn complete_setup_returns_410_for_expired_token() {
         let user_id = Id::new_v4();
         let expired_token = magic_link_tokens::Model {
             expires_at: (Utc::now() - Duration::hours(1)).into(),
@@ -241,7 +244,7 @@ mod tests {
 
         let response: Response = app.oneshot(request).await.unwrap();
 
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::GONE);
     }
 
     #[tokio::test]

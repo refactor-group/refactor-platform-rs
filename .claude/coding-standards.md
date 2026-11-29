@@ -339,7 +339,7 @@ txn.commit().await?;  // Rolls back automatically if we never reach here
 
 New and moved senders write their emails through `domain::email_outbox`; see `docs/architecture/email_outbox.md` for the details.
 
-- Write the email in the transaction that makes the change it announces, after that change's own writes, since the conversation lock is taken last. Load everything the email names before the transaction begins; never read through the pool inside it.
+- Write the email in the transaction that makes the change it announces, after that change's own writes and its audit events, since the conversation lock is taken last: the audit lock is the last lock before it, so every write takes the two in that order. Load everything the email names before the transaction begins; never read through the pool inside it.
 - Pick the `Subject` by conversation: `CoachingRelationship` for session and series emails, `User` for any other email to one person. An email carrying an expiring link is written as a `TokenEnvelope`, which puts it in its `Token` conversation.
 - Give an email a deadline only when there is a known instant after which delivering it is worse than not delivering it, chiefly a link whose token expires; set it to that expiry. Write such an email as a `TokenEnvelope` with `email_outbox::replace`, the only way to set a deadline, so a newer token's email replaces the older one. A deadline is not a priority or a send time.
 - Use `enqueue` for everything else; an email that still informs when late is bounded by the outbox's max age alone.
@@ -422,20 +422,18 @@ The error-type chain (`entity_api::error` → `domain::error` → `web::Error`) 
 Controllers (web handlers) should be **thin orchestrators**: accept a request, call domain logic, and map the result to an HTTP response. Keep side-effect concerns — logging, best-effort error handling, retries — in the domain layer, not in controllers.
 
 ```rust
-// ✅ Good — controller delegates side-effect handling to domain
+// ✅ Good: the domain call writes the welcome email in its own transaction
 pub async fn create(...) -> Result<impl IntoResponse, Error> {
-    let user = UserApi::create_by_organization(db, org_id, model).await?;
-    EmailsApi::notify_welcome_email(&config, &user).await;
+    let user = UserApi::create_in_organization(db, &config, recorder, &inviter, &org, model, rel).await?;
     Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))
 }
 
-// ❌ Bad — controller handles email error logging
-pub async fn create(...) -> Result<impl IntoResponse, Error> {
-    let user = UserApi::create_by_organization(db, org_id, model).await?;
-    if let Err(e) = EmailsApi::notify_welcome_email(&config, &user).await {
-        warn!("Failed to send welcome email: {e:?}");
+// ❌ Bad: the controller swallows the domain error itself
+pub async fn resend_invite(...) -> Result<impl IntoResponse, Error> {
+    if let Err(e) = UserApi::resend_invite(db, &config, &user, &inviter, &org).await {
+        warn!("Failed to resend the invite: {e:?}");
     }
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), user)))
+    Ok(Json(ApiResponse::new(StatusCode::OK.into(), user)))
 }
 ```
 

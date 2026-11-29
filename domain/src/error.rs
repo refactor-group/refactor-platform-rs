@@ -97,6 +97,8 @@ pub enum EntityErrorKind {
     /// for password-reset endpoints so attackers can't distinguish these
     /// three cases via the response.
     InvalidOrExpiredToken,
+    /// A magic link token that exists but has passed its expiry.
+    TokenExpired,
     /// User has exceeded the per-email password-reset request rate limit.
     PasswordResetRateLimited,
     /// Requester has exceeded the per-user cap on user-lookup requests.

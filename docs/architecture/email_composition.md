@@ -31,6 +31,7 @@ domain/src/email_composition/
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
   action.rs    ActionAssigned
   organization.rs  AddedToOrganization
+  account.rs   Welcome
 ```
 
 Each email is a struct of facts already formatted for its recipient: dates in their zone,
@@ -163,6 +164,18 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   admin"), tells a user who now belongs to several organizations to pick this one from the
   switcher, and links to `/dashboard`. It goes in the user's own conversation, carries no
   calendar part, and is not written when the user added themselves.
+- **Welcome**: creating a member writes their email in the create's transaction, after the
+  user, relationship and audit writes; resending their invite writes it in a transaction of
+  its own. A `WelcomeInvite` is composed around a newly generated setup token before the
+  audit lock is taken, so a copy that does not render stores no token; `enqueue_welcome`
+  writes the email with `email_outbox::replace` in the user's `setup` token conversation,
+  with the token's expiry as its deadline, then stores the token's hash, ending any older
+  setup link. Taking the conversation lock first makes a concurrent resend wait, so only one
+  link stays live. The copy names the admin who invited
+  them and the organization, lists three first steps, links to the setup page
+  (`MAGIC_LINK_EMAIL_URL_PATH`), and says how long the link lasts in whole days, else whole
+  hours, else minutes. Sessions are named by the invitee's relationship kind when all their
+  relationships share one, else `session`. It carries no calendar part.
 - **Session reminders**: the reminder sweep writes each claimed reminder in a transaction
   that locks the session, checks the claim still holds and keeps it. A `ReminderNotice`
   loads the parties before the transaction; inside it `Reminder::of` reads whether the
@@ -180,7 +193,7 @@ Production refuses to start without `FRONTEND_BASE_URL`, next to the email provi
 ## Tests
 
 - `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`,
-  `organization_tests.rs`: one snapshot
+  `organization_tests.rs`, `account_tests.rs`: one snapshot
   of the subject, preheader and text per email and per branch that changes its copy, plus a
   test per optional fact shown both ways.
 - `email_composition/tests.rs`: one HTML snapshot (the session-scheduled email) as the

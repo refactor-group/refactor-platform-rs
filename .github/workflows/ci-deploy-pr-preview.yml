@@ -1245,7 +1245,6 @@ jobs:
                   TIPTAP_APP_ID='${{ vars.TIPTAP_APP_ID || 'UNUSED' }}'
                   TIPTAP_URL='${{ vars.TIPTAP_URL || 'UNUSED' }}'
                   RESEND_API_KEY='${{ secrets.RESEND_API_KEY || 'UNUSED' }}'
-                  WELCOME_EMAIL_TEMPLATE_ID='${{ vars.WELCOME_EMAIL_TEMPLATE_ID || 'UNUSED' }}'
                   # Blank, not 'UNUSED': these parse as numbers, and an empty value
                   # falls back to the in-code defaults (24h / 15min).
                   SESSION_REMINDER_LEAD_HOURS='${{ vars.SESSION_REMINDER_LEAD_HOURS }}'

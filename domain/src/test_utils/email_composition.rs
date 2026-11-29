@@ -6,7 +6,7 @@ use crate::email_composition::session::CancelReason;
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
     Email, Parties, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled, SessionCancelled,
-    SessionReminder, SessionRescheduled, SessionScheduled, When,
+    SessionReminder, SessionRescheduled, SessionScheduled, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -177,6 +177,26 @@ pub(crate) fn added_to_organization() -> AddedToOrganization {
     }
 }
 
+/// Invited to Acme Corp by Alex Smith, with coaching relationships only.
+pub(crate) fn welcome() -> Welcome {
+    let Parties {
+        recipient,
+        other,
+        session_label,
+        session_label_plural,
+        organization_name,
+    } = parties();
+    Welcome {
+        recipient,
+        inviter: other,
+        organization_name,
+        session_label,
+        session_label_plural,
+        url: "https://app.example.com/setup/raw-token".into(),
+        expires_in: "3 days".into(),
+    }
+}
+
 /// Every kind's sample, and the series reschedule from one session on, composed with
 /// `brand`, beside its name.
 pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
@@ -197,6 +217,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
         composed(&added_to_organization(), brand),
+        composed(&welcome(), brand),
     ]
 }
 

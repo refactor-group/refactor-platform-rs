@@ -1,12 +1,12 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Most still use Resend-hosted templates filled with variables. The single-session emails that carry an invite or a cancellation are composed in the backend from in-repo templates (see [Email composition](email_composition.md)): the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, and the session reminder by the reminder sweep in the transaction that keeps its claim. The rest move the same way, one sender at a time. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
 | Notification | Trigger | Recipients |
 |---|---|---|
-| Welcome | User created | New user |
+| Welcome | An admin creates a member, or resends their invite | The new member |
 | Session Scheduled | Coaching session created | Coach + coachee |
 | Session Reminder | Periodic sweep, 24h before the session starts | Coachee; both colleagues |
 | Session Rescheduled | Periodic sweep, once a single session's edited schedule settles | Coach + coachee |
@@ -15,35 +15,33 @@ Transactional emails are sent via [Resend](https://resend.com/). Most still use 
 
 Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
-## Two-Tier Pattern
+## How Emails Are Written
 
-All email logic lives in `domain/src/emails.rs`, organized into two tiers:
+Every email except the password reset is composed in the repo (`domain/src/email_composition/`) and written to the outbox in the transaction that makes the change it announces, by an `enqueue_*` helper in `domain/src/emails.rs` that the domain write calls. Controllers never send email. See `docs/architecture/email_outbox.md`.
 
-**Tier 1 — `notify_*` orchestration (public).** Controllers call these. They look up any additional data needed via `entity_api`, then delegate to a private `send_*` function.
-
-**Tier 2 — `send_*` construction (private).** Pure email senders. They take all data as parameters, build a `SendEmailRequest` with template variables, and fire via `gateway::resend::Client::send_email()`.
+The one sender still on a Resend template is the password reset:
 
 ```mermaid
 flowchart TD
-    subgraph web["Controllers"]
-        UC["user_controller::create()"]
+    subgraph reset["domain/src/password_reset.rs"]
+        PR["process_reset_in_background(), on tokio::spawn"]
     end
 
     subgraph domain["domain/src/emails.rs"]
-        NW["notify_welcome_email()"]
+        SP["send_password_reset_email()"]
     end
 
     subgraph gateway["Resend Gateway"]
-        MS["tokio::spawn — fire-and-forget"]
+        SE["Client::send_email()"]
     end
 
-    UC --> NW
-    NW --> MS
+    PR --> SP
+    SP --> SE
 ```
 
 ## Error Handling
 
-All email sending is **best-effort** — failures never block the primary operation.
+A failed read or render costs only the email; a failed outbox write fails the change it announces, as below.
 
 - **Session scheduled**: Its reads run before the create's transaction; a failed read or render is logged and costs only the email. Only the outbox write can fail the create.
 - **Series scheduled**: Its reads run before the create's transaction. Inside it, after the inserts and notice stamps, each member's email is written with the series invite; the subject names the other participant and the first session's day, and the copy tells the scheduler "You scheduled...". A failed read or render costs only the email; only the outbox write can fail the create.
@@ -51,7 +49,7 @@ All email sending is **best-effort** — failures never block the primary operat
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many active organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the organizations read and the outbox write, both on the grant's transaction, can fail the grant.
-- **Welcome email**: Uses `?` propagation for config errors (missing API key/template ID is a deployment issue worth surfacing). HTTP delivery is still fire-and-forget via `tokio::spawn()`.
+- **Welcome**: Written in the transaction that creates the member, after the user, relationship and audit writes, together with their setup link: the email is written with `email_outbox::replace` in the user's `setup` token conversation with the token's expiry as its deadline, so it is never sent after the link expires, then the link's token is stored (ending any older setup link). The email is rendered before the audit writes, so the audit lock is never held while it renders. Everything it names (the admin, the organization, the new user and their relationship's kind) is passed in. It names the admin and the organization, lists three first steps, and calls sessions by the invitee's relationship kind (`coaching session`, else `session` when they have none or both kinds). A stack that cannot compose, a link lifetime out of range, or a failed render skips both the link and the email and the member is still created; only the token and outbox writes can fail the create. Resending the invite issues a new link and writes a new email in one transaction, which fails any older welcome email not yet sent; there any failure fails the request, including a stack with no email provider, which is refused before anything is written.
 
 ## EmailNotification Trait
 
@@ -59,7 +57,6 @@ Encapsulates config resolution so `send_*` functions don't leak config details t
 
 | Implementor | Env Var |
 |---|---|
-| `WelcomeEmail` | `WELCOME_EMAIL_TEMPLATE_ID` |
 | `PasswordResetEmail` | `PASSWORD_RESET_EMAIL_TEMPLATE_ID` |
 
 The composed session and series cancellations carry no link: the record is deleted by the
@@ -120,22 +117,13 @@ not scheduled.
 
 Resend templates live outside this repository, so a variable is renamed in three releases:
 the backend sends the new name beside the old one, the template switches to the new name,
-and a later release stops sending the old one. These old names are no longer sent:
+and a later release stops sending the old one.
 
-| Template | Old variable, no longer sent | Use instead |
-|---|---|---|
-| Welcome | `coach_first_name` | `inviter_first_name` |
-| Welcome | `coach_full_name` | `inviter_full_name` |
-
-Both welcome variables name whoever sent the invite, who may be an admin or a colleague
-rather than a coach. The session and series templates name the other participant
+The session and series templates name the other participant
 by `other_user_role`, which is `colleague` in a colleague relationship, and name the session
 by `session_label` (`Rules::session_label`): `coaching session`, or `session` for colleagues.
 They also carry its plural, `session_label_plural` (`Rules::session_label_plural`):
 `coaching sessions`, or `sessions` for colleagues.
-The welcome template carries `session_label` alone, from the invitee's relationships in the
-organization: their kind's label when all share one kind, or `session` when there are none
-or both kinds.
 
 The `.ics` DESCRIPTION has no template. One invite goes to both participants, so it names
 the pair rather than "the other person": `Coach: {name}` for coaching, and
@@ -228,7 +216,8 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 | Variable | Description |
 |---|---|
 | `RESEND_API_KEY` | API authentication |
-| `WELCOME_EMAIL_TEMPLATE_ID` | Welcome email template |
+| `MAGIC_LINK_EMAIL_URL_PATH` | Path of the welcome email's setup link, with `{token}` (default: `/setup/{token}`) |
+| `MAGIC_LINK_EXPIRY_SECONDS` | How long a setup link lasts, and so the welcome email's deadline (default: `259200`, 3 days) |
 | `SESSION_REMINDER_LEAD_HOURS` | How far ahead of a session its reminder is sent (default: `24`) |
 | `SESSION_REMINDER_POLL_MINUTES` | How often the reminder sweep runs (default: `15`) |
 | `SESSION_RESCHEDULE_SETTLE_SECONDS` | How long a single session's schedule must be quiet before its reschedule is emailed (default: `60`, minimum `1`) |
@@ -239,7 +228,7 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 
 | File | Role |
 |---|---|
-| `domain/src/emails.rs` | `notify_*` + `send_*` + `EmailNotification` trait; builds and enqueues the composed emails |
+| `domain/src/emails.rs` | `enqueue_*` helpers that compose and enqueue each email; `send_password_reset_email` and the `EmailNotification` trait for the last template sender |
 | `domain/src/email_composition/` | Composed emails: the `Email` trait, `compose`, the shared view pieces |
 | `domain/src/gateway/resend.rs` | HTTP client, request builder, fire-and-forget delivery |
 | `domain/src/jobs/session_reminder.rs` | The reminder sweep |

@@ -5,8 +5,9 @@ the token conversation (`Subject::Token`, stored as `user/{id}/{purpose}`), `rep
 superseding older unsent rows, the tightened CHECK that a row keeps its body exactly while
 pending, and the per-IP throttle on `/magic-link/*`.
 
-No sender sets a deadline or uses `replace` yet, so this plan drives the outbox directly:
-rows are inserted with SQL, the sweep delivers them to a mock Resend, and results are read
+This plan drives the outbox directly, apart from any sender (the welcome email, the one
+sender using `replace`, has its own plan, `welcome_and_password_reset_e2e.md`): rows are
+inserted with SQL, the sweep delivers them to a mock Resend, and results are read
 back with psql and the backend log.
 
 Design: `docs/architecture/email_outbox.md`, `docs/architecture/throttling.md`.
