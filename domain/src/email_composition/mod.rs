@@ -24,7 +24,7 @@ pub mod organization;
 pub mod series;
 pub mod session;
 
-pub use account::Welcome;
+pub use account::{PasswordReset, Welcome};
 pub use action::ActionAssigned;
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};

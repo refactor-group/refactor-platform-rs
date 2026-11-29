@@ -13,7 +13,6 @@ chrono = { version = "0.4.38", features = ["serde"] }
 chrono-tz = "0.10"
 # Inlines the email layout's stylesheet; no fetching or file loading.
 css-inline = { version = "0.25", default-features = false }
-email_address = "0.2"
 entity = { path = "../entity" }
 entity_api = { path = "../entity_api" }
 events = { path = "../events" }

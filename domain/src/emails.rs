@@ -18,7 +18,7 @@ use crate::{
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
-        account::{expires_in, Welcome},
+        account::{expires_in, PasswordReset, Welcome},
         action::ActionAssigned,
         calendar_attachments, compose,
         organization::AddedToOrganization,
@@ -28,13 +28,10 @@ use crate::{
         },
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
-    email_outbox::{
-        self, Attachment, Envelope, Mailer, OutgoingEmail, Receipt, Subject, TokenEnvelope,
-    },
+    email_outbox::{self, Attachment, Envelope, Mailer, Receipt, Subject, TokenEnvelope},
     error::Error,
     error::{DomainErrorKind, InternalErrorKind},
     gateway::ical::{self, DescriptionParts, OpenAction},
-    gateway::resend::{Client as ResendClient, SendEmailRequestBuilder},
     goal,
     magic_link_token::Token,
     organization::{self, StatusFilter},
@@ -54,104 +51,12 @@ mod tests;
 #[path = "emails_sqlite_tests.rs"]
 mod sqlite_tests;
 
-/// Trait for email notifications that need common config prerequisites.
-///
-/// Implementors declare which template ID to use and a human-readable name
-/// for log messages. The trait provides default implementations for resolving
-/// the template ID and frontend base URL from config with consistent error handling.
-trait EmailNotification {
-    /// Return the template ID from config for this notification type.
-    fn template_id(config: &Config) -> Option<String>;
-
-    /// Human-readable name used in log/error messages (e.g. "session scheduled").
-    fn notification_name() -> &'static str;
-
-    /// Resolve the template ID from config, or return a config error.
-    fn resolve_template_id(config: &Config) -> Result<String, Error> {
-        Self::template_id(config).ok_or_else(|| {
-            error!(
-                "{} email template ID not configured",
-                Self::notification_name()
-            );
-            Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
-            }
-        })
-    }
-
-    /// Return the URL path template from config for this notification type, if any.
-    /// The template may contain `{session_id}` as a placeholder.
-    fn url_path_template(_config: &Config) -> Option<String> {
-        None
-    }
-
-    /// Resolve the frontend base URL from config, or return a config error.
-    fn resolve_base_url(config: &Config) -> Result<String, Error> {
-        frontend_base_url(config).inspect_err(|_| {
-            error!(
-                "Frontend base URL not configured, cannot send {} notification",
-                Self::notification_name()
-            )
-        })
-    }
-}
-
 /// `config`'s frontend base URL, or a config error when it names none.
 fn frontend_base_url(config: &Config) -> Result<String, Error> {
     config.frontend_base_url().ok_or_else(|| Error {
         source: None,
         error_kind: DomainErrorKind::Internal(InternalErrorKind::Config),
     })
-}
-
-struct PasswordResetEmail;
-impl EmailNotification for PasswordResetEmail {
-    fn template_id(config: &Config) -> Option<String> {
-        config.password_reset_email_template_id()
-    }
-    fn notification_name() -> &'static str {
-        "password reset"
-    }
-    fn url_path_template(config: &Config) -> Option<String> {
-        Some(config.password_reset_email_url_path().to_owned())
-    }
-}
-
-/// Build and send a password-reset email to a single user.
-///
-/// Called from the password-reset domain flow after a token has been issued.
-/// Note: logs `user.id` rather than `user.email` — raw email addresses are
-/// PII and are not emitted at INFO level on this code path.
-pub(crate) async fn send_password_reset_email(
-    config: &Config,
-    user: &users::Model,
-    raw_token: &str,
-) -> Result<(), Error> {
-    info!("Initiating password-reset email for user {}", user.id);
-
-    let email_config = ResolvedEmailConfig::new::<PasswordResetEmail>(config).await?;
-
-    let password_reset_url = email_config
-        .session_url_builder
-        .as_ref()
-        .map(|b| b.build(TOKEN_PLACEHOLDER, raw_token))
-        .unwrap_or_default();
-
-    let email_request = SendEmailRequestBuilder::new()
-        .from(FROM_ADDRESS)
-        .to_with_name(
-            &user.email,
-            format!("{} {}", user.first_name, user.last_name),
-        )
-        .template_id(&email_config.template_id)
-        .add_variable("first_name", user.first_name.as_str())
-        .add_variable("last_name", user.last_name.as_str())
-        .add_variable("password_reset_url", password_reset_url.as_str())
-        .build()
-        .await?;
-
-    email_config.client.send_email(email_request).await
 }
 
 /// A start (assumed UTC) in the recipient's timezone, as composed emails show it.
@@ -349,41 +254,6 @@ impl SessionUrlBuilder {
     /// The page itself, for a path with no placeholder.
     fn url(&self) -> String {
         format!("{}{}", self.base_url, self.path_template)
-    }
-}
-
-/// Pre-resolved Resend configuration, created once per notification
-/// so that config errors propagate before per-recipient sends begin.
-struct ResolvedEmailConfig {
-    client: ResendClient,
-    template_id: String,
-    /// `None` for notification types that don't include app links.
-    session_url_builder: Option<SessionUrlBuilder>,
-}
-
-impl ResolvedEmailConfig {
-    /// Resolve all Resend configuration for the given notification type.
-    ///
-    /// Creates the HTTP client and resolves the template ID via the
-    /// `EmailNotification` trait. URL support is derived from the trait:
-    /// if `url_path_template` returns `Some`, the base URL is also resolved.
-    async fn new<N: EmailNotification>(config: &Config) -> Result<Self, Error> {
-        let client = ResendClient::new(config).await?;
-        let template_id = N::resolve_template_id(config)?;
-
-        let session_url_builder = match N::url_path_template(config) {
-            Some(path_template) => Some(SessionUrlBuilder {
-                base_url: N::resolve_base_url(config)?,
-                path_template,
-            }),
-            None => None,
-        };
-
-        Ok(Self {
-            client,
-            template_id,
-            session_url_builder,
-        })
     }
 }
 
@@ -1657,73 +1527,100 @@ fn welcome_session_labels(kinds: &[Kind]) -> (&'static str, &'static str) {
         })
 }
 
-/// A welcome email composed around a new setup link, not yet written.
-pub(crate) struct WelcomeInvite {
-    recipient_id: Id,
+/// An email composed around a new magic link, not yet written.
+pub(crate) struct MagicLinkEmail {
+    envelope: TokenEnvelope,
     token: Token,
-    email: OutgoingEmail,
 }
 
-impl WelcomeInvite {
+impl MagicLinkEmail {
     /// Composes the email inviting `user`, whom `inviter` gave an account in `organization` with
     /// relationships of `kinds`, around a new setup link, touching no database. Fails when
     /// `config` composes no email, its link lifetime is out of range, or the copy fails to
     /// render.
-    pub(crate) fn compose(
+    pub(crate) fn welcome(
         config: &Config,
         user: &users::Model,
         inviter: &users::Model,
         organization: &organizations::Model,
         kinds: &[Kind],
     ) -> Result<Self, Error> {
-        let composing = Composing::at(config, config.magic_link_email_url_path())?;
-        let token = Token::generate(config.magic_link_expiry_seconds())?;
         let (session_label, session_label_plural) = welcome_session_labels(kinds);
-        let email = compose(
-            &Welcome {
+        Self::compose(config, user, TokenPurpose::Setup, |url, expires_in| {
+            Welcome {
                 recipient: Person::from(user),
                 inviter: Person::from(inviter),
                 organization_name: organization.name.clone(),
                 session_label,
                 session_label_plural,
-                url: composing.page.build(TOKEN_PLACEHOLDER, &token.raw),
-                expires_in: expires_in(config.magic_link_expiry_seconds()),
-            },
-            &composing.brand,
-        )?;
-        Ok(Self {
-            recipient_id: user.id,
-            token,
-            email,
+                url,
+                expires_in,
+            }
         })
     }
-}
 
-/// Writes `invite` on `txn` in its user's setup conversation, failing any older email there not
-/// yet sent, then stores its token, ending any older setup link. The email is never sent after
-/// the token expires. Call it after the change's own writes and audit events, so the outbox's
-/// conversation lock is taken last. That lock comes before the token, so a concurrent resend
-/// waits for this one to commit and then ends its link.
-pub(crate) async fn enqueue_welcome(
-    txn: &DatabaseTransaction,
-    WelcomeInvite {
-        recipient_id,
-        token,
-        email,
-    }: WelcomeInvite,
-) -> Result<(), Error> {
-    email_outbox::replace(
-        txn,
-        TokenEnvelope {
-            kind: Welcome::KIND,
-            recipient_id,
-            purpose: TokenPurpose::Setup,
-            email,
-            deadline: token.expires_at.naive_utc(),
-        },
-    )
-    .await?;
-    token.store(txn, recipient_id, TokenPurpose::Setup).await
+    /// Composes the email letting `user` choose a new password around a new reset link,
+    /// touching no database. Fails as [`Self::welcome`] does.
+    pub(crate) fn password_reset(config: &Config, user: &users::Model) -> Result<Self, Error> {
+        Self::compose(
+            config,
+            user,
+            TokenPurpose::PasswordReset,
+            |url, expires_in| PasswordReset {
+                recipient: Person::from(user),
+                url,
+                expires_in,
+            },
+        )
+    }
+
+    /// The email `email` builds from a new `purpose` link for `user` and how long it lasts in
+    /// words, composed, beside that link's token.
+    fn compose<E: Email>(
+        config: &Config,
+        user: &users::Model,
+        purpose: TokenPurpose,
+        email: impl FnOnce(String, String) -> E,
+    ) -> Result<Self, Error> {
+        let (path_template, expiry_seconds) = match purpose {
+            TokenPurpose::Setup => (
+                config.magic_link_email_url_path(),
+                config.magic_link_expiry_seconds(),
+            ),
+            TokenPurpose::PasswordReset => (
+                config.password_reset_email_url_path(),
+                config.password_reset_token_expiry_seconds(),
+            ),
+        };
+        let composing = Composing::at(config, path_template)?;
+        let token = Token::generate(expiry_seconds)?;
+        let email = email(
+            composing.page.build(TOKEN_PLACEHOLDER, &token.raw),
+            expires_in(expiry_seconds),
+        );
+        Ok(Self {
+            envelope: TokenEnvelope {
+                kind: E::KIND,
+                recipient_id: user.id,
+                purpose,
+                email: compose(&email, &composing.brand)?,
+                deadline: token.expires_at.naive_utc(),
+            },
+            token,
+        })
+    }
+
+    /// Writes this on `txn` in its user's conversation for its link's purpose, failing any older
+    /// email there not yet sent, then stores its token, ending any older link of that purpose.
+    /// The email is never sent after the token expires. Call it after the change's own writes
+    /// and audit events, so the outbox's conversation lock is taken last. That lock comes before
+    /// the token, so a concurrent request waits for this one to commit and then ends its link.
+    pub(crate) async fn enqueue(self, txn: &DatabaseTransaction) -> Result<(), Error> {
+        let Self { envelope, token } = self;
+        let (recipient_id, purpose) = (envelope.recipient_id, envelope.purpose);
+        email_outbox::replace(txn, envelope).await?;
+        token.store(txn, recipient_id, purpose).await
+    }
 }
 
 /// The title of goal `id`, when there is one and it has a title. A failed read is logged and

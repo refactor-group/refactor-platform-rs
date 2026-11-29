@@ -86,7 +86,6 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "frontend_base_url",
     "magic_link_email_url_path",
     "magic_link_expiry_seconds",
-    "password_reset_email_template_id",
     "password_reset_email_url_path",
     "password_reset_token_expiry_seconds",
     "session_reminder_lead_hours",
@@ -310,10 +309,6 @@ pub struct Config {
     /// Expiry duration in seconds for magic link tokens (default: 72 hours).
     #[arg(long, env, default_value_t = DEFAULT_MAGIC_LINK_EXPIRY_SECONDS)]
     magic_link_expiry_seconds: u64,
-    /// The MailerSend template ID for password-reset emails.
-    /// Personalization variables: `first_name`, `last_name`, `password_reset_url`.
-    #[arg(long, env)]
-    password_reset_email_template_id: Option<String>,
     /// URL path template for the password reset page.
     /// Use `{token}` as a placeholder for the reset token.
     #[arg(long, env, default_value = DEFAULT_PASSWORD_RESET_EMAIL_URL_PATH)]
@@ -698,10 +693,6 @@ impl Config {
         self.debug_field("magic_link_email_url_path", &self.magic_link_email_url_path);
         self.debug_field("magic_link_expiry_seconds", &self.magic_link_expiry_seconds);
         self.debug_field(
-            "password_reset_email_template_id",
-            &self.password_reset_email_template_id,
-        );
-        self.debug_field(
             "password_reset_email_url_path",
             &self.password_reset_email_url_path,
         );
@@ -814,11 +805,6 @@ impl Config {
     /// Returns the expiry duration in seconds for magic link tokens.
     pub fn magic_link_expiry_seconds(&self) -> u64 {
         self.magic_link_expiry_seconds
-    }
-
-    /// Returns the MailerSend template ID for password-reset emails, if configured.
-    pub fn password_reset_email_template_id(&self) -> Option<String> {
-        self.password_reset_email_template_id.clone()
     }
 
     /// Returns the URL path template for the password reset page.

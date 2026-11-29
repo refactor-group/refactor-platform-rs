@@ -12,7 +12,7 @@ use entity_api::{
 use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
-    emails::{enqueue_welcome, WelcomeInvite},
+    emails::MagicLinkEmail,
     error::Error,
     error::{reason, DomainErrorKind, EntityErrorKind, InternalErrorKind},
     gateway::mailer,
@@ -175,14 +175,15 @@ pub async fn create_in_organization(
         create_for_invitee(&txn, actor, organization_id, new_user.id, relationship).await?;
 
     // Rendered before the audit lock, so that lock is never held while it renders.
-    let welcome = WelcomeInvite::compose(config, &new_user, inviter, organization, kind.as_slice())
-        .inspect_err(|e| {
-            warn!(
-                "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
-                new_user.id
-            )
-        })
-        .ok();
+    let welcome =
+        MagicLinkEmail::welcome(config, &new_user, inviter, organization, kind.as_slice())
+            .inspect_err(|e| {
+                warn!(
+                    "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
+                    new_user.id
+                )
+            })
+            .ok();
 
     let events = new_user
         .roles
@@ -193,7 +194,7 @@ pub async fn create_in_organization(
     recorder.record_all(&txn, events).await?;
 
     if let Some(welcome) = welcome {
-        enqueue_welcome(&txn, welcome).await?;
+        welcome.enqueue(&txn).await?;
     }
 
     txn.commit().await.map_err(EntityApiError::from)?;
@@ -224,10 +225,10 @@ pub async fn resend_invite(
             .into_iter()
             .map(|relationship| relationship.kind)
             .collect();
-    let invite = WelcomeInvite::compose(config, user, inviter, organization, &kinds)?;
+    let invite = MagicLinkEmail::welcome(config, user, inviter, organization, &kinds)?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
-    enqueue_welcome(&txn, invite).await?;
+    invite.enqueue(&txn).await?;
     txn.commit().await.map_err(EntityApiError::from)?;
 
     Ok(())
