@@ -32,11 +32,11 @@ use crate::{
     error::{DomainErrorKind, InternalErrorKind},
     gateway::ical::{self, DescriptionParts, OpenAction},
     gateway::resend::{Client as ResendClient, SendEmailRequestBuilder},
-    goal, organization, organizations,
+    goal,
+    organization::{self, StatusFilter},
+    organizations,
     text::capitalized,
-    user,
-    user_role::count_organizations,
-    users,
+    user, users,
     users::Role,
     Id,
 };
@@ -1719,7 +1719,7 @@ impl AssignmentNotice {
 /// `txn`, in their own conversation. Call it after the membership's own writes, so the outbox's
 /// conversation lock is taken last. Writes nothing when they added themselves. A stack that
 /// composes no email, or a copy that fails to render, is logged and costs only the email; only
-/// the membership count and the write fail `txn`.
+/// the read of their active organizations and the write fail `txn`.
 pub(crate) async fn enqueue_added_to_organization(
     txn: &DatabaseTransaction,
     config: &Config,
@@ -1744,13 +1744,18 @@ pub(crate) async fn enqueue_added_to_organization(
         inviter: Person::from(inviter),
         organization_name: organization.name.clone(),
         membership: role.into(),
-        several_organizations: count_organizations(txn, user.id).await? > 1,
+        several_organizations: organization::find_by_user(txn, user.id, StatusFilter::Active)
+            .await?
+            .len()
+            > 1,
         url: composing.page.url(),
     };
-    let emails = envelope(&composing.brand, &email, Subject::User(user.id), user.id)
-        .into_iter()
-        .collect();
-    write(txn, emails).await.map(|_| ())
+    email_outbox::enqueue(
+        txn,
+        envelope(&composing.brand, &email, Subject::User(user.id), user.id),
+    )
+    .await
+    .map(drop)
 }
 
 /// The title of goal `id`, when there is one and it has a title. A failed read is logged and

@@ -277,3 +277,31 @@ async fn the_switcher_is_named_only_to_a_user_in_several_organizations() {
     })
     .await;
 }
+
+/// The switcher lists active organizations only, so an archived one does not count.
+#[tokio::test]
+async fn an_archived_organization_does_not_name_the_switcher() {
+    within_time_limit(async {
+        let (db, fixture) = seeded().await;
+        archive_organization(&db, fixture.o2, fixture.user(Caller::Admin)).await;
+
+        attach(
+            &db,
+            &fixture,
+            Caller::Admin,
+            Caller::Outsider,
+            fixture.o1,
+            None,
+        )
+        .await
+        .expect("the attach succeeds");
+        let (_, email) = emails(&db)
+            .await
+            .into_iter()
+            .find(|(row, _)| row.recipient_user_id == fixture.user(Caller::Outsider))
+            .expect("their email is written");
+
+        assert!(!email.text.contains(SWITCHER), "{}", email.text);
+    })
+    .await;
+}

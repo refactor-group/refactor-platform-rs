@@ -337,7 +337,9 @@ async fn attach_to_organization_writes_the_email_last_in_its_transaction() -> Re
             user(user_id, vec![]),
             Some(target_role),
         )]])
-        .append_query_results([[count_row(1)]])
+        // not a super admin, then their active organizations
+        .append_query_results([Vec::<user_roles::Model>::new()])
+        .append_query_results([[organization(organization_id, false)]])
         .append_exec_results((0..2).map(|_| exec_result(1)))
         .into_connection();
     let mailbox = Mailbox::new().await;

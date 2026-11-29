@@ -10,5 +10,4 @@
 <p>You already have an account, so there's nothing new to set up. {% if email.several_organizations %}Sign in as usual and pick {{ email.organization_name }} from the organization switcher.{% else %}Sign in as usual.{% endif %}</p>
 {% call m::button(email.url, "Open Refactor Coach") %}{% endcall %}
 <p class="secondary">Haven't set a password yet? Choose "Forgot password" on the sign-in page.</p>
-<p class="secondary">Questions about {{ email.organization_name }}? Reach out to {{ email.inviter.first_name }} directly.</p>
 {% endblock %}

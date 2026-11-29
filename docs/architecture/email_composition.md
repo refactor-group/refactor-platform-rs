@@ -44,6 +44,7 @@ pub trait Email: Bodies {
     const KIND: &'static str;          // the outbox `kind`
     fn recipient(&self) -> &Person;    // the `to:` address and the greeting
     fn organization_name(&self) -> &str; // the footer's organization
+    fn reason(&self) -> String { /* "you have sessions with {org} on Refactor Coach" */ } // why the footer says they got it
     fn subject(&self) -> String;
     fn attachments(&self) -> Vec<Attachment> { Vec::new() }
 }

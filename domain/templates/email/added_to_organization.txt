@@ -11,6 +11,4 @@ Open Refactor Coach:
 {{ email.url }}
 
 Haven't set a password yet? Choose "Forgot password" on the sign-in page.
-
-Questions about {{ email.organization_name }}? Reach out to {{ email.inviter.first_name }} directly.
 {%- endblock %}
