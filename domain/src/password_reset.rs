@@ -581,7 +581,7 @@ mod tests {
     }
 
     /// The same collapse applies when the token exists but is expired.
-    /// (Underlying error would be `Unauthenticated`; surface must be uniform.)
+    /// (Underlying error would be `TokenExpired`; surface must be uniform.)
     #[tokio::test]
     async fn validate_reset_token_collapses_expired_to_invalid_or_expired() {
         let expired_token = magic_link_tokens::Model {
@@ -606,7 +606,7 @@ mod tests {
             DomainErrorKind::Internal(InternalErrorKind::Entity(
                 EntityErrorKind::InvalidOrExpiredToken
             )),
-            "expired token must be collapsed to InvalidOrExpiredToken (not Unauthenticated)"
+            "expired token must be collapsed to InvalidOrExpiredToken (not TokenExpired)"
         );
     }
 
