@@ -12,6 +12,7 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, Transactio
 use super::*;
 use crate::action::Reassignment;
 use crate::coaching_session::{Frequency, Recurrence};
+use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
@@ -606,9 +607,11 @@ async fn reschedule_series(
         &composing(),
         series.id,
         seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
+        Timing {
+            start_at: next_week() + TimeDelta::days(1),
+            recurrence: weekly_twice(),
+            requested_duration: None,
+        },
     )
     .await
 }
@@ -1092,9 +1095,11 @@ async fn create_series(
         config,
         seeded.relationship.id,
         seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
+        Timing {
+            start_at: next_week() + TimeDelta::days(1),
+            recurrence: weekly_twice(),
+            requested_duration: None,
+        },
     )
     .await
 }

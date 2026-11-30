@@ -209,6 +209,20 @@ pub enum DomainEvent {
         /// relationship, i.e. those still in its organization.
         notify_user_ids: Vec<Id>,
     },
+    /// Emitted when sessions or series are scheduled, moved, changed or cancelled. Coarse:
+    /// participants refetch, and a session that no longer loads was cancelled.
+    CoachingSessionsChanged {
+        /// The relationship the sessions belong to.
+        coaching_relationship_id: Id,
+        /// Every session the write created, moved, changed or deleted.
+        coaching_session_ids: Vec<Id>,
+        /// Every series the write created, changed or deleted, and the series of each session
+        /// it touched; empty when every session was a one-off.
+        coaching_session_series_ids: Vec<Id>,
+        /// User IDs to receive SSE notifications: the participants still in the
+        /// relationship's organization.
+        notify_user_ids: Vec<Id>,
+    },
 }
 
 /// Trait for handling domain events.

@@ -99,10 +99,13 @@ pub(crate) async fn create_with_sessions(
     config: &Config,
     coaching_relationship_id: Id,
     acting_user_id: Id,
-    start_at: NaiveDateTime,
-    recurrence: Recurrence,
-    requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
+    let Timing {
+        start_at,
+        recurrence,
+        requested_duration,
+    } = timing;
     let relationship =
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
@@ -184,6 +187,16 @@ pub struct Rescheduled {
     /// False when the requested rule already matched the stored one, so nothing was
     /// re-materialized and no invites are owed.
     pub changed: bool,
+    /// Sessions the reschedule deleted, which `sessions` no longer lists.
+    pub removed_ids: Vec<Id>,
+}
+
+/// When a series recurs: its first start, its cadence, and each session's length, where
+/// `None` takes the schedule owner's default.
+pub struct Timing {
+    pub start_at: NaiveDateTime,
+    pub recurrence: Recurrence,
+    pub requested_duration: Option<Duration>,
 }
 
 /// Replace the rule on an existing series and re-materialize its future
@@ -205,10 +218,13 @@ pub(crate) async fn reschedule(
     config: &Config,
     series_id: Id,
     acting_user_id: Id,
-    new_start_at: NaiveDateTime,
-    new_recurrence: Recurrence,
-    new_requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<Rescheduled, Error> {
+    let Timing {
+        start_at: new_start_at,
+        recurrence: new_recurrence,
+        requested_duration: new_requested_duration,
+    } = timing;
     // Validate new inputs before any DB write. A reschedule only ever touches
     // future sessions (past sessions are left untouched), so a past
     // `new_start_at` would re-materialize the past on top of surviving history
@@ -268,6 +284,7 @@ pub(crate) async fn reschedule(
             series: existing,
             sessions: future_sessions,
             changed: false,
+            removed_ids: Vec::new(),
         });
     }
 
@@ -355,6 +372,7 @@ pub(crate) async fn reschedule(
         series: updated_series,
         sessions: new_sessions,
         changed: true,
+        removed_ids: future_ids,
     })
 }
 
@@ -742,6 +760,7 @@ pub(crate) async fn reschedule_following(
             series: existing,
             sessions: by_date(plan.moves.into_iter().map(|landing| landing.session)),
             changed: false,
+            removed_ids: Vec::new(),
         });
     }
 
@@ -895,6 +914,7 @@ pub(crate) async fn reschedule_following(
         series: target,
         sessions: listed,
         changed: true,
+        removed_ids: leftover_ids,
     })
 }
 
@@ -940,22 +960,25 @@ async fn settle_told(
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
-/// participants in the same transaction. Past sessions survive as
-/// orphan one-offs: the FK's `ON DELETE SET NULL` clears
-/// `coaching_session_series_id` for every row that the explicit future
-/// delete didn't touch, so their notes / meeting URLs / collab docs stay
-/// intact.
+/// participants in the same transaction. Past sessions survive as orphan one-offs: the FK's
+/// `ON DELETE SET NULL` clears `coaching_session_series_id` for every row that the explicit
+/// future delete didn't touch, so their notes / meeting URLs / collab docs stay intact.
+/// Returns the ids of every session it deleted or detached.
 pub(crate) async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
     series: &Model,
     actor_id: Id,
-) -> Result<(), Error> {
+) -> Result<Vec<Id>, Error> {
     let series_id = series.id;
     let now_naive = chrono::Utc::now().naive_utc();
-    let future_sessions =
-        entity_api::coaching_session::find_future_sessions_by_series_id(db, series_id, now_naive)
-            .await?;
+    // Every session is read: past ones survive, detached, and are reported with the deleted.
+    let sessions = entity_api::coaching_session::find_by_series_id(db, series_id).await?;
+    let session_ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
+    let future_sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|session| session.date >= now_naive)
+        .collect();
 
     let doc_names_to_cleanup: Vec<String> = future_sessions
         .iter()
@@ -1017,7 +1040,7 @@ pub(crate) async fn delete_with_future_sessions(
     cleanup_orphaned_docs(config, series_id, "delete", &doc_names_to_cleanup).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
-    Ok(())
+    Ok(session_ids)
 }
 
 /// Writes a series' invite to both participants to the outbox as it stands today, under a
@@ -1510,9 +1533,11 @@ mod tests {
             &mailbox.config(),
             series.id,
             p.coach.id,
-            new_start,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: new_start,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -1754,9 +1779,11 @@ mod tests {
             &mailbox.config(),
             relationship_id,
             coach_id,
-            start(),
-            rule,
-            None,
+            Timing {
+                start_at: start(),
+                recurrence: rule,
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -1832,9 +1859,11 @@ mod tests {
             &test_config(),
             relationship_id,
             coach_id,
-            start(),
-            bad_rule,
-            Some(Duration::default()),
+            Timing {
+                start_at: start(),
+                recurrence: bad_rule,
+                requested_duration: Some(Duration::default()),
+            },
         )
         .await;
         assert!(result.is_err());
@@ -1963,9 +1992,11 @@ mod tests {
             &test_config(),
             series_id,
             coach_id,
-            start(),
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2042,9 +2073,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2131,9 +2164,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2161,9 +2196,11 @@ mod tests {
             &test_config(),
             Id::new_v4(),
             Id::new_v4(),
-            past,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: past,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await;
 
@@ -2344,9 +2381,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start(),
-            weekly_rule_count(1),
-            Some(Duration::from_minutes_unchecked(60)),
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(1),
+                requested_duration: Some(Duration::from_minutes_unchecked(60)),
+            },
         )
         .await?;
 

@@ -11,7 +11,6 @@
 use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
-use chrono::{TimeDelta, Utc};
 use domain::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles,
 };
@@ -24,7 +23,8 @@ use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
     assert_removed_coach_resend_refused, assert_removed_coachee_not_a_member,
-    assert_resend_mails_both, assert_signed_out_refused, ids, ids_in, TestApp, NON_PARTICIPANTS,
+    assert_resend_mails_both, assert_signed_out_refused, ids, ids_in, start_in, TestApp,
+    NON_PARTICIPANTS,
 };
 
 /// SR1's invite resend path.
@@ -41,13 +41,6 @@ const COACHEE_AND_NON_PARTICIPANTS: [Caller; 6] = [
     Caller::Super,
     Caller::Outsider,
 ];
-
-/// `days` from now, as the routes take a start.
-fn start_in(days: i64) -> String {
-    (Utc::now() + TimeDelta::days(days))
-        .format("%Y-%m-%dT%H:%M:%S")
-        .to_string()
-}
 
 /// A two-session weekly series create body for `relationship_id`.
 fn create_body(relationship_id: Id) -> Value {
