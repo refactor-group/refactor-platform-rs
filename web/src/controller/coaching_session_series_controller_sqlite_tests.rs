@@ -52,15 +52,6 @@ fn create_body(relationship_id: Id) -> Value {
     })
 }
 
-/// A PUT body moving the series to a new weekly rule.
-fn reschedule_body() -> Value {
-    json!({
-        "start_at": start_in(12),
-        "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
-        "duration_minutes": 45,
-    })
-}
-
 /// A reschedule-following body moving `session` and those after it.
 fn reschedule_following_body(session: Id) -> Value {
     json!({ "coaching_session_id": session, "start_at": start_in(12) })
@@ -310,16 +301,16 @@ async fn non_participants_cannot_read_a_series() {
     .await;
 }
 
-/// SER-09
+/// SER-08
 #[tokio::test]
-async fn only_the_coach_reschedules_a_series() {
+async fn a_whole_series_put_is_not_allowed() {
     within_time_limit(assert_series_write_refused(
-        &COACHEE_AND_NON_PARTICIPANTS,
+        &[Caller::Coach],
         sr1,
         Method::PUT,
         "",
-        |_| Some(reschedule_body()),
-        StatusCode::FORBIDDEN,
+        |session| Some(reschedule_following_body(session)),
+        StatusCode::METHOD_NOT_ALLOWED,
     ))
     .await;
 }
@@ -439,20 +430,6 @@ async fn a_series_with_a_coachee_who_left_is_refused() {
     .await;
 }
 
-/// SER-18
-#[tokio::test]
-async fn rescheduling_a_series_whose_coachee_left_is_refused() {
-    within_time_limit(assert_series_write_refused(
-        &[Caller::Coach],
-        sr3,
-        Method::PUT,
-        "",
-        |_| Some(reschedule_body()),
-        StatusCode::CONFLICT,
-    ))
-    .await;
-}
-
 /// SER-20
 #[tokio::test]
 async fn resending_a_series_to_a_coachee_who_left_is_refused() {
@@ -506,7 +483,6 @@ async fn signed_out_callers_cannot_reach_series() {
             ),
             (Method::GET, format!("/coaching_session_series/{sr1}")),
             (Method::POST, "/coaching_session_series".to_string()),
-            (Method::PUT, format!("/coaching_session_series/{sr1}")),
             (
                 Method::POST,
                 format!("/coaching_session_series/{sr1}/reschedule"),

@@ -550,30 +550,27 @@ async fn both_participants_hear_a_series_rescheduled_but_not_an_unchanged_save()
         let (r1, sr1, sr1_sessions) = (app.fixture.r1, app.fixture.sr1, app.fixture.sr1_sessions);
         let mut listeners = participants_listening(&mut app).await;
         let mut member = app.listen(Caller::Member).await;
-        let path = format!("/coaching_session_series/{sr1}");
-        let body = json!({
-            "start_at": start_in(12),
-            "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
-            "duration_minutes": 45,
-        });
+        let path = format!("/coaching_session_series/{sr1}/reschedule");
+        let body = json!({ "coaching_session_id": sr1_sessions[0], "start_at": start_in(12) });
 
         let rescheduled = app
-            .send(Caller::Coach, Method::PUT, &path, Some(body.clone()))
+            .send(Caller::Coach, Method::POST, &path, Some(body.clone()))
             .await;
         assert_eq!(rescheduled.status, StatusCode::OK, "{}", rescheduled.body);
-        let replaced_and_new: BTreeSet<Id> = sr1_sessions
-            .into_iter()
-            .chain(ids_in(&rescheduled.body["data"]["sessions"]))
-            .collect();
+        assert_eq!(
+            BTreeSet::from_iter(ids_in(&rescheduled.body["data"]["sessions"])),
+            BTreeSet::from(sr1_sessions),
+            "the sessions move in place"
+        );
         assert_heard_by_participants_only(
             &mut listeners,
             &mut member,
-            (r1, replaced_and_new, BTreeSet::from([sr1])),
+            (r1, BTreeSet::from(sr1_sessions), BTreeSet::from([sr1])),
         )
         .await;
 
         let unchanged = app
-            .send(Caller::Coach, Method::PUT, &path, Some(body))
+            .send(Caller::Coach, Method::POST, &path, Some(body))
             .await;
         assert_eq!(unchanged.status, StatusCode::OK, "{}", unchanged.body);
         for (caller, listener) in &mut listeners {

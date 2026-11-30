@@ -17,9 +17,7 @@ use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::test_utils::email_outbox::emails;
-use crate::test_utils::sqlite::fixture::{
-    make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
-};
+use crate::test_utils::sqlite::fixture::{make_colleagues, remove_roles, set_timezone};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
     seed_membership, seed_organization, seed_topic, seed_user, within_time_limit,
@@ -507,52 +505,6 @@ async fn a_created_series_records_the_acting_user_on_every_session() {
     .await;
 }
 
-/// The coach created the series; someone else rescheduling it is recorded on every session
-/// the reschedule materializes, and the past sessions keep the coach.
-#[tokio::test]
-async fn a_rescheduled_series_records_the_acting_user_on_the_sessions_it_creates() {
-    within_time_limit(async {
-        let db = database().await;
-        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
-        let (series, _) = create_with_sessions(
-            &db,
-            &Config::default(),
-            relationship_id,
-            coach_id,
-            Timing {
-                start_at: days_ahead(7),
-                recurrence: weekly(2),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is created");
-        // Upcoming sessions take Postgres advisory locks; past ones are kept.
-        move_series_into_the_past(&db, series.id).await;
-        let acting_user = seed_user(&db).await;
-
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            acting_user,
-            Timing {
-                start_at: days_ahead(14),
-                recurrence: weekly(3),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is rescheduled");
-
-        assert_eq!(rescheduled.sessions.len(), 3);
-        let mut expected = vec![coach_id; 2];
-        expected.extend([acting_user; 3]);
-        assert_eq!(schedulers(&db, series.id).await, expected);
-    })
-    .await;
-}
-
 async fn notices(db: &DatabaseConnection, session_id: Id) -> BTreeMap<Id, DateTimeWithTimeZone> {
     entity_api::coaching_session_notice::find_by_coaching_session(db, session_id)
         .await
@@ -727,7 +679,7 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
     within_time_limit(async {
         let db = database().await;
         let (relationship_id, tokyo, new_york) = colleagues_tokyo_and_new_york(&db).await;
-        let (series, _) = create_with_sessions(
+        let (series, sessions) = create_with_sessions(
             &db,
             &Config::default(),
             relationship_id,
@@ -741,22 +693,10 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
         .await
         .expect("the series is created");
         assert_eq!(stored_rule(&series).timezone, "Asia/Tokyo");
-        // Upcoming sessions take Postgres advisory locks; past ones are kept.
-        move_series_into_the_past(&db, series.id).await;
 
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            new_york,
-            Timing {
-                start_at: days_ahead(14),
-                recurrence: weekly(2),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is rescheduled");
+        let rescheduled = move_following(&db, &composing(), &series, &sessions, 0, new_york)
+            .await
+            .expect("the series is rescheduled");
 
         assert_eq!(
             stored_rule(&rescheduled.series).timezone,
@@ -778,7 +718,7 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
             .coachee_id;
         set_timezone(&db, coach_id, "Asia/Tokyo").await;
         set_timezone(&db, coachee_id, "America/New_York").await;
-        let (series, _) = create_with_sessions(
+        let (series, sessions) = create_with_sessions(
             &db,
             &Config::default(),
             relationship_id,
@@ -791,87 +731,12 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
         )
         .await
         .expect("the series is created");
-        move_series_into_the_past(&db, series.id).await;
 
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            coachee_id,
-            Timing {
-                start_at: days_ahead(14),
-                recurrence: weekly(2),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is rescheduled");
+        let rescheduled = move_following(&db, &composing(), &series, &sessions, 0, coachee_id)
+            .await
+            .expect("the series is rescheduled");
 
         assert_eq!(stored_rule(&rescheduled.series).timezone, "Asia/Tokyo");
-    })
-    .await;
-}
-
-/// An unchanged colleague series saved by the other colleague, in another zone, is a no-op:
-/// nothing re-materialized, nothing sent.
-#[tokio::test]
-async fn an_unchanged_colleague_series_saved_from_another_zone_changes_nothing() {
-    within_time_limit(async {
-        let mut server = mockito::Server::new_async().await;
-        let sends = server
-            .mock("POST", "/emails")
-            .with_status(200)
-            .expect(0)
-            .create_async()
-            .await;
-        let config = Config::from_args([
-            "test",
-            "--resend-api-key=test_api_key",
-            "--frontend-base-url=https://app.example.com",
-            &format!("--resend-base-url={}", server.url()),
-        ]);
-        let db = database().await;
-        let (relationship_id, tokyo, new_york) = colleagues_tokyo_and_new_york(&db).await;
-        let start = days_ahead(7);
-        let (series, sessions) = create_with_sessions(
-            &db,
-            &Config::default(),
-            relationship_id,
-            tokyo,
-            Timing {
-                start_at: start,
-                recurrence: weekly(2),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is created");
-
-        let saved = reschedule(
-            &db,
-            &config,
-            series.id,
-            new_york,
-            Timing {
-                start_at: start,
-                recurrence: weekly(2),
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the save succeeds");
-
-        assert!(!saved.changed);
-        assert_eq!(stored_rule(&saved.series).timezone, "Asia/Tokyo");
-        let ids = |sessions: &[coaching_sessions::Model]| -> Vec<Id> {
-            sessions.iter().map(|session| session.id).collect()
-        };
-        let stored = entity_api::coaching_session::find_by_series_id(&db, series.id)
-            .await
-            .expect("the sessions read");
-        assert_eq!(ids(&stored), ids(&sessions));
-        sends.assert_async().await;
-        assert!(emails(&db).await.is_empty(), "nothing is written");
     })
     .await;
 }
