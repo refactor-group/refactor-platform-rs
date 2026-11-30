@@ -44,22 +44,6 @@ pub async fn create_with_sessions(
     Ok((series, sessions))
 }
 
-/// Changes when the whole `series` recurs: replaces its future sessions with ones on the new
-/// schedule and emails both participants the updated invite.
-pub async fn reschedule(
-    db: &DatabaseConnection,
-    config: &Config,
-    event_publisher: &EventPublisher,
-    permit: &SchedulingPermit,
-    series: &Model,
-    timing: Timing,
-) -> Result<Rescheduled, Error> {
-    ensure_permits(permit, series.coaching_relationship_id)?;
-    let rescheduled = super::reschedule(db, config, series.id, permit.user_id(), timing).await?;
-    publish_rescheduled(db, event_publisher, permit, series, &rescheduled).await;
-    Ok(rescheduled)
-}
-
 /// Moves one session of `series` and every session after it ("this and following"), splitting
 /// the series when earlier sessions stay where they are, and emails both participants.
 pub async fn reschedule_following(

@@ -578,7 +578,7 @@ async fn a_series_reschedule_cancels_an_orphan_for_a_coach_holding_no_role() {
         let (series, sessions) = seeded.series(&db).await;
         legacy_member(&db, &sessions[1]).await;
 
-        reschedule_series(&db, &seeded, &series)
+        reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect("the series is rescheduled");
 
@@ -594,26 +594,6 @@ async fn a_series_reschedule_cancels_an_orphan_for_a_coach_holding_no_role() {
         );
     })
     .await;
-}
-
-/// Reschedules `series` as `seeded`'s coach to two weekly sessions starting a day later.
-async fn reschedule_series(
-    db: &DatabaseConnection,
-    seeded: &Seeded,
-    series: &series_entity::Model,
-) -> Result<crate::coaching_session_series::Rescheduled, Error> {
-    crate::coaching_session_series::reschedule(
-        db,
-        &composing(),
-        series.id,
-        seeded.coach.id,
-        Timing {
-            start_at: next_week() + TimeDelta::days(1),
-            recurrence: weekly_twice(),
-            requested_duration: None,
-        },
-    )
-    .await
 }
 
 /// Moves `sessions`, from the first on, an hour later as `seeded`'s coach.
@@ -639,8 +619,8 @@ async fn reschedule_series_following(
 }
 
 /// Rescheduling a series writes both participants' emails with the reschedule, coachee first,
-/// each telling its reader who rescheduled it and when it started before, the earliest session
-/// it replaced, and carrying the invite at the bumped `SEQUENCE` then a legacy member's
+/// each telling its reader who rescheduled it and when its first moved session started before,
+/// and carrying the invite at the bumped `SEQUENCE` then a legacy member's
 /// `CANCEL` outranking its standalone invite.
 #[tokio::test]
 async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
@@ -649,7 +629,7 @@ async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
         let (series, sessions) = seeded.series(&db).await;
         let orphan = legacy_member(&db, &sessions[1]).await;
 
-        let rescheduled = reschedule_series(&db, &seeded, &series)
+        let rescheduled = reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect("the series is rescheduled");
 
@@ -719,7 +699,7 @@ async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
 async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::Both).await;
-        let (series, _) = seeded.series(&db).await;
+        let (series, sessions) = seeded.series(&db).await;
         for statement in [
             "CREATE TABLE refactor_platform.commit_guard_parent (id TEXT PRIMARY KEY)",
             "CREATE TABLE refactor_platform.commit_guard (parent_id TEXT \
@@ -733,7 +713,7 @@ async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
                 .expect("the commit guard is created");
         }
 
-        reschedule_series(&db, &seeded, &series)
+        reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect_err("the commit fails");
 
@@ -926,7 +906,6 @@ async fn a_resend_without_an_email_provider_bumps_and_writes_nothing() {
 enum MembersOnly {
     SessionScheduled,
     SeriesScheduled,
-    SeriesRescheduled,
     SeriesFollowing,
 }
 
@@ -951,9 +930,6 @@ async fn send_members_only(
         MembersOnly::SessionScheduled => return schedule_session(seeded, db).await,
         MembersOnly::SeriesScheduled => {
             return schedule_series(seeded, db, &series, &sessions).await
-        }
-        MembersOnly::SeriesRescheduled => {
-            let _ = reschedule_series(db, seeded, &series).await;
         }
         MembersOnly::SeriesFollowing => {
             let _ = reschedule_series_following(db, seeded, &series, &sessions).await;
@@ -999,7 +975,6 @@ async fn members_only_emails_reach_only_participants_holding_a_role() {
         for email in [
             MembersOnly::SessionScheduled,
             MembersOnly::SeriesScheduled,
-            MembersOnly::SeriesRescheduled,
             MembersOnly::SeriesFollowing,
         ] {
             for members in [
@@ -1012,10 +987,8 @@ async fn members_only_emails_reach_only_participants_holding_a_role() {
                     continue;
                 }
                 let (db, seeded) = seeded_with(members).await;
-                let refused = matches!(
-                    email,
-                    MembersOnly::SeriesRescheduled | MembersOnly::SeriesFollowing
-                ) && matches!(members, Members::CoachOnly | Members::Neither);
+                let refused = email == MembersOnly::SeriesFollowing
+                    && matches!(members, Members::CoachOnly | Members::Neither);
                 let expected = match members {
                     _ if refused => BTreeSet::new(),
                     Members::Both => seeded.both(),
@@ -1502,10 +1475,15 @@ async fn write_rescheduled(
     let member_ids = notify_member_ids(db, &seeded.relationship)
         .await
         .expect("membership reads");
-    let notice =
-        SeriesNotice::rescheduled(db, &composing(), &seeded.relationship, member_ids, None)
-            .await
-            .expect("the emails load");
+    let notice = SeriesNotice::rescheduled(
+        db,
+        &composing(),
+        &seeded.relationship,
+        member_ids,
+        replaced[0].id,
+    )
+    .await
+    .expect("the emails load");
     let txn = db.begin().await.expect("the transaction begins");
     notice
         .enqueue_rescheduled(
@@ -1516,8 +1494,8 @@ async fn write_rescheduled(
                 moved,
                 replaced,
                 previous: PreviousSchedule::WholeSeries {
-                    start: None,
-                    cadence: None,
+                    start: replaced[0].date,
+                    cadence: "Weekly".to_string(),
                 },
                 by: seeded.coach.id,
             },
