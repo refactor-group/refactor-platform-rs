@@ -1896,8 +1896,8 @@ fn a_series_rescheduled_email_dates_each_session_in_the_recipients_zone() {
         moved,
         PreviousSchedule::WholeSeries {
             // 18:30 CDT on Wednesday, October 28.
-            start: Some(at(2026, 10, 28, 23) + chrono::Duration::minutes(30)),
-            cadence: None,
+            start: at(2026, 10, 28, 23) + chrono::Duration::minutes(30),
+            cadence: "Weekly".to_string(),
         },
     );
 
@@ -2004,8 +2004,8 @@ fn series_rescheduled_emails_carry_the_kinds_session_label() {
             &series,
             &moved,
             PreviousSchedule::WholeSeries {
-                start: None,
-                cadence: None,
+                start: moved[0].date,
+                cadence: "Weekly".to_string(),
             },
         );
 

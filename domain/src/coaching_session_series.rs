@@ -311,10 +311,7 @@ impl FollowingPlan {
             .any(|session| session.date >= now && !affected.contains(&session.id));
         match self.split_from.is_some() || earlier_remain {
             true => emails::PreviousSchedule::FromSession { start, cadence },
-            false => emails::PreviousSchedule::WholeSeries {
-                start: Some(start),
-                cadence: Some(cadence),
-            },
+            false => emails::PreviousSchedule::WholeSeries { start, cadence },
         }
     }
 
@@ -560,7 +557,7 @@ pub(crate) async fn reschedule_following(
                 config,
                 &relationship,
                 member_ids.clone(),
-                Some(request.coaching_session_id),
+                request.coaching_session_id,
             )
             .await
         }
@@ -1761,10 +1758,10 @@ mod tests {
             start() - chrono::Duration::days(1),
         )?;
 
-        match plan.previous(&rule, &sessions, start() - chrono::Duration::days(1)) {
-            emails::PreviousSchedule::WholeSeries { start, .. } => assert_eq!(start, Some(slot)),
-            emails::PreviousSchedule::FromSession { start, .. } => assert_eq!(start, slot),
-        }
+        let (emails::PreviousSchedule::WholeSeries { start, .. }
+        | emails::PreviousSchedule::FromSession { start, .. }) =
+            plan.previous(&rule, &sessions, start() - chrono::Duration::days(1));
+        assert_eq!(start, slot);
         Ok(())
     }
 

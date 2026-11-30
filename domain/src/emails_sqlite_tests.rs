@@ -619,8 +619,8 @@ async fn reschedule_series_following(
 }
 
 /// Rescheduling a series writes both participants' emails with the reschedule, coachee first,
-/// each telling its reader who rescheduled it and when it started before, the earliest session
-/// it replaced, and carrying the invite at the bumped `SEQUENCE` then a legacy member's
+/// each telling its reader who rescheduled it and when its first moved session started before,
+/// and carrying the invite at the bumped `SEQUENCE` then a legacy member's
 /// `CANCEL` outranking its standalone invite.
 #[tokio::test]
 async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
@@ -1475,10 +1475,15 @@ async fn write_rescheduled(
     let member_ids = notify_member_ids(db, &seeded.relationship)
         .await
         .expect("membership reads");
-    let notice =
-        SeriesNotice::rescheduled(db, &composing(), &seeded.relationship, member_ids, None)
-            .await
-            .expect("the emails load");
+    let notice = SeriesNotice::rescheduled(
+        db,
+        &composing(),
+        &seeded.relationship,
+        member_ids,
+        replaced[0].id,
+    )
+    .await
+    .expect("the emails load");
     let txn = db.begin().await.expect("the transaction begins");
     notice
         .enqueue_rescheduled(
@@ -1489,8 +1494,8 @@ async fn write_rescheduled(
                 moved,
                 replaced,
                 previous: PreviousSchedule::WholeSeries {
-                    start: None,
-                    cadence: None,
+                    start: replaced[0].date,
+                    cadence: "Weekly".to_string(),
                 },
                 by: seeded.coach.id,
             },

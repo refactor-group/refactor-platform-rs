@@ -309,7 +309,13 @@ async fn a_whole_series_put_is_not_allowed() {
         sr1,
         Method::PUT,
         "",
-        |session| Some(reschedule_following_body(session)),
+        |_| {
+            Some(json!({
+                "start_at": start_in(12),
+                "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
+                "duration_minutes": 45,
+            }))
+        },
         StatusCode::METHOD_NOT_ALLOWED,
     ))
     .await;

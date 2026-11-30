@@ -1691,10 +1691,8 @@ impl SeriesCopy {
                     start,
                     cadence: before,
                 } => Scope::WholeSeries {
-                    previous_start: start
-                        .filter(|start| *start != moved.first.date)
-                        .map(|start| copy.when(start)),
-                    previous_cadence: before.clone().filter(|before| before != cadence),
+                    previous_start: (*start != moved.first.date).then(|| copy.when(*start)),
+                    previous_cadence: (before != cadence).then(|| before.clone()),
                 },
                 PreviousSchedule::FromSession {
                     start,
@@ -1722,11 +1720,10 @@ impl SeriesCopy {
 
 /// How a rescheduled series stood before, as its email compares it.
 pub(crate) enum PreviousSchedule {
-    /// Every upcoming session moved: the earliest one replaced, if any, and the old cadence, if
-    /// its rule was readable.
+    /// Every upcoming session moved: where the first one started, and the old cadence.
     WholeSeries {
-        start: Option<NaiveDateTime>,
-        cadence: Option<String>,
+        start: NaiveDateTime,
+        cadence: String,
     },
     /// One session and every one after it moved: where that session started, and the old
     /// cadence.
@@ -1873,9 +1870,9 @@ impl SeriesNotice {
         config: &Config,
         relationship: &coaching_relationships::Model,
         reach: Vec<Id>,
-        anchor: Option<Id>,
+        anchor: Id,
     ) -> Option<Self> {
-        Self::loading(db, config, relationship, reach, anchor)
+        Self::loading(db, config, relationship, reach, Some(anchor))
             .await
             .inspect_err(|e| {
                 warn!(
