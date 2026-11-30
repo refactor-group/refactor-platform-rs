@@ -39,9 +39,9 @@ pub async fn create(
     publish_sessions_changed(
         db,
         event_publisher,
-        session.coaching_relationship_id,
+        permit.relationship(),
         vec![session.id],
-        Vec::new(),
+        session.coaching_session_series_id.into_iter().collect(),
     )
     .await;
     Ok(session)
@@ -61,9 +61,9 @@ pub async fn update(
     publish_sessions_changed(
         db,
         event_publisher,
-        updated.coaching_relationship_id,
+        permit.relationship(),
         vec![updated.id],
-        Vec::new(),
+        updated.coaching_session_series_id.into_iter().collect(),
     )
     .await;
     Ok(updated)
@@ -83,9 +83,9 @@ pub async fn delete(
     publish_sessions_changed(
         db,
         event_publisher,
-        session.coaching_relationship_id,
+        permit.relationship(),
         vec![session.id],
-        Vec::new(),
+        session.coaching_session_series_id.into_iter().collect(),
     )
     .await;
     Ok(())

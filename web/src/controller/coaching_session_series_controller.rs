@@ -73,7 +73,7 @@ pub async fn create(
         &app_state.config,
         app_state.event_publisher.as_ref(),
         &permit,
-        CoachingSessionSeriesApi::Schedule {
+        CoachingSessionSeriesApi::Timing {
             start_at: params.start_at,
             recurrence: params.recurrence,
             requested_duration,
@@ -185,7 +185,7 @@ pub async fn update(
         app_state.event_publisher.as_ref(),
         &permit,
         &series,
-        CoachingSessionSeriesApi::Schedule {
+        CoachingSessionSeriesApi::Timing {
             start_at: params.start_at,
             recurrence: params.recurrence,
             requested_duration,

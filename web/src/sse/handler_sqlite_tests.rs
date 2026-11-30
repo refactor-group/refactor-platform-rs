@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, StatusCode};
 use domain::test_utils::sqlite::fixture::{
-    seed_active_recording, seed_content_free_session, seed_unscanned_transcription,
+    move_series_into_the_past, seed_active_recording, seed_content_free_session,
+    seed_unscanned_transcription,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -425,6 +426,35 @@ async fn both_participants_hear_a_session_scheduled_moved_and_cancelled() {
     .await;
 }
 
+/// SSE-08
+#[tokio::test]
+async fn moving_a_session_of_a_series_names_its_series() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (r1, sr1, [first, _]) = (app.fixture.r1, app.fixture.sr1, app.fixture.sr1_sessions);
+        let mut listeners = participants_listening(&mut app).await;
+        let mut member = app.listen(Caller::Member).await;
+
+        let moved = app
+            .send(
+                Caller::Coach,
+                Method::PUT,
+                &format!("/coaching_sessions/{first}"),
+                Some(json!({ "date": start_in(9) })),
+            )
+            .await;
+
+        assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        assert_heard_by_participants_only(
+            &mut listeners,
+            &mut member,
+            (r1, BTreeSet::from([first]), BTreeSet::from([sr1])),
+        )
+        .await;
+    })
+    .await;
+}
+
 /// SSE-09
 #[tokio::test]
 async fn both_participants_hear_a_series_scheduled_and_cancelled() {
@@ -473,6 +503,41 @@ async fn both_participants_hear_a_series_scheduled_and_cancelled() {
         );
         assert_heard_by_participants_only(&mut listeners, &mut member, (r1, sessions, series))
             .await;
+    })
+    .await;
+}
+
+/// SSE-09
+#[tokio::test]
+async fn cancelling_a_series_names_the_past_sessions_it_detaches() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (r1, sr1, sr1_sessions) = (app.fixture.r1, app.fixture.sr1, app.fixture.sr1_sessions);
+        move_series_into_the_past(app.db(), sr1).await;
+        let mut listeners = participants_listening(&mut app).await;
+        let mut member = app.listen(Caller::Member).await;
+
+        let cancelled = app
+            .send(
+                Caller::Coach,
+                Method::DELETE,
+                &format!("/coaching_session_series/{sr1}"),
+                None,
+            )
+            .await;
+
+        assert_eq!(
+            cancelled.status,
+            StatusCode::NO_CONTENT,
+            "{}",
+            cancelled.body
+        );
+        assert_heard_by_participants_only(
+            &mut listeners,
+            &mut member,
+            (r1, BTreeSet::from(sr1_sessions), BTreeSet::from([sr1])),
+        )
+        .await;
     })
     .await;
 }

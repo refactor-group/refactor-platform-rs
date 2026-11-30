@@ -186,13 +186,11 @@ pub struct Rescheduled {
     pub changed: bool,
     /// Sessions the reschedule deleted, which `sessions` no longer lists.
     pub removed_ids: Vec<Id>,
-    /// Every series the reschedule changed or created.
-    pub series_ids: Vec<Id>,
 }
 
 /// When a series recurs: its first start, its cadence, and each session's length, where
 /// `None` takes the schedule owner's default.
-pub struct Schedule {
+pub struct Timing {
     pub start_at: NaiveDateTime,
     pub recurrence: Recurrence,
     pub requested_duration: Option<Duration>,
@@ -281,7 +279,6 @@ pub(crate) async fn reschedule(
             sessions: future_sessions,
             changed: false,
             removed_ids: Vec::new(),
-            series_ids: Vec::new(),
         });
     }
 
@@ -370,7 +367,6 @@ pub(crate) async fn reschedule(
         sessions: new_sessions,
         changed: true,
         removed_ids: future_ids,
-        series_ids: vec![series_id],
     })
 }
 
@@ -759,7 +755,6 @@ pub(crate) async fn reschedule_following(
             sessions: by_date(plan.moves.into_iter().map(|landing| landing.session)),
             changed: false,
             removed_ids: Vec::new(),
-            series_ids: Vec::new(),
         });
     }
 
@@ -909,15 +904,11 @@ pub(crate) async fn reschedule_following(
     cleanup_orphaned_docs(config, series_id, "reschedule", &doc_names).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
-    let series_ids = std::iter::once(series_id)
-        .chain((target.id != series_id).then_some(target.id))
-        .collect();
     Ok(Rescheduled {
         series: target,
         sessions: listed,
         changed: true,
         removed_ids: leftover_ids,
-        series_ids,
     })
 }
 
@@ -963,11 +954,10 @@ async fn settle_told(
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
-/// participants in the same transaction. Returns the ids of the sessions it deleted. Past sessions survive as
-/// orphan one-offs: the FK's `ON DELETE SET NULL` clears
-/// `coaching_session_series_id` for every row that the explicit future
-/// delete didn't touch, so their notes / meeting URLs / collab docs stay
-/// intact.
+/// participants in the same transaction. Past sessions survive as orphan one-offs: the FK's
+/// `ON DELETE SET NULL` clears `coaching_session_series_id` for every row that the explicit
+/// future delete didn't touch, so their notes / meeting URLs / collab docs stay intact.
+/// Returns the ids of every session it deleted or detached.
 pub(crate) async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
@@ -976,9 +966,13 @@ pub(crate) async fn delete_with_future_sessions(
 ) -> Result<Vec<Id>, Error> {
     let series_id = series.id;
     let now_naive = chrono::Utc::now().naive_utc();
-    let future_sessions =
-        entity_api::coaching_session::find_future_sessions_by_series_id(db, series_id, now_naive)
-            .await?;
+    // Every session is read: past ones survive, detached, and are reported with the deleted.
+    let sessions = entity_api::coaching_session::find_by_series_id(db, series_id).await?;
+    let session_ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
+    let future_sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|session| session.date >= now_naive)
+        .collect();
 
     let doc_names_to_cleanup: Vec<String> = future_sessions
         .iter()
@@ -1040,7 +1034,7 @@ pub(crate) async fn delete_with_future_sessions(
     cleanup_orphaned_docs(config, series_id, "delete", &doc_names_to_cleanup).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
-    Ok(future_ids)
+    Ok(session_ids)
 }
 
 /// Writes a series' invite to both participants to the outbox as it stands today, under a

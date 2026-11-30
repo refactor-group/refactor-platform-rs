@@ -216,7 +216,8 @@ pub enum DomainEvent {
         coaching_relationship_id: Id,
         /// Every session the write created, moved, changed or deleted.
         coaching_session_ids: Vec<Id>,
-        /// Every series the write created, changed or deleted; empty for a one-off session.
+        /// Every series the write created, changed or deleted, and the series of each session
+        /// it touched; empty when every session was a one-off.
         coaching_session_series_ids: Vec<Id>,
         /// User IDs to receive SSE notifications: the participants still in the
         /// relationship's organization.

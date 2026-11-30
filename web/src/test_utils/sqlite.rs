@@ -513,25 +513,27 @@ pub(crate) struct Listener(BodyDataStream);
 impl Listener {
     /// The events already sent to this stream, as `(event type, data)`.
     pub(crate) async fn received(&mut self) -> Vec<(String, Value)> {
-        let mut events = Vec::new();
+        let mut text = String::new();
         while let Ok(Some(chunk)) =
             tokio::time::timeout(StdDuration::from_millis(100), self.0.next()).await
         {
-            let chunk = chunk.expect("the stream reads");
-            let text = String::from_utf8_lossy(&chunk);
-            let field = |name: &str| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix(name))
-                    .map(str::trim)
-            };
-            if let (Some(event), Some(data)) = (field("event:"), field("data:")) {
-                events.push((
-                    event.to_string(),
-                    serde_json::from_str(data).expect("event data is JSON"),
-                ));
-            }
+            text.push_str(&String::from_utf8_lossy(&chunk.expect("the stream reads")));
         }
-        events
+        // One chunk can carry several events, so each blank-line-separated frame is read.
+        text.split("\n\n")
+            .filter_map(|frame| {
+                let field = |name: &str| {
+                    frame
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .map(str::trim)
+                };
+                Some((
+                    field("event:")?.to_string(),
+                    serde_json::from_str(field("data:")?).expect("event data is JSON"),
+                ))
+            })
+            .collect()
     }
 
     /// The types of the events already sent to this stream.
