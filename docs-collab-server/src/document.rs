@@ -190,6 +190,9 @@ impl Document {
     /// back to `from` directly (sync replies, ack). Peer fan-out happens on
     /// the per-connection broadcast channels returned by `join`.
     pub async fn handle(&self, from: ConnectionId, body: Body) -> Result<Vec<Body>, StorageError> {
+        if self.is_discarded() {
+            return Ok(vec![Body::PermissionDenied(DELETED.to_string())]);
+        }
         match body {
             Body::SyncStep1(client_sv) => Ok(vec![self.reply_step2(&client_sv)]),
             Body::SyncStep2(bytes) => {
@@ -220,6 +223,9 @@ impl Document {
     /// Force-persist the current state. Production uses debounced write-behind
     /// plus a shutdown flush; tests call this directly to assert durability.
     pub async fn flush(&self) -> Result<(), StorageError> {
+        if self.is_discarded() {
+            return Ok(());
+        }
         let bytes = self.snapshot_state();
         self.persist.dirty.store(false, Ordering::Release);
         self.storage.store(&self.name, &bytes).await

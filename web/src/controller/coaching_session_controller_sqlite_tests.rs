@@ -1122,6 +1122,14 @@ async fn routes_naming_a_cancelled_session_are_gone() {
             (Method::GET, format!("/coaching_sessions/{id}/goals"), None),
             (Method::POST, format!("/coaching_sessions/{id}/view"), None),
             (
+                Method::POST,
+                format!(
+                    "/coaching_sessions/{id}/transcript_suggestions/{}/dismiss",
+                    Id::new_v4()
+                ),
+                None,
+            ),
+            (
                 Method::GET,
                 format!("/jwt/generate_collab_token?coaching_session_id={id}"),
                 None,

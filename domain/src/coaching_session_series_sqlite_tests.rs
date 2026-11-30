@@ -1121,3 +1121,29 @@ async fn a_session_a_reschedule_drops_is_recorded_as_rescheduled_away() {
     })
     .await;
 }
+
+/// A second cancel of a series the first already removed records no audit event of its own.
+#[tokio::test]
+async fn a_repeated_series_cancel_is_audited_once() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, _) = upcoming_series(&db, 1).await;
+        let recorder = MemoryRecorder::default();
+
+        for _ in 0..2 {
+            delete_with_future_sessions(
+                &db,
+                &Config::default(),
+                &recorder,
+                Id::new_v4(),
+                &series,
+                coach_id,
+            )
+            .await
+            .expect("the cancel succeeds");
+        }
+
+        assert_eq!(recorder.events().len(), 1);
+    })
+    .await;
+}

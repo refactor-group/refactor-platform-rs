@@ -458,6 +458,11 @@ async fn handle_sync_frame(
                 pair
             }
             Err(reason) => {
+                // A deleted document stays refused: make the next frames authenticate again
+                // rather than reload it from storage one frame at a time.
+                if reason == DELETED {
+                    conn.auth.remove(name);
+                }
                 let _ = send_frame(sink, name, Body::PermissionDenied(reason)).await;
                 return Ok(());
             }

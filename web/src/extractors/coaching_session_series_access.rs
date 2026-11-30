@@ -5,7 +5,8 @@ use axum::{
     extract::{FromRef, FromRequestParts, Path},
     http::{request::Parts, StatusCode},
 };
-use domain::coaching_session_series::{self as CoachingSessionSeriesApi, Found};
+use domain::coaching_session::Found;
+use domain::coaching_session_series as CoachingSessionSeriesApi;
 use domain::{coaching_relationships::SchedulingPermit, Id};
 
 use crate::{

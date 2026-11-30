@@ -29,6 +29,11 @@ pub(crate) async fn record(
     Ok(())
 }
 
+/// The record of session `id`, if the session was deleted.
+pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Option<Model>, Error> {
+    Ok(Entity::find_by_id(id).one(db).await?)
+}
+
 /// The record of session `id` with its relationship, if the session was deleted.
 pub async fn find_by_id_with_coaching_relationship(
     db: &impl ConnectionTrait,

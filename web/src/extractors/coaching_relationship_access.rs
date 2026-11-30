@@ -14,7 +14,8 @@ use serde::Deserialize;
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection, RejectionType,
+        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection, not_found,
+        RejectionType,
     },
     AppState,
 };
@@ -81,7 +82,7 @@ where
         // the route carries no organization segment; every current one does.
         if let Some(path_organization_id) = path_params.get("organization_id") {
             if path_organization_id.parse::<Id>() != Ok(relationship.organization_id) {
-                return Err((StatusCode::NOT_FOUND, "NOT FOUND".to_string()).into());
+                return Err(not_found());
             }
         }
 

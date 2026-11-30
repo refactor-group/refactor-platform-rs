@@ -143,11 +143,24 @@ impl PostgresStorage {
              )"
         );
         run_bootstrap_ddl(pool, &create_table).await?;
-        // A table created before deletes were kept lacks the column.
-        let add_deleted_at = format!(
-            "ALTER TABLE {schema}.collab_documents ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"
-        );
-        run_bootstrap_ddl(pool, &add_deleted_at).await?;
+        // A table created before deletes were kept lacks the column. Checked first, so a start
+        // needs neither ownership nor the table lock once it is there.
+        let has_deleted_at = sqlx::query(
+            "SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = 'collab_documents' \
+             AND column_name = 'deleted_at'",
+        )
+        .bind(schema)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| StorageError::Backend(e.to_string()))?
+        .is_some();
+        if !has_deleted_at {
+            let add_deleted_at = format!(
+                "ALTER TABLE {schema}.collab_documents ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"
+            );
+            run_bootstrap_ddl(pool, &add_deleted_at).await?;
+        }
         Ok(())
     }
 }

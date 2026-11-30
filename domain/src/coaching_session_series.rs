@@ -12,6 +12,7 @@ use crate::cancelled_coaching_sessions::Reason;
 use crate::coaching_relationship::{self, ensure_required_participants_are_members};
 use crate::coaching_relationships;
 use crate::coaching_session;
+use crate::coaching_session::Found;
 use crate::coaching_session_image;
 use crate::coaching_sessions;
 use crate::duration::Duration;
@@ -176,26 +177,27 @@ async fn publication_zone(db: &DatabaseConnection, owner_id: Id) -> Result<Tz, E
     Ok(emails::publication_zone(&owner))
 }
 
-/// A series as a lookup found it. Either way its relationship decides who may be told.
-pub enum Found {
-    /// Still scheduled.
-    Live(Model),
-    /// Cancelled: the record, whose [`cancelled`] 410 a participant asking for it gets.
-    Cancelled(cancelled_series::Model),
-}
+/// A series as [`find_live_or_cancelled`] found it.
+pub type FoundSeries = Found<Model, cancelled_series::Model>;
 
 /// Series `id` with its relationship's id, live or cancelled. An id never scheduled, or one
 /// whose relationship is gone with its records, is a `NotFound`.
-pub async fn find_live_or_cancelled(db: &DatabaseConnection, id: Id) -> Result<(Found, Id), Error> {
+pub async fn find_live_or_cancelled(
+    db: &DatabaseConnection,
+    id: Id,
+) -> Result<(FoundSeries, Id), Error> {
     match coaching_session_series::find_by_id(db, id).await {
         Ok(series) => {
             let relationship_id = series.coaching_relationship_id;
             Ok((Found::Live(series), relationship_id))
         }
         Err(err) if matches!(err.error_kind, EntityApiErrorKind::RecordNotFound) => {
-            cancelled_series::find_by_id_with_coaching_relationship(db, id)
+            cancelled_series::find_by_id(db, id)
                 .await?
-                .map(|(record, relationship)| (Found::Cancelled(record), relationship.id))
+                .map(|record| {
+                    let relationship_id = record.coaching_relationship_id;
+                    (Found::Cancelled(record), relationship_id)
+                })
                 .ok_or_else(|| err.into())
         }
         Err(err) => Err(err.into()),
@@ -909,13 +911,15 @@ pub(crate) async fn delete_with_future_sessions(
         .await
         .ok();
 
-    coaching_session_series::delete(&txn, series_id).await?;
-    recorder
-        .record(
-            &txn,
-            audit_event::series_cancelled(Actor::new(actor_id), organization_id, series),
-        )
-        .await?;
+    // A concurrent cancel that already removed the series is not this actor's.
+    if coaching_session_series::delete(&txn, series_id).await? {
+        recorder
+            .record(
+                &txn,
+                audit_event::series_cancelled(Actor::new(actor_id), organization_id, series),
+            )
+            .await?;
+    }
 
     // The session locks and the series row are held, so the outbox's conversation lock
     // comes last.

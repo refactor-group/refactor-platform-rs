@@ -5,7 +5,7 @@ use super::error::Error;
 use entity::cancelled_coaching_session_series::{ActiveModel, Entity};
 
 pub use entity::cancelled_coaching_session_series::Model;
-use entity::{coaching_relationships, coaching_session_series, Id};
+use entity::{coaching_session_series, Id};
 use sea_orm::{entity::prelude::*, ActiveValue::Set};
 
 /// Records `series` as cancelled.
@@ -23,14 +23,7 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// The record of series `id` with its relationship, if the series was cancelled.
-pub async fn find_by_id_with_coaching_relationship(
-    db: &impl ConnectionTrait,
-    id: Id,
-) -> Result<Option<(Model, coaching_relationships::Model)>, Error> {
-    Ok(Entity::find_by_id(id)
-        .find_also_related(coaching_relationships::Entity)
-        .one(db)
-        .await?
-        .and_then(|(record, relationship)| relationship.map(|r| (record, r))))
+/// The record of series `id`, if the series was cancelled.
+pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Option<Model>, Error> {
+    Ok(Entity::find_by_id(id).one(db).await?)
 }

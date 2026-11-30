@@ -34,8 +34,9 @@ The access extractors look the id up live first, then in the records
 A participant still in the organization gets the 410; anyone else gets the same 403 a live
 session gives, so the status never reveals a cancellation. Every route that loads the session
 through them answers the 410, including sub-routes and the collab token. Goals belong to the
-relationship and stay readable. An action or agreement create that races the cancel, and fails
-on the session's foreign key, answers the 410 too.
+relationship and stay readable. A write under the session that races the cancel (an action,
+agreement, topic, goal link, image or recording) and fails on the session's foreign key answers
+the 410 too (`coaching_session::unless_cancelled`).
 
 The 410 body:
 

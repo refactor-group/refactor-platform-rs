@@ -108,20 +108,23 @@ pub async fn find_by_id_with_coaching_relationship(
     Ok(coaching_session::find_by_id_with_coaching_relationship(db, id).await?)
 }
 
-/// A session as a lookup found it. Either way the relationship decides who may be told.
-pub enum Found {
-    /// Still scheduled.
-    Live(Model),
-    /// Deleted: the record of why, whose [`cancelled`] 410 a participant asking for it gets.
-    Cancelled(cancelled_coaching_sessions::Model),
+/// A session or series as a lookup found it: still scheduled, or the record of its
+/// cancellation, whose 410 a participant asking for it gets. Either way its relationship
+/// decides who may be told.
+pub enum Found<Live, Cancelled> {
+    Live(Live),
+    Cancelled(Cancelled),
 }
+
+/// A session as [`find_live_or_cancelled`] found it.
+pub type FoundSession = Found<Model, cancelled_coaching_sessions::Model>;
 
 /// Session `id` with its relationship, live or deleted. An id never scheduled, or one whose
 /// relationship is gone with its records, is a `NotFound`.
 pub async fn find_live_or_cancelled(
     db: &DatabaseConnection,
     id: Id,
-) -> Result<(Found, coaching_relationships::Model), Error> {
+) -> Result<(FoundSession, coaching_relationships::Model), Error> {
     match coaching_session::find_by_id_with_coaching_relationship(db, id).await {
         Ok((session, relationship)) => Ok((Found::Live(session), relationship)),
         Err(err) if matches!(err.error_kind, EntityApiErrorKind::RecordNotFound) => {
@@ -139,7 +142,7 @@ pub async fn find_live_or_cancelled(
 pub async fn find_many_live_or_cancelled(
     db: &DatabaseConnection,
     ids: &[Id],
-) -> Result<HashMap<Id, (Found, coaching_relationships::Model)>, Error> {
+) -> Result<HashMap<Id, (FoundSession, coaching_relationships::Model)>, Error> {
     let live: HashMap<Id, _> = coaching_session::find_by_ids_with_coaching_relationship(db, ids)
         .await?
         .into_iter()
@@ -163,6 +166,19 @@ pub async fn find_many_live_or_cancelled(
     Ok(live.into_iter().chain(cancelled).collect())
 }
 
+/// `result` of a write naming session `id`, with a foreign-key failure from the session being
+/// deleted under it answered as that session's 410.
+pub(crate) async fn unless_cancelled<T>(
+    db: &DatabaseConnection,
+    id: Id,
+    result: Result<T, entity_api::error::Error>,
+) -> Result<T, Error> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(err) => Err(cancelled_under(db, id, err).await),
+    }
+}
+
 /// `err` from a write naming session `id`, or that session's 410 when the write broke a foreign
 /// key because the session was deleted under it.
 pub(crate) async fn cancelled_under(
@@ -173,8 +189,8 @@ pub(crate) async fn cancelled_under(
     if !err.is_foreign_key_violation() {
         return err.into();
     }
-    match cancelled_coaching_session::find_by_id_with_coaching_relationship(db, id).await {
-        Ok(Some((record, _))) => cancelled(&record),
+    match cancelled_coaching_session::find_by_id(db, id).await {
+        Ok(Some(record)) => cancelled(&record),
         _ => err.into(),
     }
 }

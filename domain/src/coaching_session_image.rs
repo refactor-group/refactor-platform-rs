@@ -274,7 +274,7 @@ pub async fn create(
         .put(&key, &params.upload.path, &params.inspected.mime_type)
         .await?;
 
-    Ok(entity_api::coaching_session_image::create(
+    let created = entity_api::coaching_session_image::create(
         db,
         NewCoachingSessionImage {
             coaching_session_id: params.coaching_session_id,
@@ -286,7 +286,8 @@ pub async fn create(
             height: Some(params.inspected.height),
         },
     )
-    .await?)
+    .await;
+    crate::coaching_session::unless_cancelled(db, params.coaching_session_id, created).await
 }
 
 /// Storage keys of every image belonging to `coaching_session_ids`.
