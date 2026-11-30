@@ -16,7 +16,7 @@ use domain::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles,
 };
 use domain::test_utils::sqlite::read_back::{
-    relationship_series, relationship_sessions, series_state, take_outbox_addressees,
+    relationship_series, relationship_sessions, series_state,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -84,7 +84,7 @@ async fn assert_create_refused(
     let series = relationship_series(app.db(), relationship).await;
     let sessions = relationship_sessions(app.db(), relationship).await;
     let documents = app.expect_tiptap("POST", 0).await;
-    let emails = app.expect_emails(0).await;
+    app.take_emailed().await;
 
     for &caller in callers {
         let reply = app
@@ -111,7 +111,7 @@ async fn assert_create_refused(
         );
     }
     documents.assert_async().await;
-    emails.assert_async().await;
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// Asserts each caller's `method` on a series at `suffix` is answered `expected`, leaving
@@ -130,7 +130,7 @@ async fn assert_series_write_refused(
     let before = series_state(app.db(), series).await;
     let documents_created = app.expect_tiptap("POST", 0).await;
     let documents_deleted = app.expect_tiptap("DELETE", 0).await;
-    let emails = app.expect_emails(0).await;
+    app.take_emailed().await;
 
     for &caller in callers {
         let reply = app
@@ -145,7 +145,7 @@ async fn assert_series_write_refused(
     }
     documents_created.assert_async().await;
     documents_deleted.assert_async().await;
-    emails.assert_async().await;
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// SR1 and its first session.
@@ -390,7 +390,7 @@ async fn a_coach_resends_a_series_invite() {
         let mut app = TestApp::new().await;
         let sr1 = app.fixture.sr1;
         let (_, before, _) = series_state(app.db(), sr1).await.expect("SR1 is seeded");
-        take_outbox_addressees(app.db()).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -404,7 +404,7 @@ async fn a_coach_resends_a_series_invite() {
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
         let (_, after, _) = series_state(app.db(), sr1).await.expect("SR1 is kept");
         assert_eq!(after, before + 1);
-        assert_eq!(take_outbox_addressees(app.db()).await.len(), 2);
+        assert_eq!(app.take_emailed().await.len(), 2);
     })
     .await;
 }
@@ -481,7 +481,7 @@ async fn an_unknown_series_is_not_found() {
         let mut app = TestApp::new().await;
         let unknown = Id::new_v4();
         let session = app.fixture.sr1_sessions[0];
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         for (method, suffix, body) in [
             (Method::GET, "", None),
@@ -496,7 +496,7 @@ async fn an_unknown_series_is_not_found() {
             let (status, _) = app.expect(Caller::Coach, method.clone(), &path, body).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
         }
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -574,7 +574,7 @@ async fn a_series_with_a_colleague_who_left_is_refused() {
         let series = relationship_series(app.db(), r1).await;
         let sessions = relationship_sessions(app.db(), r1).await;
         let documents = app.expect_tiptap("POST", 0).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -593,7 +593,7 @@ async fn a_series_with_a_colleague_who_left_is_refused() {
         assert_eq!(relationship_series(app.db(), r1).await, series);
         assert_eq!(relationship_sessions(app.db(), r1).await, sessions);
         documents.assert_async().await;
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }

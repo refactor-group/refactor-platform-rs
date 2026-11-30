@@ -294,7 +294,7 @@ async fn non_participants_cannot_create_an_action_in_the_session() {
         let s1 = app.fixture.s1;
         let coachee = app.fixture.user(Caller::Coachee);
         let before = session_content(app.db(), s1).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         for caller in NON_PARTICIPANTS {
             let (status, _) = app
@@ -317,7 +317,7 @@ async fn non_participants_cannot_create_an_action_in_the_session() {
             )
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "an unknown session");
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -395,7 +395,7 @@ async fn assignees_outside_the_relationship_are_refused() {
         let member = app.fixture.user(Caller::Member);
         let content = session_content(app.db(), s1).await;
         let a3_before = action_snapshot(&app, a3).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let (status, _) = app
             .expect(
@@ -418,7 +418,7 @@ async fn assignees_outside_the_relationship_are_refused() {
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PUT");
         assert_eq!(action_snapshot(&app, a3).await, a3_before, "PUT");
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -457,7 +457,7 @@ async fn assigning_a_coachee_who_left_is_refused() {
         let s3 = app.fixture.s3;
         let removed = app.fixture.user(Caller::Removed);
         let content = session_content(app.db(), s3).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -471,7 +471,7 @@ async fn assigning_a_coachee_who_left_is_refused() {
         assert_eq!(reply.status, StatusCode::CONFLICT);
         assert_assignee_not_a_member(&app, &reply.body);
         assert_eq!(session_content(app.db(), s3).await, content);
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -483,7 +483,7 @@ async fn a_coach_edits_an_action_still_assigned_to_a_coachee_who_left() {
         let mut app = TestApp::new().await;
         let (s3, a6) = (app.fixture.s3, app.fixture.a6);
         let removed = app.fixture.user(Caller::Removed);
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
         let body = json!({
             "coaching_session_id": s3,
             "body": "Edited kumquat",
@@ -509,7 +509,7 @@ async fn a_coach_edits_an_action_still_assigned_to_a_coachee_who_left() {
             action_assignees(app.db(), a6).await,
             Some(BTreeSet::from([removed]))
         );
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -522,7 +522,7 @@ async fn adding_a_coachee_who_left_as_an_assignee_is_refused() {
         let (s3, a7) = (app.fixture.s3, app.fixture.a7);
         let removed = app.fixture.user(Caller::Removed);
         let before = action_snapshot(&app, a7).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -536,7 +536,7 @@ async fn adding_a_coachee_who_left_as_an_assignee_is_refused() {
         assert_eq!(reply.status, StatusCode::CONFLICT);
         assert_assignee_not_a_member(&app, &reply.body);
         assert_eq!(action_snapshot(&app, a7).await, before);
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }

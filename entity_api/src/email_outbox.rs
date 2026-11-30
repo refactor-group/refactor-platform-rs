@@ -224,13 +224,24 @@ pub async fn supersede(
     Ok(superseded.rows_affected)
 }
 
-/// Deletes rows that finished before `finished_before`.
+/// Deletes sent rows that finished before `sent_before` and failed rows that finished before
+/// `failed_before`.
 pub async fn purge(
     db: &impl ConnectionTrait,
-    finished_before: NaiveDateTime,
+    sent_before: NaiveDateTime,
+    failed_before: NaiveDateTime,
 ) -> Result<u64, Error> {
+    let finished = |state: State, before: NaiveDateTime| {
+        Condition::all()
+            .add(Column::State.eq(state))
+            .add(Column::FinishedAt.lt(utc(before)))
+    };
     Entity::delete_many()
-        .filter(Column::FinishedAt.lt(utc(finished_before)))
+        .filter(
+            Condition::any()
+                .add(finished(State::Sent, sent_before))
+                .add(finished(State::Failed, failed_before)),
+        )
         .exec(db)
         .await
         .map(|deleted| deleted.rows_affected)
