@@ -248,6 +248,7 @@ pub async fn update(
 ) -> Result<impl IntoResponse, Error> {
     CoachingSessionApi::with_permit::update(
         app_state.db_conn_ref(),
+        app_state.event_publisher.as_ref(),
         &permit,
         &coaching_session,
         params,
@@ -321,6 +322,7 @@ pub async fn delete(
     CoachingSessionApi::with_permit::delete(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &coaching_session,
     )

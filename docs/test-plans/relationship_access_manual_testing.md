@@ -615,6 +615,10 @@ Check with two browsers or `curl -N -b /tmp/<jar>.jar -H "$VER" $BASE/sse`.
 | SSE-05 | transcript suggestions ready for S1 (JOB-03) | streams of COACH, COACHEE | both get `transcript_suggestions_changed` | `domain/src/transcript_suggestion/extract.rs:240` | [rows] |
 | SSE-06 | POST /webhooks/recall_ai (recording or transcript update for S1) | streams of COACH, COACHEE | both get the recording/transcription event | `entity_api/src/coaching_session.rs:655` | [rows] webhook is signature-authenticated, no user |
 | SSE-07 | GET /sse | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | |
+| SSE-08 | POST /coaching_sessions in R1, then PUT its date, then DELETE it | streams of COACH, COACHEE, MEMBER | COACH and COACHEE each get one `coaching_sessions_changed` per write, naming R1 and the session, with `coaching_session_series_ids` `[]`; MEMBER gets none | `domain/src/coaching_session/with_permit.rs:39`, `:61`, `:83`; `domain/src/coaching_session.rs:434` | [rows] recipients filtered to current org members |
+| SSE-09 | POST /coaching_session_series in R1, then DELETE it | streams of COACH, COACHEE, MEMBER | COACH and COACHEE each get one `coaching_sessions_changed` per write, naming its sessions and the series; MEMBER gets none | `domain/src/coaching_session_series/with_permit.rs:38`, `:129` | [rows] |
+| SSE-10 | PUT /coaching_session_series/SR1 with a new rule, then the same body again | streams of COACH, COACHEE, MEMBER | the first PUT: COACH and COACHEE each get one event naming the replaced and new sessions and SR1; the unchanged second PUT sends nothing | `domain/src/coaching_session_series/with_permit.rs:93` | [rows] |
+| SSE-11 | POST /coaching_session_series/{id}/reschedule from the second session of a series created in R1 | streams of COACH, COACHEE, MEMBER | COACH and COACHEE each get one event naming the moved sessions and both series (the original and the one split off); the first session is not named | `domain/src/coaching_session_series/with_permit.rs:93` | [rows] a series seeded without `ical_recurrence_id` (SR1) does not split |
 
 ### 4.15 Who scheduled and per-person notice (`SCHED`)
 
@@ -1116,6 +1120,10 @@ a frozen `domain` test, or by hand with the reason.
 | SSE-05 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_that_suggestions_changed` (through a scan start, which shares the sweep's `extract::notify`); `domain/src/transcript_suggestion/extract_sqlite_tests.rs::every_completed_run_announces_once_with_or_without_suggestions` |
 | SSE-06 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_of_a_recording_update` |
 | SSE-07 | `web/src/sse/handler_sqlite_tests.rs::signed_out_callers_cannot_open_an_event_stream` |
+| SSE-08 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_session_scheduled_moved_and_cancelled` |
+| SSE-09 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_series_scheduled_and_cancelled` |
+| SSE-10 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_series_rescheduled_but_not_an_unchanged_save` |
+| SSE-11 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_series_split_from_a_session_onward` |
 | SCHED-01 | `domain/src/coaching_session_sqlite_tests.rs::create_records_the_acting_user_as_scheduler`, `domain/src/coaching_session_sqlite_tests.rs::create_stamps_both_participants_notice_at_the_sessions_creation` |
 | SCHED-02 | `domain/src/coaching_session_sqlite_tests.rs::create_records_the_acting_user_as_scheduler` (a caller's value is overwritten); by hand for the request body and response, which `#[serde(skip)]` decides |
 | SCHED-03 | `domain/src/coaching_session_sqlite_tests.rs::create_reusing_a_meeting_link_with_no_recorded_creator_records_the_coach`, `domain/src/coaching_session_sqlite_tests.rs::create_reusing_a_meeting_link_keeps_its_original_creator`, `domain/src/coaching_session_sqlite_tests.rs::create_without_a_provider_records_no_link_creator`; by hand for a new link: it calls the provider |

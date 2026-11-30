@@ -109,6 +109,14 @@ pub enum Event {
         from: String,
         to: String,
     },
+
+    // Session schedule events (relationship-scoped, coarse: refetch on receipt)
+    #[serde(rename = "coaching_sessions_changed")]
+    CoachingSessionsChanged {
+        coaching_relationship_id: String,
+        coaching_session_ids: Vec<String>,
+        coaching_session_series_ids: Vec<String>,
+    },
 }
 
 impl EventType for Event {
@@ -132,6 +140,7 @@ impl EventType for Event {
             Event::TranscriptionUpdated { .. } => "transcription_updated",
             Event::TranscriptSuggestionsChanged { .. } => "transcript_suggestions_changed",
             Event::CoachingRelationshipKindChanged { .. } => "coaching_relationship_kind_changed",
+            Event::CoachingSessionsChanged { .. } => "coaching_sessions_changed",
         }
     }
 }
@@ -270,5 +279,27 @@ mod tests {
             })
         );
         assert_eq!(event.event_type(), "coaching_relationship_kind_changed");
+    }
+
+    // Pins the coarse sessions-changed wire shape: both lists are always arrays, even empty.
+    #[test]
+    fn coaching_sessions_changed_serializes_to_expected_wire_shape() {
+        let event = Event::CoachingSessionsChanged {
+            coaching_relationship_id: "rel-1".to_string(),
+            coaching_session_ids: vec!["sess-1".to_string()],
+            coaching_session_series_ids: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "type": "coaching_sessions_changed",
+                "data": {
+                    "coaching_relationship_id": "rel-1",
+                    "coaching_session_ids": ["sess-1"],
+                    "coaching_session_series_ids": []
+                }
+            })
+        );
+        assert_eq!(event.event_type(), "coaching_sessions_changed");
     }
 }

@@ -71,10 +71,13 @@ pub async fn create(
     let (series, sessions) = CoachingSessionSeriesApi::with_permit::create_with_sessions(
         db,
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
+        CoachingSessionSeriesApi::Schedule {
+            start_at: params.start_at,
+            recurrence: params.recurrence,
+            requested_duration,
+        },
     )
     .await?;
 
@@ -179,11 +182,14 @@ pub async fn update(
     let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule(
         db,
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
+        CoachingSessionSeriesApi::Schedule {
+            start_at: params.start_at,
+            recurrence: params.recurrence,
+            requested_duration,
+        },
     )
     .await?;
 
@@ -235,6 +241,7 @@ pub async fn reschedule_following(
     let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule_following(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
         CoachingSessionSeriesApi::FollowingReschedule {
@@ -279,6 +286,7 @@ pub async fn delete(
     CoachingSessionSeriesApi::with_permit::delete_with_future_sessions(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
     )

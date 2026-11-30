@@ -19,6 +19,7 @@ use axum_login::{
     AuthManagerLayerBuilder,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use chrono::{TimeDelta, Utc};
 use domain::gateway::object_storage::{self, ObjectStore};
 use domain::jobs::coaching_session_pending_reschedule::Sweep;
 use domain::jobs::{Context as JobContext, Job};
@@ -272,6 +273,13 @@ pub(crate) fn ids_by_key(value: &Value) -> BTreeMap<Id, BTreeSet<Id>> {
         .collect()
 }
 
+/// `days` from now, as the routes take a start.
+pub(crate) fn start_in(days: i64) -> String {
+    (Utc::now() + TimeDelta::days(days))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+}
+
 /// The `id` of an object, or of every object in an array. Panics on anything else, and on
 /// an array element with no valid id.
 pub(crate) fn ids_in(value: &Value) -> BTreeSet<Id> {
@@ -476,7 +484,7 @@ impl TestApp {
     pub(crate) async fn webhook(&mut self, event: &str, data: Value) -> StatusCode {
         let body = json!({ "event": event, "data": data }).to_string();
         let id = format!("msg_{}", Id::new_v4());
-        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let timestamp = Utc::now().timestamp().to_string();
         let mut mac =
             Hmac::<Sha256>::new_from_slice(WEBHOOK_KEY).expect("an HMAC key of any length");
         mac.update(format!("{id}.{timestamp}.{body}").as_bytes());

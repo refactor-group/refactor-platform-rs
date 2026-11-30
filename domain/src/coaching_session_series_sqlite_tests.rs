@@ -15,6 +15,7 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 
 use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
+use crate::events::EventPublisher;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
@@ -613,10 +614,15 @@ async fn a_permit_for_another_relationship_cannot_delete_the_series() {
             .await
             .expect("the series reads");
 
-        let err =
-            with_permit::delete_with_future_sessions(&db, &Config::default(), &permit, &series)
-                .await
-                .expect_err("another relationship's series is refused");
+        let err = with_permit::delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &EventPublisher::new(),
+            &permit,
+            &series,
+        )
+        .await
+        .expect_err("another relationship's series is refused");
 
         assert!(matches!(
             err.error_kind,

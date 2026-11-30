@@ -429,6 +429,36 @@ async fn publish_events(event_publisher: &EventPublisher, events: Vec<DomainEven
     }
 }
 
+/// Tells the relationship's members which sessions and series a committed write touched.
+/// Best effort: the write stands, so a failed member lookup is logged, not returned.
+pub(crate) async fn publish_sessions_changed(
+    db: &DatabaseConnection,
+    event_publisher: &EventPublisher,
+    coaching_relationship_id: Id,
+    coaching_session_ids: Vec<Id>,
+    coaching_session_series_ids: Vec<Id>,
+) {
+    let members = async {
+        let relationship = coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
+        coaching_relationship::notify_member_ids(db, &relationship).await
+    };
+    match members.await {
+        Ok(notify_user_ids) => {
+            event_publisher
+                .publish(DomainEvent::CoachingSessionsChanged {
+                    coaching_relationship_id,
+                    coaching_session_ids,
+                    coaching_session_series_ids,
+                    notify_user_ids,
+                })
+                .await
+        }
+        Err(err) => error!(
+            "CoachingSessionsChanged: failed to resolve members of relationship {coaching_relationship_id}: {err:?}"
+        ),
+    }
+}
+
 pub async fn find_by<P>(db: &DatabaseConnection, params: P) -> Result<Vec<Model>, Error>
 where
     P: IntoQueryFilterMap + QuerySort<coaching_sessions::Column>,
@@ -582,7 +612,7 @@ async fn publish_coaching_session_title_updated(
 
 /// Updates only the session title (the participant-gated title endpoint) and emits a coarse
 /// `CoachingSessionTitleUpdated` to both participants. Scheduling-field edits go through
-/// [`update`], which intentionally emits no event.
+/// [`update`], which emits `CoachingSessionsChanged` instead.
 pub async fn update_title(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
