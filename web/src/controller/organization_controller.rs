@@ -29,6 +29,7 @@ use log::debug;
         (status = 200, description = "Successfully retrieved all Organizations", body = [domain::organizations::Model]),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -68,6 +69,7 @@ pub async fn index(
         (status = 403, description = "Caller is not a member of the organization"),
         (status = 404, description = "Organization not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -98,6 +100,7 @@ pub async fn read(
         (status = 200, description = "Successfully created a new Organization", body = domain::organizations::Model),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -177,6 +180,7 @@ pub async fn update(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Organization not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -207,6 +211,7 @@ pub async fn delete(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden (not a SuperAdmin)"),
         (status = 404, description = "Organization not found"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(("cookie_auth" = []))
@@ -237,6 +242,7 @@ pub async fn archive(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden (not a SuperAdmin)"),
         (status = 404, description = "Organization not found"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(("cookie_auth" = []))

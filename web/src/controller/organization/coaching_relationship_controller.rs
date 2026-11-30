@@ -45,6 +45,7 @@ use log::*;
         (status = 404, description = "Organization, or the user named by `coach_id` or `coachee_id`, not found"),
         (status = 405, description = "Method not allowed"),
         (status = 409, description = "`coach_id` and `coachee_id` name the same user, either user is not a member of the organization, the organization is archived, or the two people already have a relationship of the other kind in the organization in either direction (`details.reason` `pair_already_related`, `details.relationship_id` the existing relationship)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -162,6 +163,7 @@ pub async fn switch_kind(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "CoachingRelationship not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -200,6 +202,7 @@ pub async fn read(
         (status = 200, description = "Successfully retrieved all CoachingRelationships", body = [domain::coaching_relationship::CoachingRelationshipWithUserNames]),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -254,6 +257,7 @@ pub async fn index(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Coaching relationship not found"),
         (status = 422, description = "`assignee=coach` or `assignee=coachee` on a colleague relationship, or `assignee=colleague` on a coaching one; `details.reason` is `assignee_scope_not_applicable`"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

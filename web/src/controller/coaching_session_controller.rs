@@ -49,6 +49,7 @@ pub(crate) struct SessionWithOrganization {
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Coaching Session not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -123,6 +124,7 @@ pub async fn view(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -172,6 +174,7 @@ pub async fn index(
         (status = 404, description = "Coaching relationship not found"),
         (status = 405, description = "Method not allowed"),
         (status = 409, description = "A participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -230,6 +233,7 @@ pub async fn create(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 409, description = "A new `date` or `duration_minutes` while a participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -269,6 +273,7 @@ pub async fn update(
         (status = 200, description = "Successfully updated the title", body = domain::coaching_sessions::Model),
         (status = 401, description = "Unauthorized"),
         (status = 422, description = "Title exceeds the maximum length"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -301,6 +306,7 @@ pub async fn update_title(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 409, description = "The session has notes, actions or agreements; `details.reason` is `sessions_have_content`, with `details.coaching_session_id`"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -337,7 +343,7 @@ pub async fn delete(
         (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions"),
         (status = 404, description = "Coaching Session not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `series_member`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 500, description = "Email is not configured on this server"),
+        (status = 500, description = "Email is not configured on this server, or another server error"),
     ),
     security(
         ("cookie_auth" = [])

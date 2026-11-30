@@ -31,6 +31,7 @@ use log::*;
         (status = 403, description = "Forbidden"),
         (status = 404, description = "User not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

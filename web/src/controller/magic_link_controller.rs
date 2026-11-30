@@ -65,6 +65,7 @@ pub(crate) async fn validate(
         (status = 410, description = "Expired setup link"),
         (status = 422, description = "Password confirmation does not match"),
         (status = 429, description = "Too many requests (per-IP throttle)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     )
 )]

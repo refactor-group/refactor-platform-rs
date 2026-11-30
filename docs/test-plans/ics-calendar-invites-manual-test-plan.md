@@ -253,7 +253,7 @@ written to the email outbox; without a frontend base URL none composes (see RS2)
 > 🔴 **Blocked for any series that has content.** A session carrying a note, action, or agreement
 > cannot be deleted, because those tables reference `coaching_sessions.id` with
 > `ON DELETE NO ACTION`. Series reschedule and cancel both bulk-delete future sessions, so both
-> return **503** once real coaching has happened in the series. Tracked as
+> return **500** once real coaching has happened in the series. Tracked as
 > `refactor-platform-fe#446`; **pre-existing on `main`, not introduced by this work**, and awaiting
 > a cascade-or-block product decision.
 >

@@ -102,7 +102,6 @@ pub enum EntityErrorKind {
         role: coaching_relationship_kind::Role,
         labels: Vec<String>,
     },
-    DbTransaction,
     ServiceUnavailable,
     Other(String),
 }
@@ -326,7 +325,7 @@ impl From<EntityApiError> for Error {
                     organization_count: *organization_count,
                 }
             }
-            EntityApiErrorKind::SystemError => EntityErrorKind::ServiceUnavailable,
+            EntityApiErrorKind::DatabaseUnavailable => EntityErrorKind::ServiceUnavailable,
             _ => EntityErrorKind::Other("EntityErrorKind".to_string()),
         };
 

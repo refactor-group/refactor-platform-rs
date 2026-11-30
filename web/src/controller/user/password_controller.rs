@@ -19,6 +19,7 @@ use service::config::ApiVersion;
         (status = 400, description = "Invalid user_id"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(

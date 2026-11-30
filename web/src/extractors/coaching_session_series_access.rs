@@ -175,11 +175,11 @@ mod tests {
         let w = support::fixture();
         let db = w
             .signed_in(Caller::Coach)
-            .append_query_errors([DbErr::Custom("connection lost".to_string())]);
+            .append_query_errors([DbErr::Custom("statement failed".to_string())]);
 
         let response = coach_sends(db, &w, "GET", Id::new_v4()).await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]
@@ -190,10 +190,10 @@ mod tests {
         let db = w
             .signed_in(Caller::Coach)
             .append_query_results([vec![series]])
-            .append_query_errors([DbErr::Custom("connection lost".to_string())]);
+            .append_query_errors([DbErr::Custom("statement failed".to_string())]);
 
         let response = coach_sends(db, &w, "DELETE", series_id).await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

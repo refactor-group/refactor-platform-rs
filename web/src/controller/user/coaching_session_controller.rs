@@ -47,6 +47,7 @@ use utoipa::ToSchema;
         (status = 403, description = "Forbidden"),
         (status = 404, description = "User not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -138,6 +139,7 @@ pub async fn index(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 422, description = "Unprocessable include combination: `organization` requires `relationship`"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -194,6 +196,7 @@ pub(crate) struct CountsResponse {
         (status = 400, description = "Bad request (e.g. invalid timezone, malformed query)"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden (cross-user request)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(("cookie_auth" = []))

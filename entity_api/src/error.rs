@@ -14,7 +14,7 @@ use entity::Id;
 /// Errors while executing operations related to entities.
 /// The intent is to categorize errors into two major types:
 ///  * Errors related to data. Ex DbError::RecordNotFound
-///  * Errors related to interactions with the database itself. Ex DbError::Conn
+///  * Errors related to interactions with the database itself. Ex DbErr::Conn
 #[derive(Debug, PartialEq)]
 pub struct Error {
     // Underlying error emitted from seaORM internals
@@ -33,7 +33,9 @@ pub enum EntityApiErrorKind {
     RecordNotUpdated,
     // Record not authenticated
     RecordUnauthenticated,
-    // Errors related to interactions with the database itself. Ex DbError::Conn
+    // The database could not be reached: no pooled connection, or the connection dropped.
+    DatabaseUnavailable,
+    // The database refused or failed a statement. Ex DbErr::Exec
     SystemError,
     // Validation error with descriptive message and optional structured details
     ValidationError {
@@ -155,22 +157,57 @@ impl From<DbErr> for Error {
                 source: Some(err),
                 error_kind: EntityApiErrorKind::RecordNotUpdated,
             },
-            DbErr::ConnectionAcquire(_) => Error {
+            DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => Error {
                 source: Some(err),
-                error_kind: EntityApiErrorKind::SystemError,
-            },
-            DbErr::Conn(_) => Error {
-                source: Some(err),
-                error_kind: EntityApiErrorKind::SystemError,
-            },
-            DbErr::Exec(_) => Error {
-                source: Some(err),
-                error_kind: EntityApiErrorKind::SystemError,
+                error_kind: EntityApiErrorKind::DatabaseUnavailable,
             },
             _ => Error {
                 source: Some(err),
                 error_kind: EntityApiErrorKind::SystemError,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ConnAcquireErr, RuntimeErr};
+
+    use super::*;
+
+    fn kind(err: DbErr) -> EntityApiErrorKind {
+        Error::from(err).error_kind
+    }
+
+    fn runtime() -> RuntimeErr {
+        RuntimeErr::Internal("failed".to_string())
+    }
+
+    #[test]
+    fn a_connection_failure_is_unavailable() {
+        assert_eq!(
+            kind(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)),
+            EntityApiErrorKind::DatabaseUnavailable
+        );
+        assert_eq!(
+            kind(DbErr::Conn(runtime())),
+            EntityApiErrorKind::DatabaseUnavailable
+        );
+    }
+
+    #[test]
+    fn a_statement_failure_is_a_system_error() {
+        assert_eq!(
+            kind(DbErr::Exec(runtime())),
+            EntityApiErrorKind::SystemError
+        );
+        assert_eq!(
+            kind(DbErr::Query(runtime())),
+            EntityApiErrorKind::SystemError
+        );
+        assert_eq!(
+            kind(DbErr::Custom("failed".to_string())),
+            EntityApiErrorKind::SystemError
+        );
     }
 }
