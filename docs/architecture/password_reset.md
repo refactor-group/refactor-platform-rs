@@ -487,7 +487,7 @@ journalctl --since '15 minutes ago' | grep '\[password-reset\] reset requested f
 
 ### Grafana Panel Setup (Loki + LogQL)
 
-A single Grafana dashboard — call it **"Password Reset (Security)"** — should host the panels below. All queries assume logs are shipped to Loki with `app="refactor-platform"` as a label; adjust the selector to match your shipping setup.
+A single Grafana dashboard — call it **"Password Reset (Security)"** — should host the panels below. All queries select the backend by the `service="rust-app"` label that Alloy attaches.
 
 | Panel | Type | LogQL query | Why it matters |
 |---|---|---|---|

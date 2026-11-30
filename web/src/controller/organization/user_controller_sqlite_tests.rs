@@ -449,7 +449,6 @@ async fn non_admins_cannot_resend_a_members_invite() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
         }
         assert_eq!(app.take_emailed().await, Vec::<String>::new());
-        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -621,7 +620,6 @@ async fn an_admin_of_another_org_cannot_manage_its_members() {
         assert_eq!(user_with_email(app.db(), NEW_EMAIL).await, None);
         assert!(user_exists(app.db(), member).await);
         assert_eq!(role_in(app.db(), member, o1).await, Some(Role::User));
-        assert_eq!(app.take_emailed().await, Vec::<String>::new());
         assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;

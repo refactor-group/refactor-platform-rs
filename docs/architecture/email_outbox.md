@@ -156,7 +156,9 @@ reaches nobody unless the sweep's log is watched. The sweep logs each such row o
 ERROR, as `[email-outbox] <kind> email <id> <outcome>`, where the outcome is `was rejected`,
 `expired after`, `cannot meet its deadline` or `stored email could not be read`. Retries log
 at WARN and need no alert; rows replaced by a newer email, and rows drained on a stack with
-no provider, are failed without an ERROR line. The failed row keeps its kind, recipient,
+no provider, are failed without an ERROR line. One exception: a row replaced while a failed
+send of it is being retried logs `cannot meet its deadline` at its next claim, so the alert
+can fire for an email the user already asked for again. The failed row keeps its kind, recipient,
 subject and the provider's reason in `last_error` for 90 days, so an alert can be traced to
 the user it missed.
 
