@@ -30,9 +30,7 @@ pub async fn create_with_sessions(
         config,
         permit.relationship().id,
         permit.user_id(),
-        timing.start_at,
-        timing.recurrence,
-        timing.requested_duration,
+        timing,
     )
     .await?;
     publish_sessions_changed(
@@ -57,16 +55,7 @@ pub async fn reschedule(
     timing: Timing,
 ) -> Result<Rescheduled, Error> {
     ensure_permits(permit, series.coaching_relationship_id)?;
-    let rescheduled = super::reschedule(
-        db,
-        config,
-        series.id,
-        permit.user_id(),
-        timing.start_at,
-        timing.recurrence,
-        timing.requested_duration,
-    )
-    .await?;
+    let rescheduled = super::reschedule(db, config, series.id, permit.user_id(), timing).await?;
     publish_rescheduled(db, event_publisher, permit, series, &rescheduled).await;
     Ok(rescheduled)
 }

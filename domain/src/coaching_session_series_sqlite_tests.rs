@@ -493,9 +493,11 @@ async fn a_created_series_records_the_acting_user_on_every_session() {
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(3),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(3),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -517,9 +519,11 @@ async fn a_rescheduled_series_records_the_acting_user_on_the_sessions_it_creates
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -532,9 +536,11 @@ async fn a_rescheduled_series_records_the_acting_user_on_the_sessions_it_creates
             &Config::default(),
             series.id,
             acting_user,
-            days_ahead(14),
-            weekly(3),
-            None,
+            Timing {
+                start_at: days_ahead(14),
+                recurrence: weekly(3),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is rescheduled");
@@ -580,9 +586,11 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(3),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(3),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -687,9 +695,11 @@ async fn a_colleague_series_follows_the_zone_of_the_colleague_who_created_it() {
             &Config::default(),
             relationship_id,
             new_york,
-            before_new_york_springs_forward(),
-            weekly(4),
-            None,
+            Timing {
+                start_at: before_new_york_springs_forward(),
+                recurrence: weekly(4),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -722,9 +732,11 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
             &Config::default(),
             relationship_id,
             tokyo,
-            days_ahead(7),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -737,9 +749,11 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
             &Config::default(),
             series.id,
             new_york,
-            days_ahead(14),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(14),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is rescheduled");
@@ -769,9 +783,11 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -782,9 +798,11 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
             &Config::default(),
             series.id,
             coachee_id,
-            days_ahead(14),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(14),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is rescheduled");
@@ -820,16 +838,28 @@ async fn an_unchanged_colleague_series_saved_from_another_zone_changes_nothing()
             &Config::default(),
             relationship_id,
             tokyo,
-            start,
-            weekly(2),
-            None,
+            Timing {
+                start_at: start,
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
 
-        let saved = reschedule(&db, &config, series.id, new_york, start, weekly(2), None)
-            .await
-            .expect("the save succeeds");
+        let saved = reschedule(
+            &db,
+            &config,
+            series.id,
+            new_york,
+            Timing {
+                start_at: start,
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
+        )
+        .await
+        .expect("the save succeeds");
 
         assert!(!saved.changed);
         assert_eq!(stored_rule(&saved.series).timezone, "Asia/Tokyo");
@@ -863,9 +893,11 @@ async fn series_with_pending_moves(
         &Config::default(),
         relationship_id,
         creator,
-        days_ahead(7),
-        weekly(3),
-        None,
+        Timing {
+            start_at: days_ahead(7),
+            recurrence: weekly(3),
+            requested_duration: None,
+        },
     )
     .await
     .expect("the series is created");

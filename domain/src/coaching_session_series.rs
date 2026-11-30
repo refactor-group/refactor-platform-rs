@@ -99,10 +99,13 @@ pub(crate) async fn create_with_sessions(
     config: &Config,
     coaching_relationship_id: Id,
     acting_user_id: Id,
-    start_at: NaiveDateTime,
-    recurrence: Recurrence,
-    requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
+    let Timing {
+        start_at,
+        recurrence,
+        requested_duration,
+    } = timing;
     let relationship =
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
@@ -215,10 +218,13 @@ pub(crate) async fn reschedule(
     config: &Config,
     series_id: Id,
     acting_user_id: Id,
-    new_start_at: NaiveDateTime,
-    new_recurrence: Recurrence,
-    new_requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<Rescheduled, Error> {
+    let Timing {
+        start_at: new_start_at,
+        recurrence: new_recurrence,
+        requested_duration: new_requested_duration,
+    } = timing;
     // Validate new inputs before any DB write. A reschedule only ever touches
     // future sessions (past sessions are left untouched), so a past
     // `new_start_at` would re-materialize the past on top of surviving history
@@ -1527,9 +1533,11 @@ mod tests {
             &mailbox.config(),
             series.id,
             p.coach.id,
-            new_start,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: new_start,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -1771,9 +1779,11 @@ mod tests {
             &mailbox.config(),
             relationship_id,
             coach_id,
-            start(),
-            rule,
-            None,
+            Timing {
+                start_at: start(),
+                recurrence: rule,
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -1849,9 +1859,11 @@ mod tests {
             &test_config(),
             relationship_id,
             coach_id,
-            start(),
-            bad_rule,
-            Some(Duration::default()),
+            Timing {
+                start_at: start(),
+                recurrence: bad_rule,
+                requested_duration: Some(Duration::default()),
+            },
         )
         .await;
         assert!(result.is_err());
@@ -1980,9 +1992,11 @@ mod tests {
             &test_config(),
             series_id,
             coach_id,
-            start(),
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2059,9 +2073,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2148,9 +2164,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -2178,9 +2196,11 @@ mod tests {
             &test_config(),
             Id::new_v4(),
             Id::new_v4(),
-            past,
-            weekly_rule_count(3),
-            None,
+            Timing {
+                start_at: past,
+                recurrence: weekly_rule_count(3),
+                requested_duration: None,
+            },
         )
         .await;
 
@@ -2361,9 +2381,11 @@ mod tests {
             &test_config(),
             series_id,
             Id::new_v4(),
-            start(),
-            weekly_rule_count(1),
-            Some(Duration::from_minutes_unchecked(60)),
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(1),
+                requested_duration: Some(Duration::from_minutes_unchecked(60)),
+            },
         )
         .await?;
 

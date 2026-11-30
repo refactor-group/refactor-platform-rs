@@ -36,14 +36,7 @@ pub async fn create(
         requested_duration,
     )
     .await?;
-    publish_sessions_changed(
-        db,
-        event_publisher,
-        permit.relationship(),
-        vec![session.id],
-        session.coaching_session_series_id.into_iter().collect(),
-    )
-    .await;
+    publish_session_changed(db, event_publisher, permit, &session).await;
     Ok(session)
 }
 
@@ -58,14 +51,7 @@ pub async fn update(
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     let updated = super::update(db, session.id, permit.user_id(), params).await?;
-    publish_sessions_changed(
-        db,
-        event_publisher,
-        permit.relationship(),
-        vec![updated.id],
-        updated.coaching_session_series_id.into_iter().collect(),
-    )
-    .await;
+    publish_session_changed(db, event_publisher, permit, &updated).await;
     Ok(updated)
 }
 
@@ -80,14 +66,7 @@ pub async fn delete(
 ) -> Result<(), Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     super::delete(db, config, session.id, permit.user_id()).await?;
-    publish_sessions_changed(
-        db,
-        event_publisher,
-        permit.relationship(),
-        vec![session.id],
-        session.coaching_session_series_id.into_iter().collect(),
-    )
-    .await;
+    publish_session_changed(db, event_publisher, permit, session).await;
     Ok(())
 }
 
@@ -100,4 +79,21 @@ pub async fn resend_invite(
 ) -> Result<(), Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     super::resend_invite(db, config, session.id).await
+}
+
+/// Tells the participants that `session`, and the series it belongs to, changed.
+async fn publish_session_changed(
+    db: &DatabaseConnection,
+    event_publisher: &EventPublisher,
+    permit: &SchedulingPermit,
+    session: &Model,
+) {
+    publish_sessions_changed(
+        db,
+        event_publisher,
+        permit.relationship(),
+        vec![session.id],
+        session.coaching_session_series_id.into_iter().collect(),
+    )
+    .await;
 }

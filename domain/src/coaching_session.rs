@@ -609,7 +609,7 @@ async fn publish_coaching_session_title_updated(
 
 /// Updates only the session title (the participant-gated title endpoint) and emits a coarse
 /// `CoachingSessionTitleUpdated` to both participants. Scheduling-field edits go through
-/// [`update`], which emits `CoachingSessionsChanged` instead.
+/// [`with_permit::update`], which emits `CoachingSessionsChanged` instead.
 pub async fn update_title(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
