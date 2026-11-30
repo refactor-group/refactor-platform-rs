@@ -115,6 +115,18 @@ impl DocumentRegistry {
         }
     }
 
+    /// Drop `name` without saving it, after its storage was deleted. A live document stops
+    /// and its connections are told; the next load finds it deleted.
+    pub async fn discard(&self, name: &str) {
+        let live = self
+            .docs
+            .remove(name)
+            .and_then(|(_, cell)| cell.get().and_then(Weak::upgrade));
+        if let Some(doc) = live {
+            doc.discard().await;
+        }
+    }
+
     /// Flush every currently-live document. Used by graceful shutdown so any
     /// updates still inside a debounce window land in storage before exit.
     /// `Document::Drop` aborts the persist task without flushing, so an explicit

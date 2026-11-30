@@ -16,6 +16,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use domain::audit_event::DatabaseRecorder;
 use domain::{coaching_session as CoachingSessionApi, coaching_sessions, Id};
 use serde::Serialize;
 use service::config::ApiVersion;
@@ -50,7 +51,8 @@ pub(crate) struct SessionWithOrganization {
         (status = 404, description = "Coaching Session not found"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -93,6 +95,7 @@ pub async fn read(
         (status = 200, description = "Marker advanced; prior value returned", body = domain::coaching_session_view::MarkViewed),
         (status = 401, description = "Unauthorized or not a participant"),
         (status = 404, description = "Coaching session not found"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -235,6 +238,7 @@ pub async fn create(
         (status = 409, description = "A new `date` or `duration_minutes` while a participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -276,6 +280,7 @@ pub async fn update(
         (status = 422, description = "Title exceeds the maximum length"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -309,6 +314,7 @@ pub async fn update_title(
         (status = 409, description = "The session has notes, actions or agreements; `details.reason` is `sessions_have_content`, with `details.coaching_session_id`"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -323,6 +329,7 @@ pub async fn delete(
         app_state.db_conn_ref(),
         &app_state.config,
         app_state.event_publisher.as_ref(),
+        &DatabaseRecorder,
         &permit,
         &coaching_session,
     )
@@ -346,6 +353,7 @@ pub async fn delete(
         (status = 404, description = "Coaching Session not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `series_member`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 500, description = "Email is not configured on this server, or another server error"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])

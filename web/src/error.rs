@@ -258,6 +258,20 @@ impl Error {
                 });
                 (StatusCode::CONFLICT, Json(body)).into_response()
             }
+            EntityErrorKind::Gone {
+                error,
+                ref message,
+                ref details,
+            } => {
+                warn!("EntityErrorKind::Gone: Responding with 410 Gone. Error: {self:?}");
+                let body = serde_json::json!({
+                    "status_code": 410,
+                    "error": error,
+                    "message": message,
+                    "details": details,
+                });
+                (StatusCode::GONE, Json(body)).into_response()
+            }
             EntityErrorKind::TokenExpired => {
                 warn!("EntityErrorKind::TokenExpired: Responding with 410 Gone. Error: {self:?}");
                 let body = serde_json::json!({

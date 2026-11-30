@@ -32,7 +32,8 @@ where
             Err((
                 StatusCode::FORBIDDEN,
                 "SuperAdmin access required".to_string(),
-            ))
+            )
+                .into())
         }
     }
 }

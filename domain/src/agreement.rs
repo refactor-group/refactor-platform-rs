@@ -76,7 +76,13 @@ pub async fn create(
     agreement_model: Model,
     user_id: Id,
 ) -> Result<Model, Error> {
-    let agreement = entity_api::agreement::create(db, agreement_model, user_id).await?;
+    let coaching_session_id = agreement_model.coaching_session_id;
+    let agreement = match entity_api::agreement::create(db, agreement_model, user_id).await {
+        Ok(agreement) => agreement,
+        Err(err) => {
+            return Err(coaching_session::cancelled_under(db, coaching_session_id, err).await)
+        }
+    };
     publish_agreement_changed(db, event_publisher, &agreement, true).await;
     Ok(agreement)
 }

@@ -13,7 +13,9 @@ use domain::{
 use serde::Deserialize;
 
 use crate::{
-    extractors::{authenticated_user::AuthenticatedUser, lookup_rejection, RejectionType},
+    extractors::{
+        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection, RejectionType,
+    },
     AppState,
 };
 use log::*;
@@ -79,12 +81,12 @@ where
         // the route carries no organization segment; every current one does.
         if let Some(path_organization_id) = path_params.get("organization_id") {
             if path_organization_id.parse::<Id>() != Ok(relationship.organization_id) {
-                return Err((StatusCode::NOT_FOUND, "NOT FOUND".to_string()));
+                return Err((StatusCode::NOT_FOUND, "NOT FOUND".to_string()).into());
             }
         }
 
         if !relationship.is_participant_and_member(&authenticated_user) {
-            return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+            return Err(forbidden());
         }
 
         Ok(CoachingRelationshipAccess(relationship))
@@ -137,7 +139,7 @@ pub(crate) async fn authorize_relationship(
     let relationship = find_relationship(state, coaching_relationship_id).await?;
 
     if !relationship.is_participant_and_member(user) {
-        return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+        return Err(forbidden());
     }
 
     Ok(relationship)
@@ -152,8 +154,7 @@ pub(crate) async fn authorize_scheduling(
 ) -> Result<SchedulingPermit, RejectionType> {
     let relationship = find_relationship(state, coaching_relationship_id).await?;
 
-    SchedulingPermit::verify(relationship, user)
-        .ok_or_else(|| (StatusCode::FORBIDDEN, "FORBIDDEN".to_string()))
+    SchedulingPermit::verify(relationship, user).ok_or_else(forbidden)
 }
 
 /// Loads the relationship; an unknown one is a 404.

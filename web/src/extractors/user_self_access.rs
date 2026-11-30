@@ -1,13 +1,9 @@
-use axum::{
-    async_trait,
-    extract::FromRequestParts,
-    http::{request::Parts, StatusCode},
-};
+use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
 use domain::users;
 use log::*;
 
 use crate::extractors::{
-    authenticated_user::AuthenticatedUser, parse_path_id_from_parts, RejectionType,
+    authenticated_user::AuthenticatedUser, forbidden, parse_path_id_from_parts, RejectionType,
 };
 
 /// Admits only the `:user_id` user themselves, yielding that user.
@@ -30,6 +26,6 @@ where
         }
 
         warn!("Forbidden: user {} cannot act as user {user_id}", user.id);
-        Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()))
+        Err(forbidden())
     }
 }

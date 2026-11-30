@@ -16,8 +16,11 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::emails;
-use crate::test_utils::sqlite::fixture::{make_colleagues, remove_roles, set_timezone};
+use crate::test_utils::sqlite::fixture::{
+    make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
+};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
     seed_membership, seed_organization, seed_topic, seed_user, within_time_limit,
@@ -578,6 +581,7 @@ async fn a_permit_for_another_relationship_cannot_delete_the_series() {
             &db,
             &Config::default(),
             &EventPublisher::new(),
+            &MemoryRecorder::default(),
             &permit,
             &series,
         )
@@ -796,6 +800,7 @@ async fn move_following(
     reschedule_following(
         db,
         config,
+        &MemoryRecorder::default(),
         series.id,
         actor,
         FollowingReschedule {
@@ -965,6 +970,154 @@ async fn a_following_reschedule_names_the_whole_series_only_when_nothing_upcomin
                 to_coachee.subject
             );
         }
+    })
+    .await;
+}
+
+/// A weekly series of `count` sessions from a week out, scheduled in a fresh relationship by its
+/// coach; the coach, the series and its sessions.
+async fn upcoming_series(
+    db: &DatabaseConnection,
+    count: u32,
+) -> (Id, Model, Vec<coaching_sessions::Model>) {
+    let (relationship_id, coach_id) = scheduling_relationship(db).await;
+    let (series, sessions) = create_with_sessions(
+        db,
+        &Config::default(),
+        relationship_id,
+        coach_id,
+        Timing {
+            start_at: days_ahead(7),
+            recurrence: weekly(count),
+            requested_duration: None,
+        },
+    )
+    .await
+    .expect("the series is created");
+    (coach_id, series, sessions)
+}
+
+/// The cancellation reason recorded for each of `sessions`, `None` where there is none.
+async fn reasons(
+    db: &DatabaseConnection,
+    sessions: &[coaching_sessions::Model],
+) -> Vec<Option<Reason>> {
+    stream::iter(sessions)
+        .then(|session| async move {
+            entity::cancelled_coaching_sessions::Entity::find_by_id(session.id)
+                .one(db)
+                .await
+                .expect("the record reads")
+                .map(|record| record.reason)
+        })
+        .collect()
+        .await
+}
+
+/// A series cancel records the series and each upcoming session it removes, and the audit log
+/// names who cancelled it.
+#[tokio::test]
+async fn a_cancelled_series_records_itself_and_the_sessions_it_removed() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        let recorder = MemoryRecorder::default();
+
+        delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &recorder,
+            Id::new_v4(),
+            &series,
+            coach_id,
+        )
+        .await
+        .expect("the series is cancelled");
+
+        assert_eq!(
+            reasons(&db, &sessions).await,
+            vec![Some(Reason::SeriesCancelled); 2]
+        );
+        let recorded = entity::cancelled_coaching_session_series::Entity::find_by_id(series.id)
+            .one(&db)
+            .await
+            .expect("the record reads");
+        assert!(recorded.is_some(), "the series is recorded");
+        let [event] = recorder.events().try_into().expect("one event");
+        assert_eq!(
+            (event.action, event.subject_id),
+            (crate::audit_events::Action::SeriesCancelled, series.id)
+        );
+    })
+    .await;
+}
+
+/// Sessions a series cancel leaves behind, already past, stay as rows and get no record.
+#[tokio::test]
+async fn a_series_cancel_records_none_of_the_past_sessions_it_keeps() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        move_series_into_the_past(&db, series.id).await;
+
+        delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            &series,
+            coach_id,
+        )
+        .await
+        .expect("the series is cancelled");
+
+        assert_eq!(reasons(&db, &sessions).await, vec![None, None]);
+    })
+    .await;
+}
+
+/// A "this and following" reschedule that leaves a session no slot records it as rescheduled
+/// away, and the audit log names who did it.
+#[tokio::test]
+async fn a_session_a_reschedule_drops_is_recorded_as_rescheduled_away() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        let recorder = MemoryRecorder::default();
+
+        reschedule_following(
+            &db,
+            &Config::default(),
+            &recorder,
+            series.id,
+            coach_id,
+            FollowingReschedule {
+                coaching_session_id: sessions[0].id,
+                start_at: sessions[0].date + TimeDelta::hours(1),
+                duration: None,
+                recurrence: Some(weekly(1)),
+            },
+        )
+        .await
+        .expect("the series is rescheduled");
+
+        assert_eq!(
+            reasons(&db, &sessions).await,
+            vec![None, Some(Reason::RescheduledAway)]
+        );
+        let [event] = recorder.events().try_into().expect("one event");
+        assert_eq!(
+            (
+                event.action,
+                event.subject_id,
+                event.details["reason"].clone()
+            ),
+            (
+                crate::audit_events::Action::SessionCancelled,
+                sessions[1].id,
+                serde_json::json!("rescheduled_away")
+            )
+        );
     })
     .await;
 }

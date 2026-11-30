@@ -5,10 +5,8 @@ use axum::{
     extract::{FromRef, FromRequestParts, Path},
     http::{request::Parts, StatusCode},
 };
-use domain::{
-    coaching_relationships::SchedulingPermit, coaching_session_series as CoachingSessionSeriesApi,
-    Id,
-};
+use domain::coaching_session_series::{self as CoachingSessionSeriesApi, Found};
+use domain::{coaching_relationships::SchedulingPermit, Id};
 
 use crate::{
     extractors::{
@@ -107,11 +105,19 @@ where
 
     debug!("Checking coaching_session_series access for series_id={series_id}");
 
-    let series = CoachingSessionSeriesApi::find_by_id(state.db_conn_ref(), series_id)
-        .await
-        .map_err(|e| lookup_rejection(e.into()))?;
-
-    Ok((state, series, user))
+    let (found, relationship_id) =
+        CoachingSessionSeriesApi::find_live_or_cancelled(state.db_conn_ref(), series_id)
+            .await
+            .map_err(lookup_rejection)?;
+    match found {
+        Found::Live(series) => Ok((state, series, user)),
+        // A participant learns the series was cancelled; anyone else gets the 403 a live
+        // series would give them.
+        Found::Cancelled(record) => {
+            authorize_relationship(&state, &user, relationship_id).await?;
+            Err(CoachingSessionSeriesApi::cancelled(&record).into())
+        }
+    }
 }
 
 #[cfg(test)]

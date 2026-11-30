@@ -1035,3 +1035,140 @@ async fn a_colleague_cannot_schedule_with_a_colleague_who_left() {
     })
     .await;
 }
+
+/// Cancels a content-free session of R1 as its coach; returns its id.
+async fn cancelled_session(app: &mut TestApp) -> Id {
+    let id = seed_content_free_session(app.db(), app.fixture.r1).await;
+    let path = format!("/coaching_sessions/{id}");
+    let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    id
+}
+
+/// SES-48: a cancelled session answers 410 to its participants, saying why and when, with a
+/// series id that a one-off holds as null.
+#[tokio::test]
+async fn a_cancelled_session_is_gone_for_its_participants() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let id = cancelled_session(&mut app).await;
+
+        for caller in [Caller::Coach, Caller::Coachee] {
+            let reply = app
+                .send(
+                    caller,
+                    Method::GET,
+                    &format!("/coaching_sessions/{id}"),
+                    None,
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::GONE, "{caller:?}: {}", reply.body);
+            assert_eq!(reply.body["error"], "coaching_session_cancelled");
+            let details = &reply.body["details"];
+            assert_eq!(details["reason"], "cancelled");
+            assert!(details["cancelled_at"].is_string(), "{details}");
+            assert_eq!(
+                details.get("coaching_session_series_id"),
+                Some(&Value::Null),
+                "always present: {details}"
+            );
+        }
+    })
+    .await;
+}
+
+/// SES-49: anyone else gets what they get for a live session, so the status reveals nothing.
+#[tokio::test]
+async fn a_cancelled_session_answers_others_as_a_live_one_does() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let live = seed_content_free_session(app.db(), app.fixture.r1).await;
+        let cancelled = cancelled_session(&mut app).await;
+
+        for caller in NON_PARTICIPANTS {
+            let (as_live, _) = app
+                .expect(
+                    caller,
+                    Method::GET,
+                    &format!("/coaching_sessions/{live}"),
+                    None,
+                )
+                .await;
+            let (as_cancelled, _) = app
+                .expect(
+                    caller,
+                    Method::GET,
+                    &format!("/coaching_sessions/{cancelled}"),
+                    None,
+                )
+                .await;
+            assert_eq!(as_cancelled, as_live, "{caller:?}");
+            assert_ne!(as_cancelled, StatusCode::GONE, "{caller:?}");
+        }
+    })
+    .await;
+}
+
+/// SES-50: every route reaching the session through its id, in the path, the query or the
+/// body, answers its 410.
+#[tokio::test]
+async fn routes_naming_a_cancelled_session_are_gone() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let id = cancelled_session(&mut app).await;
+
+        for (method, path, body) in [
+            (Method::GET, format!("/coaching_sessions/{id}/topics"), None),
+            (Method::GET, format!("/coaching_sessions/{id}/goals"), None),
+            (Method::POST, format!("/coaching_sessions/{id}/view"), None),
+            (
+                Method::GET,
+                format!("/jwt/generate_collab_token?coaching_session_id={id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                "/actions".to_string(),
+                Some(json!({ "coaching_session_id": id, "body": "Follow up", "status": "InProgress" })),
+            ),
+            (
+                Method::POST,
+                "/agreements".to_string(),
+                Some(json!({ "coaching_session_id": id, "body": "Agreed" })),
+            ),
+        ] {
+            let reply = app.send(Caller::Coach, method.clone(), &path, body).await;
+            assert_eq!(reply.status, StatusCode::GONE, "{method} {path}: {}", reply.body);
+            assert_eq!(reply.body["error"], "coaching_session_cancelled", "{method} {path}");
+        }
+    })
+    .await;
+}
+
+/// SES-51: an id that never named a session is still a 404, so 410 means cancelled only.
+#[tokio::test]
+async fn an_id_never_scheduled_is_not_found_while_a_cancelled_one_is_gone() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let cancelled = cancelled_session(&mut app).await;
+
+        let (unknown, _) = app
+            .expect(
+                Caller::Coach,
+                Method::GET,
+                &format!("/coaching_sessions/{}", Id::new_v4()),
+                None,
+            )
+            .await;
+        let (gone, _) = app
+            .expect(
+                Caller::Coach,
+                Method::GET,
+                &format!("/coaching_sessions/{cancelled}"),
+                None,
+            )
+            .await;
+        assert_eq!((unknown, gone), (StatusCode::NOT_FOUND, StatusCode::GONE));
+    })
+    .await;
+}

@@ -60,6 +60,13 @@ pub enum EntityErrorKind {
         message: String,
         details: serde_json::Value,
     },
+    /// The resource asked for was cancelled: a 410 whose `error` names what was asked for
+    /// and whose `details` say why it is gone.
+    Gone {
+        error: &'static str,
+        message: String,
+        details: serde_json::Value,
+    },
     CannotLinkCompletedGoal,
     GoalAlreadyLinkedToSession,
     OrganizationNotEmpty {
@@ -153,6 +160,25 @@ impl Error {
                 EntityErrorKind::Conflict {
                     message: message.into(),
                     details: Some(details),
+                },
+            )),
+        }
+    }
+
+    /// A 410 for a cancelled resource: `error` names what was asked for, `details` why it is
+    /// gone.
+    pub(crate) fn gone(
+        error: &'static str,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        Self {
+            source: None,
+            error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
+                EntityErrorKind::Gone {
+                    error,
+                    message: message.into(),
+                    details,
                 },
             )),
         }

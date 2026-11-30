@@ -28,7 +28,7 @@ use tracing::{debug, info, warn};
 
 use crate::auth::{Authenticator, JwtAuthenticator};
 use crate::config::Config;
-use crate::document::{ConnectionId, Document};
+use crate::document::{ConnectionId, Document, DELETED};
 use crate::protocol::{Body, Frame};
 use crate::registry::DocumentRegistry;
 use crate::rest;
@@ -437,6 +437,15 @@ async fn handle_sync_frame(
     body: Body,
 ) -> Result<(), ()> {
     let (doc, id) = match conn.joined.get(name) {
+        // Deleted while this connection had it open: forget it, so the next frames must
+        // authenticate again and find it deleted.
+        Some((doc, _)) if doc.is_discarded() => {
+            conn.joined.remove(name);
+            conn.auth.remove(name);
+            conn.peers.remove(name);
+            let _ = send_frame(sink, name, Body::PermissionDenied(DELETED.to_string())).await;
+            return Ok(());
+        }
         Some((doc, id)) => (doc.clone(), *id),
         None => match join_document(state, &mut conn.peers, name).await {
             Ok(pair) => {
@@ -474,10 +483,17 @@ async fn join_document(
     peers: &mut StreamMap<String, BroadcastStream<Vec<u8>>>,
     name: &str,
 ) -> Result<(Arc<Document>, ConnectionId), String> {
-    let doc = state.registry.get_or_load(name).await.map_err(|e| {
-        warn!(name = %name, error = %e, "registry load failed");
-        "server error loading document".to_string()
-    })?;
+    let doc = state
+        .registry
+        .get_or_load(name)
+        .await
+        .map_err(|e| match e {
+            StorageError::Deleted => DELETED.to_string(),
+            e => {
+                warn!(name = %name, error = %e, "registry load failed");
+                "server error loading document".to_string()
+            }
+        })?;
     let (id, rx) = doc.join();
     peers.insert(name.to_string(), BroadcastStream::new(rx));
     Ok((doc, id))

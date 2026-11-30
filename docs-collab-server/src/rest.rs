@@ -68,15 +68,12 @@ pub async fn delete_document(
 ) -> Result<StatusCode, StatusCode> {
     check_auth(&headers, &state.management_auth_key)?;
 
-    // Storage::delete treats a missing row as `Ok`, so this endpoint is
-    // idempotent. A currently-live `Document` in the registry will still hold
-    // an in-memory copy that its persist task may re-write; callers are
-    // expected to delete only documents that are not actively being edited.
-    state.storage.delete(&name).await.map_or_else(
-        |e| {
-            warn!(name = %name, error = %e, "rest: delete failed");
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
-        },
-        |_| Ok(StatusCode::NO_CONTENT),
-    )
+    // Mark storage deleted first, so a load racing this call is refused and a save from the
+    // live copy is ignored; then stop that copy and tell its editors. Idempotent.
+    state.storage.delete(&name).await.map_err(|e| {
+        warn!(name = %name, error = %e, "rest: delete failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    state.registry.discard(&name).await;
+    Ok(StatusCode::NO_CONTENT)
 }

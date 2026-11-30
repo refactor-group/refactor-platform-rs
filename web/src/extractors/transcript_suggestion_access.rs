@@ -39,7 +39,7 @@ where
                 .await
                 .map_err(|rejection| {
                     // A refusal hides the session; a server error passes through.
-                    if rejection.0.is_server_error() {
+                    if rejection.status().is_server_error() {
                         rejection
                     } else {
                         not_found()

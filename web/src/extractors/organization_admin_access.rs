@@ -51,7 +51,8 @@ where
             return Err((
                 StatusCode::FORBIDDEN,
                 "You are not an administrator of the organization".to_string(),
-            ));
+            )
+                .into());
         }
 
         let organization = OrganizationApi::find_by_id(state.db_conn_ref(), organization_id)
@@ -64,7 +65,8 @@ where
                     )) => (
                         StatusCode::NOT_FOUND,
                         format!("Organization {organization_id} not found"),
-                    ),
+                    )
+                        .into(),
                     _ => lookup_rejection(domain_err),
                 }
             })?;
