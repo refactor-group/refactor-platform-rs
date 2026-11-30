@@ -103,6 +103,7 @@ fn check_assignee_visibility(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Coachee scoped `assignee` to coach or another user"),
         (status = 422, description = "`assignee=coach` or `assignee=coachee` on a colleague relationship, or `assignee=colleague` on a coaching one; `details.reason` is `assignee_scope_not_applicable`"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -164,6 +165,7 @@ pub async fn read(
         (status = 200, description = "Successfully retrieved batch actions, as `actions_by_relationship` keyed by relationship id. With `assignee=coach` or `assignee=coachee`, colleague relationships are left out; with `assignee=colleague`, coaching relationships are left out and each colleague relationship lists the other colleague's actions"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Coachee scoped `assignee` to coach or another user"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

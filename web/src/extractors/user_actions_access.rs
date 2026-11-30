@@ -78,7 +78,7 @@ mod tests {
         let w = support::fixture();
         let db = Arc::new(
             w.signed_in(Caller::Coach)
-                .append_query_errors([DbErr::Custom("connection lost".to_string())])
+                .append_query_errors([DbErr::Custom("statement failed".to_string())])
                 .into_connection(),
         );
         let routes = Router::new().route("/users/:user_id/actions", get(protected_route));
@@ -93,6 +93,6 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

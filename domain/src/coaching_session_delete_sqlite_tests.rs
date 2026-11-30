@@ -8,6 +8,7 @@ use service::config::Config;
 
 use super::*;
 use crate::error::EntityErrorKind;
+use crate::events::EventPublisher;
 use crate::test_utils::sqlite::{
     database, seed_action, seed_agreement, seed_coaching_session, seed_topic, within_time_limit,
 };
@@ -128,9 +129,15 @@ async fn a_permit_for_another_relationship_cannot_delete_the_session() {
         );
         let session = read(&db, target).await.expect("the session exists");
 
-        let err = with_permit::delete(&db, &Config::default(), &permit, &session)
-            .await
-            .expect_err("another relationship's session is refused");
+        let err = with_permit::delete(
+            &db,
+            &Config::default(),
+            &EventPublisher::new(),
+            &permit,
+            &session,
+        )
+        .await
+        .expect_err("another relationship's session is refused");
 
         assert!(matches!(
             err.error_kind,

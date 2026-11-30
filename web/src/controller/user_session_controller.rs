@@ -21,6 +21,7 @@ use serde_json::json;
         (status = 200, description = "Logs in and returns session authentication cookie"),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -101,6 +102,7 @@ responses(
     (status = 200, description = "Successfully logged out"),
     (status = 401, description = "Unauthorized"),
     (status = 405, description = "Method not allowed"),
+    (status = 500, description = "Internal Server Error"),
     (status = 503, description = "Service temporarily unavailable")
 ),
 security(

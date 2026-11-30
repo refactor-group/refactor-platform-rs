@@ -45,6 +45,7 @@ pub struct SeriesWithSessions {
         (status = 404, description = "Coaching relationship not found"),
         (status = 409, description = "A participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 422, description = "Invalid recurrence rule"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(("cookie_auth" = []))
@@ -70,10 +71,13 @@ pub async fn create(
     let (series, sessions) = CoachingSessionSeriesApi::with_permit::create_with_sessions(
         db,
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
+        CoachingSessionSeriesApi::Timing {
+            start_at: params.start_at,
+            recurrence: params.recurrence,
+            requested_duration,
+        },
     )
     .await?;
 
@@ -178,11 +182,14 @@ pub async fn update(
     let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule(
         db,
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
+        CoachingSessionSeriesApi::Timing {
+            start_at: params.start_at,
+            recurrence: params.recurrence,
+            requested_duration,
+        },
     )
     .await?;
 
@@ -234,6 +241,7 @@ pub async fn reschedule_following(
     let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule_following(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
         CoachingSessionSeriesApi::FollowingReschedule {
@@ -278,6 +286,7 @@ pub async fn delete(
     CoachingSessionSeriesApi::with_permit::delete_with_future_sessions(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
         &series,
     )
@@ -303,7 +312,7 @@ pub async fn delete(
         (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions"),
         (status = 404, description = "Not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `legacy_series`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 500, description = "Email is not configured on this server")
+        (status = 500, description = "Email is not configured on this server, or another server error")
     ),
     security(("cookie_auth" = []))
 )]

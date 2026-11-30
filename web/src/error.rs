@@ -132,12 +132,6 @@ impl Error {
                 warn!("EntityErrorKind::Forbidden: Responding with 403 Forbidden. Error: {self:?}");
                 (StatusCode::FORBIDDEN, "FORBIDDEN").into_response()
             }
-            EntityErrorKind::DbTransaction => {
-                warn!(
-                    "EntityErrorKind::DbTransaction: Responding with 500 Internal Server Error. Error: {self:?}"
-                );
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL SERVER ERROR").into_response()
-            }
             EntityErrorKind::Invalid => {
                 warn!(
                     "EntityErrorKind::Invalid: Responding with 422 Unprocessable Entity. Error: {self:?}"

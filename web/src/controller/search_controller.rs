@@ -29,6 +29,7 @@ use crate::{AppState, Error};
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
         (status = 429, description = "Too many requests (per-IP throttle)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

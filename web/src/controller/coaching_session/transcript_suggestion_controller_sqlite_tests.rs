@@ -396,7 +396,7 @@ async fn accepting_for_a_coachee_who_left_is_refused() {
         let mut app = TestApp::new().await;
         let (s3, sg3) = (app.fixture.s3, app.fixture.sg3);
         let before = session_content(app.db(), s3).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -414,7 +414,7 @@ async fn accepting_for_a_coachee_who_left_is_refused() {
             suggestion_outcome(app.db(), sg3).await,
             (Status::Pending, None)
         );
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }

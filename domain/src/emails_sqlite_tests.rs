@@ -2,17 +2,17 @@
 //! what the composed ones leave in the outbox.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_session_series as series_entity;
 use entity_api::coaching_session_pending_reschedule::{self, Schedule};
-use mockito::{Matcher, Mock, Server, ServerGuard};
+use mockito::{Matcher, Server, ServerGuard};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
 use crate::action::Reassignment;
 use crate::coaching_session::{Frequency, Recurrence};
+use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
@@ -49,47 +49,6 @@ async fn outbox_kinds(db: &DatabaseConnection) -> Vec<(String, String)> {
         .into_iter()
         .map(|(row, email)| (email.to[0].email.clone(), row.kind))
         .collect()
-}
-
-/// Each Resend request's addressee and template.
-#[derive(Clone, Default)]
-struct Sent(Arc<Mutex<Vec<(String, String)>>>);
-
-impl Sent {
-    async fn capture(&self, server: &mut ServerGuard) -> Mock {
-        let seen = self.0.clone();
-        server
-            .mock("POST", "/emails")
-            .match_request(move |request| {
-                let body = request
-                    .body()
-                    .ok()
-                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
-                    .unwrap_or_default();
-                let to = body["to"][0].as_str().unwrap_or_default();
-                let address = to
-                    .rsplit_once('<')
-                    .and_then(|(_, rest)| rest.strip_suffix('>'))
-                    .unwrap_or(to);
-                let template = body["template"]["id"].as_str().unwrap_or_default();
-                seen.lock()
-                    .expect("the capture lock")
-                    .push((address.to_string(), template.to_string()));
-                true
-            })
-            .with_status(200)
-            .with_body(r#"{"id":"email_test"}"#)
-            .create_async()
-            .await
-    }
-
-    fn addressees(&self) -> BTreeSet<String> {
-        self.all().into_iter().map(|(to, _)| to).collect()
-    }
-
-    fn all(&self) -> Vec<(String, String)> {
-        self.0.lock().expect("the capture lock").clone()
-    }
 }
 
 /// A coach and coachee in one organization with an upcoming standalone session. Neither
@@ -648,9 +607,11 @@ async fn reschedule_series(
         &composing(),
         series.id,
         seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
+        Timing {
+            start_at: next_week() + TimeDelta::days(1),
+            recurrence: weekly_twice(),
+            requested_duration: None,
+        },
     )
     .await
 }
@@ -1079,8 +1040,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
         let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
         let _tiptap = server
             .mock("POST", Matcher::Regex("^/api/documents/".to_string()))
             .with_status(200)
@@ -1103,11 +1062,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
         .await
         .expect("the session is created");
 
-        assert_eq!(
-            sent.addressees(),
-            BTreeSet::new(),
-            "nothing is sent directly"
-        );
         assert_eq!(
             outbox_kinds(&db).await,
             [(
@@ -1141,9 +1095,11 @@ async fn create_series(
         config,
         seeded.relationship.id,
         seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
+        Timing {
+            start_at: next_week() + TimeDelta::days(1),
+            recurrence: weekly_twice(),
+            requested_duration: None,
+        },
     )
     .await
 }
@@ -1153,19 +1109,12 @@ async fn create_series(
 async fn series_create_with_the_coach_holding_no_role_reaches_only_the_coachee() {
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
-        let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
+        let server = Server::new_async().await;
 
         create_series(&db, &sending(&server), &seeded)
             .await
             .expect("the series is created");
 
-        assert_eq!(
-            sent.addressees(),
-            BTreeSet::new(),
-            "nothing is sent directly"
-        );
         assert_eq!(
             outbox_kinds(&db).await,
             [(seeded.coachee.email.clone(), "series_scheduled".to_string())]

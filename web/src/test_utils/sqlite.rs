@@ -19,6 +19,7 @@ use axum_login::{
     AuthManagerLayerBuilder,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use chrono::{TimeDelta, Utc};
 use domain::gateway::object_storage::{self, ObjectStore};
 use domain::jobs::coaching_session_pending_reschedule::Sweep;
 use domain::jobs::{Context as JobContext, Job};
@@ -72,9 +73,6 @@ pub(crate) fn ids<const N: usize>(fixture_ids: [Id; N]) -> BTreeSet<Id> {
 /// Tiptap's per-document endpoint, for both create and delete.
 const TIPTAP_DOCUMENT: &str = r"^/api/documents/[^/?]+\?format=json$";
 
-/// Resend's send endpoint.
-const RESEND_SEND: &str = "/emails";
-
 /// One seeded fixture behind the production router, with a session cookie per caller.
 pub(crate) struct TestApp {
     app: Router,
@@ -92,15 +90,14 @@ pub(crate) struct Reply {
     pub(crate) body: Value,
 }
 
-/// Tiptap, Resend and AssemblyAI answered by one local server, a local object store and a
-/// recording bot that only keeps what it was asked.
+/// Tiptap and AssemblyAI answered by one local server, a local object store and a recording
+/// bot that only keeps what it was asked.
 ///
-/// Every Tiptap and Resend call succeeds. AssemblyAI has no answer: the scan routes only need
-/// its key set, and the server keeps a stray model call off the network.
+/// Every Tiptap call succeeds. AssemblyAI has no answer: the scan routes only need its key
+/// set, and the server keeps a stray model call off the network. Email is only written to the
+/// outbox, which no test sweeps, so Resend is never called.
 struct StandIns {
     server: ServerGuard,
-    /// Every address Resend was asked to mail, with its send's template variables, in send order.
-    emailed: Emailed,
     config: Config,
     store: Arc<dyn ObjectStore>,
     store_root: StoreRoot,
@@ -116,17 +113,11 @@ impl StandIns {
                 .create_async()
                 .await;
         }
-        let emailed = Emailed::default();
-        resend_send(&mut server, &emailed)
-            .expect_at_least(0)
-            .create_async()
-            .await;
         let store_root = StoreRoot::new();
         let config = config(&server.url(), &store_root);
         let store = object_storage::from_config(&config).expect("the local object store builds");
         Self {
             server,
-            emailed,
             config,
             store,
             store_root,
@@ -229,42 +220,6 @@ fn tiptap_document(server: &mut ServerGuard, method: &str) -> Mock {
         .with_status(200)
 }
 
-/// The recipient addresses of every email sent, each with its send's template variables.
-type Emailed = Arc<Mutex<Vec<(String, Value)>>>;
-
-/// A Resend send, answered with the id Resend returns, recording its recipients and variables.
-fn resend_send(server: &mut ServerGuard, emailed: &Emailed) -> Mock {
-    let emailed = emailed.clone();
-    server
-        .mock("POST", RESEND_SEND)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body_from_request(move |request| {
-            let body: Value = request
-                .body()
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default();
-            let to = body["to"].as_array().cloned().unwrap_or_default();
-            let variables = &body["template"]["variables"];
-            emailed.lock().expect("the recipient log locks").extend(
-                to.iter()
-                    .filter_map(Value::as_str)
-                    .map(|recipient| (address(recipient), variables.clone())),
-            );
-            br#"{"id":"stand-in"}"#.to_vec()
-        })
-}
-
-/// The bare address of a recipient, written `"Name" <address>` or as the address alone.
-fn address(recipient: &str) -> String {
-    recipient
-        .rsplit_once('<')
-        .and_then(|(_, rest)| rest.strip_suffix('>'))
-        .unwrap_or(recipient)
-        .to_string()
-}
-
 /// A scratch directory for the local object store, removed when dropped.
 struct StoreRoot(PathBuf);
 
@@ -316,6 +271,13 @@ pub(crate) fn ids_by_key(value: &Value) -> BTreeMap<Id, BTreeSet<Id>> {
         .iter()
         .map(|(key, items)| (key.parse().expect("an id key"), ids_in(items)))
         .collect()
+}
+
+/// `days` from now, as the routes take a start.
+pub(crate) fn start_in(days: i64) -> String {
+    (Utc::now() + TimeDelta::days(days))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
 }
 
 /// The `id` of an object, or of every object in an array. Panics on anything else, and on
@@ -393,35 +355,10 @@ impl TestApp {
             .await
     }
 
-    /// Expects exactly `hits` emails sent from here on; check with `assert_async`.
-    pub(crate) async fn expect_emails(&mut self, hits: usize) -> Mock {
-        resend_send(&mut self.stand_ins.server, &self.stand_ins.emailed)
-            .expect(hits)
-            .create_async()
-            .await
-    }
-
-    /// The addresses mailed since the last call, sorted.
-    pub(crate) fn take_emailed(&mut self) -> Vec<String> {
-        let mut emailed: Vec<String> = self
-            .take_emailed_variables()
-            .into_iter()
-            .map(|(address, _)| address)
-            .collect();
-        emailed.sort();
-        emailed
-    }
-
-    /// The addresses mailed since the last call, each with its send's template variables, in
-    /// send order.
-    pub(crate) fn take_emailed_variables(&mut self) -> Vec<(String, Value)> {
-        std::mem::take(
-            &mut *self
-                .stand_ins
-                .emailed
-                .lock()
-                .expect("the recipient log locks"),
-        )
+    /// Who had an email written to the outbox since the last call, sorted; the rows are
+    /// removed as they are read.
+    pub(crate) async fn take_emailed(&self) -> Vec<String> {
+        take_outbox_addressees(self.db()).await
     }
 
     /// Runs one tick of the pending reschedule sweep, which also re-sends owed invites.
@@ -547,7 +484,7 @@ impl TestApp {
     pub(crate) async fn webhook(&mut self, event: &str, data: Value) -> StatusCode {
         let body = json!({ "event": event, "data": data }).to_string();
         let id = format!("msg_{}", Id::new_v4());
-        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let timestamp = Utc::now().timestamp().to_string();
         let mut mac =
             Hmac::<Sha256>::new_from_slice(WEBHOOK_KEY).expect("an HMAC key of any length");
         mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
@@ -576,25 +513,27 @@ pub(crate) struct Listener(BodyDataStream);
 impl Listener {
     /// The events already sent to this stream, as `(event type, data)`.
     pub(crate) async fn received(&mut self) -> Vec<(String, Value)> {
-        let mut events = Vec::new();
+        let mut text = String::new();
         while let Ok(Some(chunk)) =
             tokio::time::timeout(StdDuration::from_millis(100), self.0.next()).await
         {
-            let chunk = chunk.expect("the stream reads");
-            let text = String::from_utf8_lossy(&chunk);
-            let field = |name: &str| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix(name))
-                    .map(str::trim)
-            };
-            if let (Some(event), Some(data)) = (field("event:"), field("data:")) {
-                events.push((
-                    event.to_string(),
-                    serde_json::from_str(data).expect("event data is JSON"),
-                ));
-            }
+            text.push_str(&String::from_utf8_lossy(&chunk.expect("the stream reads")));
         }
-        events
+        // One chunk can carry several events, so each blank-line-separated frame is read.
+        text.split("\n\n")
+            .filter_map(|frame| {
+                let field = |name: &str| {
+                    frame
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .map(str::trim)
+                };
+                Some((
+                    field("event:")?.to_string(),
+                    serde_json::from_str(field("data:")?).expect("event data is JSON"),
+                ))
+            })
+            .collect()
     }
 
     /// The types of the events already sent to this stream.
@@ -806,14 +745,14 @@ pub(crate) async fn seed_super_coaching(app: &TestApp) -> SuperCoaching {
 pub(crate) async fn assert_resend_mails_both(path: impl Fn(&TestApp) -> String) {
     let mut app = TestApp::new().await;
     let path = path(&app);
-    take_outbox_addressees(app.db()).await;
+    app.take_emailed().await;
 
     let reply = app.send(Caller::Coach, Method::POST, &path, None).await;
 
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     let mut expected = vec![Caller::Coach.email(), Caller::Coachee.email()];
     expected.sort();
-    assert_eq!(take_outbox_addressees(app.db()).await, expected);
+    assert_eq!(app.take_emailed().await, expected);
 }
 
 /// COACH, holding no O1 role, resends the invite at `path`; refused, and nothing is written.
@@ -822,12 +761,12 @@ pub(crate) async fn assert_removed_coach_resend_refused(path: impl Fn(&TestApp) 
     let path = path(&app);
     let (coach, o1) = (app.fixture.user(Caller::Coach), app.fixture.o1);
     remove_roles(app.db(), coach, o1).await;
-    take_outbox_addressees(app.db()).await;
+    app.take_emailed().await;
 
     let reply = app.send(Caller::Coach, Method::POST, &path, None).await;
 
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(take_outbox_addressees(app.db()).await, Vec::<String>::new());
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// Asserts the reply is the 409 naming REMOVED as the coachee who left O1.
@@ -860,13 +799,13 @@ pub(crate) async fn assert_signed_out_refused(
     requests: impl Fn(&TestApp) -> Vec<(Method, String)>,
 ) {
     let mut app = TestApp::new().await;
-    let emails = app.expect_emails(0).await;
+    app.take_emailed().await;
 
     for (method, path) in requests(&app) {
         let reply = app.send_signed_out(method.clone(), &path).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
-    emails.assert_async().await;
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// TRN-02, TRN-04 and TRN-06: every non-participant is refused each transcription read.

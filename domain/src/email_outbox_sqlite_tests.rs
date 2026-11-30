@@ -370,44 +370,49 @@ async fn a_stale_claim_changes_nothing() {
     .await;
 }
 
+/// A failed row outlives a sent one that finished earlier, so it is still there to look into.
 #[tokio::test]
-async fn purge_deletes_only_rows_finished_before_the_cutoff() {
+async fn purge_keeps_failed_rows_past_the_sent_cutoff() {
     within_time_limit(async {
         let db = database().await;
-        let user = seed_user(&db).await;
-        let other_user = seed_user(&db).await;
-        let third_user = seed_user(&db).await;
-        write(
-            &db,
-            vec![
-                new("user/a", user, "old"),
-                new("user/b", other_user, "recent"),
-                new("user/c", third_user, "pending"),
-            ],
-            at(1),
-        )
-        .await;
-        let held = claim(&db, at(2), 2).await;
-        email_outbox::mark_sent(&db, labelled(&held, "old"), at(3))
-            .await
-            .expect("it is sent");
-        email_outbox::fail(&db, labelled(&held, "recent"), at(10), "x")
-            .await
-            .expect("it fails");
+        let mut rows_to_write = Vec::new();
+        for subject in [
+            "sent-old",
+            "failed-old",
+            "failed-kept",
+            "sent-recent",
+            "pending",
+        ] {
+            rows_to_write.push(new(subject, seed_user(&db).await, subject));
+        }
+        write(&db, rows_to_write, at(1)).await;
+        let held = claim(&db, at(2), 4).await;
+        for (label, finished, sent) in [
+            ("sent-old", 3, true),
+            ("failed-old", 4, false),
+            ("failed-kept", 6, false),
+            ("sent-recent", 11, true),
+        ] {
+            let claimed = labelled(&held, label);
+            match sent {
+                true => email_outbox::mark_sent(&db, claimed, at(finished)).await,
+                false => email_outbox::fail(&db, claimed, at(finished), "x").await,
+            }
+            .expect("it finishes");
+        }
 
-        let purged = email_outbox::purge(&db, at(10))
+        let purged = email_outbox::purge(&db, at(10), at(5))
             .await
             .expect("the purge runs");
 
-        assert_eq!(purged, 1);
-        assert_eq!(
-            rows(&db)
-                .await
-                .iter()
-                .map(|row| row.state)
-                .collect::<Vec<_>>(),
-            [State::Failed, State::Pending]
-        );
+        assert_eq!(purged, 2);
+        let mut kept: Vec<String> = rows(&db)
+            .await
+            .into_iter()
+            .map(|row| row.subject_key)
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["failed-kept", "pending", "sent-recent"]);
     })
     .await;
 }
