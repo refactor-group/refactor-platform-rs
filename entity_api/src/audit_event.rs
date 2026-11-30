@@ -52,7 +52,7 @@ pub enum ChainCheck {
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the lock, the read or the insert fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the lock, the read or the insert fails.
 pub async fn append(txn: &DatabaseTransaction, event: NewEvent) -> Result<Model, Error> {
     advisory_xact_lock(
         txn,
@@ -90,7 +90,7 @@ pub async fn append(txn: &DatabaseTransaction, event: NewEvent) -> Result<Model,
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the read fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the read fails.
 pub async fn verify_chain(
     db: &(impl ConnectionTrait + StreamTrait),
     organization_id: Id,

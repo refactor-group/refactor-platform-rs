@@ -154,7 +154,7 @@ EntityApiErrorKind::CoachOrgMismatch
 
 **When IS a new variant warranted?**
 
-A new variant is appropriate when the error represents a **fundamentally different category** that requires different handling at higher layers (different HTTP status code, different retry behavior, different logging level). Examples of good distinct variants: `RecordNotFound` (→ 404), `DatabaseUnavailable` (→ 503), `SystemError` (→ 500), `RecordUnauthenticated` (→ 401).
+A new variant is appropriate when the error represents a **fundamentally different category** that requires different handling at higher layers (different HTTP status code, different retry behavior, different logging level). Examples of good distinct variants: `RecordNotFound` (→ 404), `Transient` (→ 503), `SystemError` (→ 500), `RecordUnauthenticated` (→ 401).
 
 **Rule of thumb:** If two errors would map to the same HTTP status code and the same programmatic handling by the caller, they belong in the same variant with different messages/details.
 

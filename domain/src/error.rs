@@ -325,7 +325,8 @@ impl From<EntityApiError> for Error {
                     organization_count: *organization_count,
                 }
             }
-            EntityApiErrorKind::DatabaseUnavailable => EntityErrorKind::ServiceUnavailable,
+            EntityApiErrorKind::Transient => EntityErrorKind::ServiceUnavailable,
+            EntityApiErrorKind::SystemError => EntityErrorKind::Other("database error".to_string()),
             _ => EntityErrorKind::Other("EntityErrorKind".to_string()),
         };
 

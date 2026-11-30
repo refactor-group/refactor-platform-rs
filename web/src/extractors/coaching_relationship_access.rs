@@ -174,7 +174,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::{extract::State, response::Response, routing::get, Router};
-    use sea_orm::{DbErr, MockDatabase, RuntimeErr};
+    use sea_orm::{ConnAcquireErr, DbErr, MockDatabase};
 
     use super::*;
     use crate::extractors::relationship_access_test_support::{self as support, Caller};
@@ -258,13 +258,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lost_database_connection_is_service_unavailable() {
+    async fn an_exhausted_connection_pool_is_service_unavailable() {
         let w = support::fixture();
-        let db =
-            w.signed_in(Caller::Coach)
-                .append_query_errors([DbErr::Conn(RuntimeErr::Internal(
-                    "connection lost".to_string(),
-                ))]);
+        let db = w
+            .signed_in(Caller::Coach)
+            .append_query_errors([DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)]);
         let uri = format!("/coaching_relationships/{}", w.relationship.id);
 
         let response = coach_gets(db, &w, &uri).await;

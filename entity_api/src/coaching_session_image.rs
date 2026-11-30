@@ -25,7 +25,7 @@ pub struct NewCoachingSessionImage {
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the insert fails, including the
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the insert fails, including the
 /// unique-violation on `storage_key`.
 pub async fn create(
     db: &impl ConnectionTrait,
@@ -78,7 +78,7 @@ fn only_updated(rows: Vec<Model>) -> Result<Model, Error> {
 /// # Errors
 ///
 /// Returns `EntityApiErrorKind::RecordNotFound` when no image has that id, and
-/// `EntityApiErrorKind::SystemError` when the update fails.
+/// `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the update fails.
 pub async fn soft_delete(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
     let now: DateTimeWithTimeZone = chrono::Utc::now().into();
 
@@ -100,7 +100,7 @@ pub async fn soft_delete(db: &impl ConnectionTrait, id: Id) -> Result<Model, Err
 /// # Errors
 ///
 /// Returns `EntityApiErrorKind::RecordNotFound` when no image has that id, and
-/// `EntityApiErrorKind::SystemError` when the update fails.
+/// `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the update fails.
 pub async fn restore(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
     let now: DateTimeWithTimeZone = chrono::Utc::now().into();
 
@@ -126,7 +126,7 @@ pub async fn restore(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> 
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the query fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the query fails.
 pub async fn find_purgeable(
     db: &impl ConnectionTrait,
     cutoff: DateTimeWithTimeZone,
@@ -150,7 +150,7 @@ pub async fn find_purgeable(
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the query fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the query fails.
 pub async fn claim_purgeable(
     db: &impl ConnectionTrait,
     id: Id,
@@ -172,7 +172,7 @@ pub async fn claim_purgeable(
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the query fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the query fails.
 pub async fn find_by_coaching_session_ids(
     db: &impl ConnectionTrait,
     coaching_session_ids: &[Id],
@@ -192,7 +192,7 @@ pub async fn find_by_coaching_session_ids(
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError` when the delete fails.
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the delete fails.
 pub async fn delete_by_id(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     Entity::delete_by_id(id).exec(db).await?;
     Ok(())
