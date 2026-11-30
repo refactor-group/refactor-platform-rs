@@ -31,6 +31,7 @@ pub struct StartRecordingParams {
     responses(
         (status = 200, description = "Recording status retrieved"),
         (status = 401, description = "Unauthorized"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(("cookie_auth" = []))
@@ -65,6 +66,7 @@ pub async fn read(
         (status = 201, description = "Recording bot created and joined meeting"),
         (status = 401, description = "Unauthorized"),
         (status = 409, description = "An active recording already exists for this session (`details.reason` is `recording_already_active`), or the session's organization is archived (`error` is `organization_archived`, no `details`)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(("cookie_auth" = []))
@@ -110,6 +112,7 @@ pub async fn create(
         (status = 200, description = "Recording bot stopped, or the latest recording unchanged when it had already ended"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "No active recording found for this session"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(("cookie_auth" = []))

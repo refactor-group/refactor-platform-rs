@@ -28,6 +28,7 @@ use log::*;
         (status = 200, description = "Successfully retrieved all Users", body = [domain::users::Model]),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -67,6 +68,7 @@ pub async fn index(
         (status = 405, description = "Method not allowed"),
         (status = 409, description = "The relationship is refused, and nothing is created and no email sent: the organization is archived, the person named in `relationship` is not a member of it, or the two people already have a relationship of the other kind in the organization (`details.reason` `pair_already_related`, `details.relationship_id` the existing relationship)"),
         (status = 422, description = "Nothing is created and no email sent: the body carries `coach_id`, which `relationship` replaced, or an invalid `relationship`, such as a `relationship.role` its kind has no seat for (`details.reason` `role_not_in_kind`)"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -121,7 +123,7 @@ pub(crate) async fn create(
         (status = 200, description = "Invite resent successfully", body = domain::users::Model),
         (status = 401, description = "Unauthorized"),
         (status = 422, description = "User has already completed setup"),
-        (status = 500, description = "Email is not configured on this server"),
+        (status = 500, description = "Email is not configured on this server, or another server error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -167,6 +169,7 @@ pub(crate) async fn resend_invite(
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
         (status = 409, description = "The user has coaching history (`details.reason` is `user_has_coaching_history`, with `user_id` and, when known, `relationship_count`), belongs to another organization, or is its last admin"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

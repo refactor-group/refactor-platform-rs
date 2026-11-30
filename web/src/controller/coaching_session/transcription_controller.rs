@@ -49,6 +49,7 @@ enum Representation {
     responses(
         (status = 200, description = "Latest transcription with its labeled speakers, or null", body = Option<domain::transcription::WithSpeakers>),
         (status = 401, description = "Unauthorized"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(("cookie_auth" = []))

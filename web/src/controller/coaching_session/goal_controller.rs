@@ -37,6 +37,7 @@ use log::*;
         (status = 404, description = "Coaching session or goal not found"),
         (status = 409, description = "Goal already linked to session"),
         (status = 422, description = "Unprocessable Entity"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -87,6 +88,7 @@ pub async fn create(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Link not found"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -124,6 +126,7 @@ pub async fn delete(
         (status = 200, description = "Successfully retrieved goals linked to session", body = [domain::goals::Model]),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -164,6 +167,7 @@ pub async fn index(
         (status = 400, description = "Bad Request — exactly one filter required"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

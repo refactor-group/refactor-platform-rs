@@ -1,7 +1,7 @@
 use crate::audit_event::{self, NewEvent, Recorder};
 use crate::coaching_relationship_kind::{Kind, Role, Seat};
 use crate::coaching_relationships::{Model, SchedulingPermit};
-use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::error::{reason, Error};
 use crate::search::visibility_for;
 use crate::{users, Actor, Id};
 use entity_api::coaching_relationship::Settled;
@@ -187,22 +187,10 @@ pub async fn find_by_organization_for_user_with_user_names(
     organization_id: crate::Id,
 ) -> Result<Vec<CoachingRelationshipWithUserNames>, Error> {
     // Begin transaction to ensure atomicity and prevent TOCTOU vulnerabilities
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
 
     // Check if user has admin access using entity_api layer
-    let is_admin = entity_api::user::has_admin_access(&txn, caller.id, organization_id)
-        .await
-        .map_err(|e| Error {
-            source: Some(Box::new(e)),
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-                EntityErrorKind::DbTransaction,
-            )),
-        })?;
+    let is_admin = entity_api::user::has_admin_access(&txn, caller.id, organization_id).await?;
 
     let coaching_relationships = if is_admin {
         // Admin users see all relationships in the organization
@@ -213,12 +201,7 @@ pub async fn find_by_organization_for_user_with_user_names(
     };
 
     // Commit transaction
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    txn.commit().await.map_err(EntityApiError::from)?;
 
     Ok(coaching_relationships
         .into_iter()
@@ -354,6 +337,7 @@ mod tests {
     use sea_orm::Iterable;
 
     use super::*;
+    use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 
     fn relationship() -> Model {
         let now = chrono::Utc::now();

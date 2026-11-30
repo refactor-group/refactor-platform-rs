@@ -34,6 +34,7 @@ use log::*;
         (status = 200, description = "Successfully retrieved sessions linked to goal", body = [domain::coaching_sessions_goals::Model]),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -67,6 +68,7 @@ pub async fn coaching_sessions_by_goal(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching relationship or created-in session not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -123,6 +125,7 @@ pub async fn create(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Goal not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -151,6 +154,7 @@ pub async fn read(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -196,6 +200,7 @@ pub async fn update(
         (status = 404, description = "Goal not found"),
         (status = 405, description = "Method not allowed"),
         (status = 422, description = "Unknown status value"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -239,6 +244,7 @@ pub async fn update_status(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Goal not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -280,6 +286,7 @@ pub async fn delete(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -325,6 +332,7 @@ pub async fn index(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Goal not found"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

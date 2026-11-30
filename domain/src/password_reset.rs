@@ -6,6 +6,7 @@
 //! the full design and threat model.
 
 use chrono::{Duration as ChronoDuration, Utc};
+use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use sea_orm::{DatabaseConnection, IntoActiveModel, TransactionTrait, Value};
@@ -119,21 +120,11 @@ pub async fn request_password_reset(
     // attempts) before either inserts an attempt row, then both fire
     // emails. The lock serializes per-email_hash; different emails
     // proceed in parallel. See `entity_api::password_reset_attempt::lock_email_hash`.
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
     entity_api::password_reset_attempt::lock_email_hash(&txn, &email_hash).await?;
     enforce_rate_limit(&txn, &email_hash).await?;
     entity_api::password_reset_attempt::record(&txn, &email_hash).await?;
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    txn.commit().await.map_err(EntityApiError::from)?;
 
     // === BACKGROUND CONTINUATION ===
     // Spawn everything path-distinguishing (user lookup, token issuance,
@@ -328,12 +319,7 @@ pub async fn complete_password_reset(
         Some(Value::String(Some(generate_hash(password)))),
     );
 
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
 
     let user =
         crate::magic_link_token::validate_token(&txn, &raw_token, TokenPurpose::PasswordReset)
@@ -347,12 +333,7 @@ pub async fn complete_password_reset(
     let updated_user =
         mutate::update::<users::ActiveModel, users::Column>(&txn, active_model, params).await?;
 
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    txn.commit().await.map_err(EntityApiError::from)?;
 
     warn!(
         "[password-reset] user {} completed password reset (password changed)",

@@ -32,6 +32,7 @@ use log::*;
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching session not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -80,6 +81,7 @@ pub async fn create(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -109,6 +111,7 @@ pub async fn read(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -152,6 +155,7 @@ pub async fn update(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -194,6 +198,7 @@ pub async fn index(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
