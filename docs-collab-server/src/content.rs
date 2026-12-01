@@ -55,10 +55,13 @@ fn notes_are_blank(txn: &impl ReadTxn) -> bool {
 fn is_blank_paragraph(txn: &impl ReadTxn, node: XmlOut) -> bool {
     match node {
         XmlOut::Element(paragraph) => {
+            // As for the root, a length counting more than the children means a hidden item.
+            let children: Vec<XmlOut> = paragraph.children(txn).collect();
             paragraph.tag().as_ref() == "paragraph"
                 && paragraph.attributes(txn).next().is_none()
-                && paragraph
-                    .children(txn)
+                && children.len() == paragraph.len(txn) as usize
+                && children
+                    .into_iter()
                     .all(|child| matches!(child, XmlOut::Text(text) if text.len(txn) == 0))
         }
         XmlOut::Fragment(_) | XmlOut::Text(_) => false,
@@ -73,7 +76,7 @@ fn root_is_empty(txn: &impl ReadTxn, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yrs::{Array, StateVector, WriteTxn, XmlElementPrelim, XmlTextPrelim};
+    use yrs::{Array, ArrayRef, GetString, StateVector, WriteTxn, XmlElementPrelim, XmlTextPrelim};
 
     /// The stored state of `doc`, as storage holds it.
     fn state(doc: &Doc) -> Vec<u8> {
@@ -167,6 +170,23 @@ mod tests {
             let notes = txn.get_or_insert_text(NOTES);
             notes.insert(&mut txn, 0, "Agenda");
         }
+        assert!(!empty(&doc));
+    }
+
+    #[test]
+    fn an_item_ahead_of_a_paragraphs_text_does_not_hide_it() {
+        let doc = Doc::new();
+        let text = paragraph(&doc, "Agenda");
+        {
+            let mut txn = doc.transact_mut();
+            let notes = txn.get_or_insert_xml_fragment(NOTES);
+            let Some(XmlOut::Element(first)) = notes.get(&txn, 0) else {
+                panic!("a paragraph");
+            };
+            let items: &ArrayRef = first.as_ref();
+            items.insert(&mut txn, 0, "hidden");
+        }
+        assert_eq!(text.get_string(&doc.transact()), "Agenda");
         assert!(!empty(&doc));
     }
 
