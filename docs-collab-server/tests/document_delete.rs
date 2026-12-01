@@ -24,7 +24,6 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use tokio_util::task::TaskTracker;
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
 
@@ -79,14 +78,13 @@ struct TestServer {
 async fn start_server() -> TestServer {
     let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let state = AppState {
-        registry: DocumentRegistry::new(storage.clone()),
-        storage: storage.clone(),
-        authenticator: Arc::new(JwtAuthenticator::new(SECRET)),
-        management_auth_key: Arc::from(MANAGEMENT_KEY),
-        shutdown: shutdown_rx,
-        connections: TaskTracker::new(),
-    };
+    let state = AppState::new(
+        DocumentRegistry::new(storage.clone()),
+        storage.clone(),
+        Arc::new(JwtAuthenticator::new(SECRET)),
+        Arc::from(MANAGEMENT_KEY),
+        shutdown_rx,
+    );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");

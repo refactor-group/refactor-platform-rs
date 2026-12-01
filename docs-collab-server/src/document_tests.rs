@@ -33,12 +33,7 @@ async fn update_observe_subscription_outlives_first_callback() {
     // Two separate write+settle cycles. Mutate the inner Doc DIRECTLY (not via
     // handle()), so persistence can only fire through the retained observer.
     for _ in 0..2 {
-        {
-            let aw = doc.awareness.lock();
-            let mut txn = aw.doc().transact_mut();
-            let text = txn.get_or_insert_text("t");
-            text.push(&mut txn, "x");
-        } // drop guard + txn before advancing time
+        type_into(&doc, "x");
         tokio::time::advance(window + Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
     }
@@ -61,12 +56,7 @@ async fn sync_step1_reflects_current_state() {
         panic!("sync_step1 must return SyncStep1");
     };
 
-    {
-        let aw = doc.awareness.lock();
-        let mut txn = aw.doc().transact_mut();
-        let text = txn.get_or_insert_text("t");
-        text.push(&mut txn, "hello");
-    }
+    type_into(&doc, "hello");
 
     // After a write the state vector must advance, so a peer diffing against it
     // sees there is state to send back.
@@ -120,11 +110,11 @@ async fn debounced_writes_coalesce_a_burst() {
 }
 
 /// Writes into `doc` directly, as an applied update does.
-fn type_into(doc: &Document) {
+fn type_into(doc: &Document, s: &str) {
     let aw = doc.awareness.lock();
     let mut txn = aw.doc().transact_mut();
     let text = txn.get_or_insert_text("t");
-    text.push(&mut txn, "x");
+    text.push(&mut txn, s);
 }
 
 /// Saving when the last editor leaves retries a failed store, since the document is dropped
@@ -136,7 +126,7 @@ async fn leaving_retries_a_failed_save() {
         .await
         .expect("open");
     let (id, _rx) = doc.join();
-    type_into(&doc);
+    type_into(&doc, "x");
 
     storage.failures.store(2, Ordering::SeqCst);
     doc.leave(id).await.expect("save on leave");
@@ -153,7 +143,7 @@ async fn a_failed_debounced_save_is_retried() {
         .await
         .expect("open");
     storage.failures.store(1, Ordering::SeqCst);
-    type_into(&doc);
+    type_into(&doc, "x");
 
     for _ in 0..2 {
         tokio::time::advance(window + Duration::from_millis(10)).await;
@@ -174,7 +164,7 @@ async fn leaving_waits_for_a_save_in_flight() {
         .expect("open");
     let (id, _rx) = doc.join();
     storage.held.store(true, Ordering::SeqCst);
-    type_into(&doc);
+    type_into(&doc, "x");
     tokio::time::advance(window + Duration::from_millis(10)).await;
     tokio::task::yield_now().await;
 
