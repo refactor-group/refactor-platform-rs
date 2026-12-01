@@ -5,13 +5,14 @@ use axum::{
     extract::{FromRef, FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode},
 };
-use domain::coaching_session::{self, Found};
+use domain::coaching_session;
 use domain::Id;
 use serde::Deserialize;
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection, RejectionType,
+        authenticated_user::AuthenticatedUser, forbidden, live_or_gone, lookup_rejection,
+        RejectionType,
     },
     AppState,
 };
@@ -214,13 +215,8 @@ async fn find_session(
         coaching_session::find_live_or_cancelled(state.db_conn_ref(), coaching_session_id)
             .await
             .map_err(lookup_rejection)?;
-    match found {
-        Found::Live(session) => Ok((session, relationship)),
-        Found::Cancelled(record) if relationship.is_participant_and_member(user) => {
-            Err(coaching_session::cancelled(&record).into())
-        }
-        Found::Cancelled(_) => Err(forbidden()),
-    }
+    let session = live_or_gone(found, &relationship, user)?;
+    Ok((session, relationship))
 }
 
 #[cfg(test)]

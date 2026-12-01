@@ -100,7 +100,7 @@ pub async fn create(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden — not a participant of the relationship"),
         (status = 404, description = "Not found"),
-        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason`, `cancelled_at` and `coaching_session_series_id`"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -168,7 +168,7 @@ pub async fn index(
         (status = 404, description = "Not found (plain text)"),
         (status = 409, description = "Leftover sessions have content. JSON `{status_code, error: \"conflict\", message, details: {reason: \"sessions_have_content\", coaching_session_ids}}`, or a participant is no longer a member of the organization: `details: {reason: \"participant_not_a_member\", user_id, organization_id}`, or the series changed during the request: `details: {reason: \"series_changed\"}` (retry)"),
         (status = 422, description = "Invalid session, start, duration or recurrence rule. JSON `{status_code, error: \"validation_error\", message}`, or plain text for a malformed body"),
-        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason`, `cancelled_at` and `coaching_session_series_id`"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -221,7 +221,7 @@ pub async fn reschedule_following(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden: not permitted to schedule the relationship's sessions"),
-        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason`, `cancelled_at` and `coaching_session_series_id`"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -261,7 +261,7 @@ pub async fn delete(
         (status = 404, description = "Not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `legacy_series`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 500, description = "Email is not configured on this server, or another server error"),
-        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason`, `cancelled_at` and `coaching_session_series_id`"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

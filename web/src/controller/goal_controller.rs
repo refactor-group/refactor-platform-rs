@@ -13,7 +13,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use domain::coaching_session::{self as CoachingSessionApi, Found};
+use domain::coaching_session as CoachingSessionApi;
 use domain::goal as GoalApi;
 use domain::goal_progress as GoalProgressApi;
 use domain::goals::Model;
@@ -98,9 +98,7 @@ pub async fn create(
                 "created_in_session_id must name a session of the goal's relationship.",
             ));
         }
-        if let Found::Cancelled(record) = found {
-            return Err(CoachingSessionApi::cancelled(&record).into());
-        }
+        found.live()?;
     }
 
     let goal = GoalApi::create(

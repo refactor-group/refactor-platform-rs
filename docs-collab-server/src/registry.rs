@@ -121,12 +121,14 @@ impl DocumentRegistry {
         if registered {
             return Ok(doc);
         }
+        // Any failure to confirm the document still exists refuses it, so it is never
+        // handed out unreachable by a later `discard`.
         match self.storage.fetch(name).await {
-            Err(StorageError::Deleted) => {
+            Ok(_) => Ok(doc),
+            Err(err) => {
                 doc.discard().await;
-                Err(StorageError::Deleted)
+                Err(err)
             }
-            _ => Ok(doc),
         }
     }
 

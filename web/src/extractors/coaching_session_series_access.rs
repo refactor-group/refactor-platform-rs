@@ -5,15 +5,14 @@ use axum::{
     extract::{FromRef, FromRequestParts, Path},
     http::{request::Parts, StatusCode},
 };
-use domain::coaching_session::Found;
+use domain::coaching_relationships::{self, SchedulingPermit};
 use domain::coaching_session_series as CoachingSessionSeriesApi;
-use domain::{coaching_relationships::SchedulingPermit, Id};
+use domain::{users, Id};
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser,
-        coaching_relationship_access::{authorize_relationship, authorize_scheduling},
-        lookup_rejection, RejectionType,
+        authenticated_user::AuthenticatedUser, forbidden, live_or_gone, lookup_rejection,
+        RejectionType,
     },
     AppState,
 };
@@ -34,9 +33,11 @@ where
     type Rejection = RejectionType;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let (state, series, user) = resolve(parts, state).await?;
-        authorize_relationship(&state, &user, series.coaching_relationship_id).await?;
-        Ok(CoachingSessionSeriesAccess(series))
+        let (series, relationship, user) = resolve(parts, state).await?;
+        relationship
+            .is_participant_and_member(&user)
+            .then_some(CoachingSessionSeriesAccess(series))
+            .ok_or_else(forbidden)
     }
 }
 
@@ -58,22 +59,22 @@ where
     type Rejection = RejectionType;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let (state, series, user) = resolve(parts, state).await?;
-        let permit = authorize_scheduling(&state, &user, series.coaching_relationship_id).await?;
+        let (series, relationship, user) = resolve(parts, state).await?;
+        let permit = SchedulingPermit::verify(relationship, &user).ok_or_else(forbidden)?;
         Ok(CoachingSessionSeriesSchedulingAccess(series, permit))
     }
 }
 
 /// Shared lookup: pull the authenticated user, extract `:id` from the path, and load the
-/// series. The caller decides what membership rule to enforce on its relationship.
+/// series with its relationship. The caller decides what membership rule to enforce on it.
 async fn resolve<S>(
     parts: &mut Parts,
     state: &S,
 ) -> Result<
     (
-        AppState,
         CoachingSessionSeriesApi::Model,
-        domain::users::Model,
+        coaching_relationships::Model,
+        users::Model,
     ),
     RejectionType,
 >
@@ -106,19 +107,12 @@ where
 
     debug!("Checking coaching_session_series access for series_id={series_id}");
 
-    let (found, relationship_id) =
+    let (found, relationship) =
         CoachingSessionSeriesApi::find_live_or_cancelled(state.db_conn_ref(), series_id)
             .await
             .map_err(lookup_rejection)?;
-    match found {
-        Found::Live(series) => Ok((state, series, user)),
-        // A participant learns the series was cancelled; anyone else gets the 403 a live
-        // series would give them.
-        Found::Cancelled(record) => {
-            authorize_relationship(&state, &user, relationship_id).await?;
-            Err(CoachingSessionSeriesApi::cancelled(&record).into())
-        }
-    }
+    let series = live_or_gone(found, &relationship, &user)?;
+    Ok((series, relationship, user))
 }
 
 #[cfg(test)]

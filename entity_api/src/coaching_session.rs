@@ -269,22 +269,22 @@ pub async fn find_future_sessions_by_series_id(
 }
 
 /// Bulk-deletes coaching sessions by id and records each one deleted as gone for `reason`.
-/// Returns the number of rows removed. FK cascades on dependent rows (goals, recordings,
+/// Returns the rows removed. FK cascades on dependent rows (goals, recordings,
 /// transcriptions) handle child cleanup.
 pub async fn bulk_delete_by_ids(
     db: &impl ConnectionTrait,
     ids: &[Id],
     reason: Reason,
-) -> Result<u64, Error> {
+) -> Result<Vec<Model>, Error> {
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let deleted = Entity::delete_many()
         .filter(Column::Id.is_in(ids.iter().copied()))
         .exec_with_returning(db)
         .await?;
     cancelled_coaching_session::record(db, &deleted, reason).await?;
-    Ok(deleted.len() as u64)
+    Ok(deleted)
 }
 
 /// Where [`move_to_slot`] puts a series session.

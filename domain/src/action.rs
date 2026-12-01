@@ -157,21 +157,11 @@ pub async fn create_with_assignees(
 
     let coaching_session_id = action_model.coaching_session_id;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let action = match entity_api::action::create_with_assignees(
-        &txn,
-        action_model,
-        assigner.id,
-        assignee_ids,
-    )
-    .await
-    {
-        Ok(action) => action,
-        Err(err) => {
-            // The lookup reads through the pool, so the failed transaction goes first.
-            drop(txn);
-            return Err(coaching_session::cancelled_under(db, coaching_session_id, err).await);
-        }
-    };
+    let created =
+        entity_api::action::create_with_assignees(&txn, action_model, assigner.id, assignee_ids)
+            .await;
+    let (action, txn) =
+        coaching_session::unless_cancelled_in(db, coaching_session_id, created, txn).await?;
     AssignmentNotice::enqueue(
         notice.as_ref(),
         &txn,

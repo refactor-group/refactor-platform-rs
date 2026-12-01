@@ -35,8 +35,9 @@ A participant still in the organization gets the 410; anyone else gets the same 
 session gives, so the status never reveals a cancellation. Every route that loads the session
 through them answers the 410, including sub-routes and the collab token. Goals belong to the
 relationship and stay readable. A write under the session that races the cancel (an action,
-agreement, topic, goal link, image or recording) and fails on the session's foreign key answers
-the 410 too (`coaching_session::unless_cancelled`).
+agreement, topic, goal, goal link, image, recording, accepted suggestion or view marker) and fails
+on the session's foreign key answers the 410 too (`coaching_session::unless_cancelled`, or
+`unless_cancelled_in` for a write inside a transaction).
 
 The 410 body:
 

@@ -33,24 +33,14 @@ pub async fn link_to_coaching_session(
 ) -> Result<coaching_sessions_goals::Model, Error> {
     let (found, relationship) =
         crate::coaching_session::find_live_or_cancelled(db, coaching_session_id).await?;
-    if let crate::coaching_session::Found::Cancelled(record) = found {
-        return Err(crate::coaching_session::cancelled(&record));
-    }
+    found.live()?;
     let notify_user_ids =
         entity_api::coaching_relationship::notify_member_ids(db, &relationship).await?;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (link, promoted_goal) =
-        match CoachingSessionGoalApi::create(&txn, coaching_session_id, goal_id).await {
-            Ok(created) => created,
-            Err(err) => {
-                // The lookup reads through the pool, so the failed transaction goes first.
-                drop(txn);
-                return Err(
-                    crate::coaching_session::cancelled_under(db, coaching_session_id, err).await,
-                );
-            }
-        };
+    let created = CoachingSessionGoalApi::create(&txn, coaching_session_id, goal_id).await;
+    let ((link, promoted_goal), txn) =
+        crate::coaching_session::unless_cancelled_in(db, coaching_session_id, created, txn).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     event_publisher

@@ -116,6 +116,54 @@ pub enum Found<Live, Cancelled> {
     Cancelled(Cancelled),
 }
 
+/// A record of a cancellation, answered with a 410.
+pub trait Gone {
+    /// The 410 for a request naming what this record stands for.
+    fn gone(&self) -> Error;
+}
+
+impl<T: Gone> Gone for &T {
+    fn gone(&self) -> Error {
+        (*self).gone()
+    }
+}
+
+impl<Live, Cancelled: Gone> Found<Live, Cancelled> {
+    pub fn as_ref(&self) -> Found<&Live, &Cancelled> {
+        match self {
+            Found::Live(live) => Found::Live(live),
+            Found::Cancelled(record) => Found::Cancelled(record),
+        }
+    }
+
+    /// The live resource, or the 410 for its cancellation.
+    pub fn live(self) -> Result<Live, Error> {
+        match self {
+            Found::Live(live) => Ok(live),
+            Found::Cancelled(record) => Err(record.gone()),
+        }
+    }
+}
+
+/// `live`, or when it was not found, the record `cancelled` finds of its cancellation. A
+/// `NotFound` when there is neither.
+pub(crate) async fn live_or_cancelled<Live, Cancelled, F>(
+    live: Result<Live, entity_api::error::Error>,
+    cancelled: impl FnOnce() -> F,
+) -> Result<Found<Live, Cancelled>, Error>
+where
+    F: Future<Output = Result<Option<Cancelled>, entity_api::error::Error>>,
+{
+    match live {
+        Ok(live) => Ok(Found::Live(live)),
+        Err(err) if matches!(err.error_kind, EntityApiErrorKind::RecordNotFound) => cancelled()
+            .await?
+            .map(Found::Cancelled)
+            .ok_or_else(|| err.into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// A session as [`find_live_or_cancelled`] found it.
 pub type FoundSession = Found<Model, cancelled_coaching_sessions::Model>;
 
@@ -125,16 +173,15 @@ pub async fn find_live_or_cancelled(
     db: &DatabaseConnection,
     id: Id,
 ) -> Result<(FoundSession, coaching_relationships::Model), Error> {
-    match coaching_session::find_by_id_with_coaching_relationship(db, id).await {
-        Ok((session, relationship)) => Ok((Found::Live(session), relationship)),
-        Err(err) if matches!(err.error_kind, EntityApiErrorKind::RecordNotFound) => {
-            cancelled_coaching_session::find_by_id_with_coaching_relationship(db, id)
-                .await?
-                .map(|(record, relationship)| (Found::Cancelled(record), relationship))
-                .ok_or_else(|| err.into())
-        }
-        Err(err) => Err(err.into()),
-    }
+    let found = live_or_cancelled(
+        coaching_session::find_by_id_with_coaching_relationship(db, id).await,
+        || cancelled_coaching_session::find_by_id_with_coaching_relationship(db, id),
+    )
+    .await?;
+    Ok(match found {
+        Found::Live((session, relationship)) => (Found::Live(session), relationship),
+        Found::Cancelled((record, relationship)) => (Found::Cancelled(record), relationship),
+    })
 }
 
 /// The sessions among `ids`, live or deleted, each with its relationship, in two queries at
@@ -179,6 +226,23 @@ pub(crate) async fn unless_cancelled<T>(
     }
 }
 
+/// [`unless_cancelled`] for a write in `txn`, which is handed back on success. A failed `txn`
+/// is dropped first, so the lookup can read through the pool.
+pub(crate) async fn unless_cancelled_in<T>(
+    db: &DatabaseConnection,
+    id: Id,
+    result: Result<T, entity_api::error::Error>,
+    txn: DatabaseTransaction,
+) -> Result<(T, DatabaseTransaction), Error> {
+    match result {
+        Ok(value) => Ok((value, txn)),
+        Err(err) => {
+            drop(txn);
+            Err(cancelled_under(db, id, err).await)
+        }
+    }
+}
+
 /// `err` from a write naming session `id`, or that session's 410 when the write broke a foreign
 /// key because the session was deleted under it.
 pub(crate) async fn cancelled_under(
@@ -190,26 +254,27 @@ pub(crate) async fn cancelled_under(
         return err.into();
     }
     match cancelled_coaching_session::find_by_id(db, id).await {
-        Ok(Some(record)) => cancelled(&record),
+        Ok(Some(record)) => record.gone(),
         _ => err.into(),
     }
 }
 
-/// The 410 for a request naming the deleted session `record` stands for.
-pub fn cancelled(record: &cancelled_coaching_sessions::Model) -> Error {
-    let message = match record.reason {
-        Reason::RescheduledAway => "This session was removed when its series was rescheduled.",
-        Reason::Cancelled | Reason::SeriesCancelled => "This session was cancelled.",
-    };
-    Error::gone(
-        "coaching_session_cancelled",
-        message,
-        serde_json::json!({
-            "reason": record.reason,
-            "cancelled_at": record.cancelled_at,
-            "coaching_session_series_id": record.coaching_session_series_id,
-        }),
-    )
+impl Gone for cancelled_coaching_sessions::Model {
+    fn gone(&self) -> Error {
+        let message = match self.reason {
+            Reason::RescheduledAway => "This session was removed when its series was rescheduled.",
+            Reason::Cancelled | Reason::SeriesCancelled => "This session was cancelled.",
+        };
+        Error::gone(
+            "coaching_session_cancelled",
+            message,
+            serde_json::json!({
+                "reason": self.reason,
+                "cancelled_at": self.cancelled_at,
+                "coaching_session_series_id": self.coaching_session_series_id,
+            }),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1342,6 +1407,23 @@ mod tests {
     use mockito::{Matcher, Mock, Server, ServerGuard};
     use sea_orm::{DatabaseBackend, MockDatabase, Statement, Transaction};
     use service::config::Config;
+
+    /// Deletes session `id` as a new actor of a new organization.
+    async fn delete_as_anyone(
+        db: &DatabaseConnection,
+        config: &Config,
+        id: Id,
+    ) -> Result<(), Error> {
+        delete(
+            db,
+            config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            id,
+            Id::new_v4(),
+        )
+        .await
+    }
 
     fn test_organization() -> organizations::Model {
         let now = chrono::Utc::now();
@@ -2967,15 +3049,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(
-            &db,
-            &config,
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            session.id,
-            Id::new_v4(),
-        )
-        .await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         tiptap_mock.assert_async().await;
         Ok(())
@@ -3026,15 +3100,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(
-            &db,
-            &config,
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            session.id,
-            Id::new_v4(),
-        )
-        .await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         let sql: Vec<String> = db
             .into_transaction_log()
@@ -3098,15 +3164,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(
-            &db,
-            &config,
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            session.id,
-            Id::new_v4(),
-        )
-        .await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         let sql: Vec<String> = db
             .into_transaction_log()
@@ -3157,16 +3215,9 @@ mod tests {
             .append_exec_errors([crate::test_utils::sqlite::foreign_key_violation().await])
             .into_connection();
 
-        delete(
-            &db,
-            &config,
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            session.id,
-            Id::new_v4(),
-        )
-        .await
-        .expect_err("the foreign key refuses the delete");
+        delete_as_anyone(&db, &config, session.id)
+            .await
+            .expect_err("the foreign key refuses the delete");
 
         let sql: Vec<String> = db
             .into_transaction_log()
@@ -3204,15 +3255,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(
-            &db,
-            &config,
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            session.id,
-            Id::new_v4(),
-        )
-        .await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         tiptap.assert_async().await;
         let sql: Vec<String> = db

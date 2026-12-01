@@ -19,6 +19,7 @@ use super::{
 use crate::action::{self, ActionWithAssignees};
 use crate::coaching_relationship::{self, ensure_assignees_are_members};
 use crate::coaching_relationship_kind::Seat;
+use crate::coaching_session::unless_cancelled_in;
 use crate::emails::AssignmentNotice;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
@@ -366,7 +367,9 @@ pub async fn accept_action(
         user.id,
         Some(proposed.assignee_ids),
     )
-    .await?;
+    .await;
+    let (created, txn) =
+        unless_cancelled_in(db, suggestion.coaching_session_id, created, txn).await?;
     let accepted = transition(
         &txn,
         suggestion.id,

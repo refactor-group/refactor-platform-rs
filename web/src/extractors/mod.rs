@@ -32,8 +32,9 @@ use axum::{
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
 };
+use domain::coaching_session::{Found, Gone};
 use domain::error::Error as DomainError;
-use domain::Id;
+use domain::{coaching_relationships, users, Id};
 use std::collections::HashMap;
 
 use crate::Error;
@@ -112,6 +113,19 @@ pub(crate) fn not_found() -> RejectionType {
 /// The uniform 403 rejection.
 pub(crate) fn forbidden() -> RejectionType {
     (StatusCode::FORBIDDEN, "FORBIDDEN".to_string()).into()
+}
+
+/// The live resource `found`, or for a cancelled one its 410 to a participant of
+/// `relationship` still in its organization, and to anyone else the 403 a live one would give.
+pub(crate) fn live_or_gone<Live, Cancelled: Gone>(
+    found: Found<Live, Cancelled>,
+    relationship: &coaching_relationships::Model,
+    user: &users::Model,
+) -> Result<Live, RejectionType> {
+    match found {
+        Found::Cancelled(_) if !relationship.is_participant_and_member(user) => Err(forbidden()),
+        found => Ok(found.live()?),
+    }
 }
 
 /// A failed lookup, answered with the status the app gives that error anywhere else.

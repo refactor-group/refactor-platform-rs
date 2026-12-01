@@ -3,14 +3,14 @@ use axum::{
     extract::{FromRef, FromRequestParts, Query},
     http::request::Parts,
 };
-use domain::coaching_session::{self as CoachingSessionApi, Found};
+use domain::coaching_session as CoachingSessionApi;
 use domain::{users, Id};
 
 use crate::{
     extractors::{
         authenticated_user::AuthenticatedUser,
-        coaching_relationship_access::authorize_relationship, forbidden, lookup_rejection,
-        not_found, RejectionType,
+        coaching_relationship_access::authorize_relationship, forbidden, live_or_gone,
+        lookup_rejection, not_found, RejectionType,
     },
     params::coaching_session::goal::BatchIndexParams,
     AppState,
@@ -66,13 +66,11 @@ async fn authorize_sessions(
 
     coaching_session_ids.iter().try_for_each(|id| {
         let (found, relationship) = sessions.get(id).ok_or_else(not_found)?;
-        if !relationship.is_participant_and_member(user) {
-            return Err(forbidden());
-        }
-        match found {
-            Found::Live(_) => Ok(()),
-            Found::Cancelled(record) => Err(CoachingSessionApi::cancelled(record).into()),
-        }
+        live_or_gone(found.as_ref(), relationship, user)?;
+        relationship
+            .is_participant_and_member(user)
+            .then_some(())
+            .ok_or_else(forbidden)
     })
 }
 
