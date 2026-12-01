@@ -250,27 +250,31 @@ async fn non_participants_cannot_change_the_sessions_goal_links() {
 
 /// GOAL-27
 #[tokio::test]
-async fn linking_a_goal_from_another_relationship_is_refused() {
+async fn linking_a_goal_from_another_relationship_looks_like_an_unknown_goal() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (s1, g2) = (app.fixture.s1, app.fixture.g2);
         let links = session_goals(app.db(), s1).await;
 
-        for (goal, expected) in [
-            (g2, StatusCode::UNPROCESSABLE_ENTITY),
-            (Id::new_v4(), StatusCode::NOT_FOUND),
-        ] {
-            let (status, _) = app
-                .expect(
+        let mut replies = Vec::new();
+        for goal in [g2, Id::new_v4()] {
+            let reply = app
+                .send(
                     Caller::Coach,
                     Method::POST,
                     &format!("/coaching_sessions/{s1}/goals"),
                     Some(json!({ "goal_id": goal })),
                 )
                 .await;
-            assert_eq!(status, expected, "goal {goal}");
             assert_eq!(session_goals(app.db(), s1).await, links, "goal {goal}");
+            replies.push((reply.status, reply.bytes));
         }
+
+        assert_eq!(replies[0].0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            replies[0], replies[1],
+            "another relationship's goal reads as unknown"
+        );
     })
     .await;
 }

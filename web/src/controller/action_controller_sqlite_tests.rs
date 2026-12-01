@@ -543,20 +543,28 @@ async fn adding_a_coachee_who_left_as_an_assignee_is_refused() {
 
 /// ACT-40
 #[tokio::test]
-async fn a_goal_from_another_relationship_is_refused() {
+async fn a_goal_from_another_relationship_looks_like_an_unknown_goal() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (s1, g2) = (app.fixture.s1, app.fixture.g2);
         let content = session_content(app.db(), s1).await;
-        let mut body = action(s1, &[]);
-        body["goal_id"] = json!(g2);
 
-        let (status, _) = app
-            .expect(Caller::Coach, Method::POST, "/actions", Some(body))
-            .await;
+        let mut replies = Vec::new();
+        for goal in [g2, Id::new_v4()] {
+            let mut body = action(s1, &[]);
+            body["goal_id"] = json!(goal);
+            let reply = app
+                .send(Caller::Coach, Method::POST, "/actions", Some(body))
+                .await;
+            assert_eq!(session_content(app.db(), s1).await, content, "goal {goal}");
+            replies.push((reply.status, reply.bytes));
+        }
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(session_content(app.db(), s1).await, content);
+        assert_eq!(replies[0].0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            replies[0], replies[1],
+            "another relationship's goal reads as unknown"
+        );
     })
     .await;
 }

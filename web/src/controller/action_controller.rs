@@ -15,6 +15,7 @@ use service::config::ApiVersion;
 use utoipa::ToSchema;
 
 use crate::controller::ApiResponse;
+use crate::error::WebErrorKind;
 use crate::extractors::{
     action_access::ActionAccess,
     authenticated_user::AuthenticatedUser,
@@ -37,8 +38,8 @@ pub struct ActionRequest {
     pub assignee_ids: Option<Vec<Id>>,
 }
 
-/// Refuses assignees who are not the relationship's coach or coachee, and a goal from another
-/// relationship, before anything is written.
+/// Refuses assignees who are not the relationship's coach or coachee (422), and a goal from
+/// another relationship as one that doesn't exist (404), before anything is written.
 async fn validate_links(
     db: &DatabaseConnection,
     relationship: &coaching_relationships::Model,
@@ -60,9 +61,7 @@ async fn validate_links(
     };
     let goal = GoalApi::find_by_id(db, goal_id).await?;
     if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::validation(
-            "goal_id must name a goal of the action's relationship.",
-        ));
+        return Err(Error::Web(WebErrorKind::NotFound));
     }
     Ok(())
 }
@@ -79,7 +78,7 @@ async fn validate_links(
         (status= 422, description = "Unprocessable Entity"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Coaching session not found"),
+        (status = 404, description = "Coaching session not found, or `goal_id` names a goal that doesn't exist or belongs to another relationship"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
@@ -173,7 +172,7 @@ pub async fn read(
         (status = 200, description = "Successfully Updated Action", body = domain::action::ActionWithAssignees),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Action not found"),
+        (status = 404, description = "Action not found, or `goal_id` names a goal that doesn't exist or belongs to another relationship"),
         (status = 409, description = "An added assignee is no longer a member of the organization; `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 422, description = "Unprocessable Entity"),
         (status = 405, description = "Method not allowed"),

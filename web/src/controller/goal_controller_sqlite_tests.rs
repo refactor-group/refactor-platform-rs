@@ -285,24 +285,28 @@ async fn non_participants_cannot_create_a_goal_in_the_relationship() {
 
 /// GOAL-28
 #[tokio::test]
-async fn a_created_in_session_from_another_relationship_is_refused() {
+async fn a_created_in_session_from_another_relationship_looks_like_an_unknown_session() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (r1, s2) = (app.fixture.r1, app.fixture.s2);
         let before = relationship_goals(app.db(), r1).await;
 
-        for (session, expected) in [
-            (s2, StatusCode::UNPROCESSABLE_ENTITY),
-            (Id::new_v4(), StatusCode::NOT_FOUND),
-        ] {
+        let mut replies = Vec::new();
+        for session in [s2, Id::new_v4()] {
             let mut body = goal(r1, "Refused");
             body["created_in_session_id"] = json!(session);
-            let (status, _) = app
-                .expect(Caller::Coach, Method::POST, "/goals", Some(body))
+            let reply = app
+                .send(Caller::Coach, Method::POST, "/goals", Some(body))
                 .await;
-            assert_eq!(status, expected, "created in {session}");
-            assert_eq!(relationship_goals(app.db(), r1).await, before);
+            assert_eq!(relationship_goals(app.db(), r1).await, before, "{session}");
+            replies.push((reply.status, reply.bytes));
         }
+
+        assert_eq!(replies[0].0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            replies[0], replies[1],
+            "another relationship's session reads as unknown"
+        );
     })
     .await;
 }

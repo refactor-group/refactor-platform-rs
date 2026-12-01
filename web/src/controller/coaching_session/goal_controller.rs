@@ -34,7 +34,7 @@ use log::*;
         (status = 201, description = "Successfully linked goal to session", body = domain::coaching_sessions_goals::Model),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Coaching session or goal not found"),
+        (status = 404, description = "Coaching session not found, or the goal doesn't exist or belongs to another relationship"),
         (status = 409, description = "Goal already linked to session"),
         (status = 422, description = "Unprocessable Entity"),
         (status = 500, description = "Internal Server Error"),
@@ -58,10 +58,9 @@ pub async fn create(
     );
 
     let goal = GoalApi::find_by_id(app_state.db_conn_ref(), params.goal_id).await?;
+    // A goal of another relationship is answered as one that doesn't exist.
     if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::validation(
-            "goal_id must name a goal of the session's relationship.",
-        ));
+        return Err(Error::Web(WebErrorKind::NotFound));
     }
 
     let link = GoalApi::link_to_coaching_session(
