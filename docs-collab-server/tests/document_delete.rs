@@ -1,5 +1,6 @@
 //! Deleting a document is for good: an editor holding it open is told and can't save, and no
-//! later connection can load it or write it back, even with a token that is still valid.
+//! later connection can load it or write it back, even with a token that is still valid. A
+//! delete only if empty keeps a document anyone wrote in, saved or not.
 //!
 //! These tests boot the real router on an ephemeral port and speak the wire protocol over a
 //! real socket with real HS256 tokens.
@@ -156,21 +157,73 @@ async fn open_and_write(server: &TestServer, text: &str) -> Socket {
     ws
 }
 
-/// Sends the management DELETE for `DOC`; returns the status line.
-async fn delete(server: &TestServer) -> String {
+/// Sends `method` to `path` over plain HTTP, with the management key unless `anonymous`;
+/// returns the status line and the body.
+async fn request(
+    server: &TestServer,
+    method: &str,
+    path: &str,
+    anonymous: bool,
+) -> (String, String) {
+    let auth = match anonymous {
+        true => String::new(),
+        false => format!("Authorization: {MANAGEMENT_KEY}\r\n"),
+    };
     let mut stream = TcpStream::connect(server.addr).await.expect("connect");
     stream
         .write_all(
-            format!(
-                "DELETE /api/documents/{DOC} HTTP/1.1\r\nHost: test\r\nAuthorization: {MANAGEMENT_KEY}\r\nConnection: close\r\n\r\n"
-            )
-            .as_bytes(),
+            format!("{method} {path} HTTP/1.1\r\nHost: test\r\n{auth}Connection: close\r\n\r\n")
+                .as_bytes(),
         )
         .await
         .expect("send request");
     let mut reply = String::new();
     stream.read_to_string(&mut reply).await.expect("read reply");
-    reply.lines().next().unwrap_or_default().to_string()
+    let status = reply.lines().next().unwrap_or_default().to_string();
+    let body = reply
+        .split("\r\n\r\n")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    (status, body)
+}
+
+/// Sends the management DELETE for `DOC`; returns the status line.
+async fn delete(server: &TestServer) -> String {
+    request(server, "DELETE", &format!("/api/documents/{DOC}"), false)
+        .await
+        .0
+}
+
+/// Sends the DELETE for `DOC` that deletes it only if empty; returns the status line.
+async fn delete_if_empty(server: &TestServer) -> String {
+    request(
+        server,
+        "DELETE",
+        &format!("/api/documents/{DOC}?format=json&if_empty=true"),
+        false,
+    )
+    .await
+    .0
+}
+
+/// What the server says about whether `name` is empty.
+async fn emptiness(server: &TestServer, name: &str) -> String {
+    let (status, body) = request(server, "GET", &format!("/api/documents/{name}"), false).await;
+    assert!(status.contains("200"), "{status}");
+    body
+}
+
+/// Opens `DOC` with a valid token and syncs, as an editor does, writing nothing.
+async fn open_only(server: &TestServer) -> Socket {
+    let mut ws = connect(server).await;
+    send(&mut ws, Body::AuthToken(mint())).await;
+    let authed = next_matching(&mut ws, |b| matches!(b, Body::Authenticated(_))).await;
+    assert!(authed.is_some(), "the token authenticates");
+    send(&mut ws, Body::SyncStep1(StateVector::default())).await;
+    let synced = next_matching(&mut ws, |b| matches!(b, Body::SyncStep2(_))).await;
+    assert!(synced.is_some(), "the document syncs");
+    ws
 }
 
 /// The text stored for `DOC`, if storage still serves it.
@@ -230,4 +283,66 @@ async fn a_deleted_document_cannot_be_opened_again() {
         matches!(stored_text(&server).await, Err(StorageError::Deleted)),
         "the local copy is not saved"
     );
+}
+
+/// An editor's text counts as content before it is saved, so the conditional delete keeps
+/// the document and the editor keeps writing.
+#[tokio::test]
+async fn unsaved_text_keeps_a_document_from_a_delete_if_empty() {
+    let server = start_server().await;
+    let mut editor = open_and_write(&server, "notes").await;
+
+    assert_eq!(emptiness(&server, DOC).await, r#"{"empty":false}"#);
+    assert!(delete_if_empty(&server).await.contains("409"), "it is kept");
+
+    send(&mut editor, update("more")).await;
+    let acked = next_matching(&mut editor, |b| matches!(b, Body::SyncStatus(_))).await;
+    assert!(acked.is_some(), "the editor still writes");
+}
+
+/// Text already saved counts as content when no editor holds the document open.
+#[tokio::test]
+async fn saved_text_keeps_a_document_from_a_delete_if_empty() {
+    let server = start_server().await;
+    let editor = open_and_write(&server, "notes").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    drop(editor);
+
+    assert_eq!(emptiness(&server, DOC).await, r#"{"empty":false}"#);
+    assert!(delete_if_empty(&server).await.contains("409"), "it is kept");
+    assert_eq!(
+        stored_text(&server).await.ok().flatten().as_deref(),
+        Some("notes")
+    );
+}
+
+/// A document only opened is empty: the conditional delete removes it and tells the editor.
+#[tokio::test]
+async fn a_document_only_opened_is_deleted_if_empty() {
+    let server = start_server().await;
+    let mut editor = open_only(&server).await;
+
+    assert_eq!(emptiness(&server, DOC).await, r#"{"empty":true}"#);
+    assert!(
+        delete_if_empty(&server).await.contains("204"),
+        "it is deleted"
+    );
+
+    let told = next_matching(&mut editor, denied).await;
+    assert!(told.is_some(), "the open editor is told");
+    assert!(matches!(
+        stored_text(&server).await,
+        Err(StorageError::Deleted)
+    ));
+}
+
+/// A document never stored is empty, and reading it needs the management key.
+#[tokio::test]
+async fn an_unknown_document_is_empty_to_the_management_key_only() {
+    let server = start_server().await;
+    let unknown = "org.rel.never-stored-v0";
+
+    assert_eq!(emptiness(&server, unknown).await, r#"{"empty":true}"#);
+    let (status, _) = request(&server, "GET", &format!("/api/documents/{unknown}"), true).await;
+    assert!(status.contains("401"), "{status}");
 }

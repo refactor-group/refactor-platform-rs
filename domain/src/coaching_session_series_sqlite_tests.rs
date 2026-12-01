@@ -263,6 +263,7 @@ async fn the_occupant_of_a_reused_occurrence_is_raised_above_the_old_override() 
 
 #[tokio::test]
 async fn find_ids_with_content_flags_each_kind_of_content_and_nothing_else() {
+    // `with_empty_notes` has a document its caller confirmed is empty, so it isn't flagged.
     within_time_limit(async {
         let db = database().await;
         let seeded = seed_series(&db).await;
@@ -274,6 +275,9 @@ async fn find_ids_with_content_flags_each_kind_of_content_and_nothing_else() {
         let empty = seed_series_session(&db, &seeded, week(5)).await.id;
         let not_asked_about = seed_series_session(&db, &seeded, week(6)).await.id;
         let with_shared_notes = opened(&db, seed_series_session(&db, &seeded, week(7)).await)
+            .await
+            .id;
+        let with_empty_notes = opened(&db, seed_series_session(&db, &seeded, week(8)).await)
             .await
             .id;
 
@@ -292,7 +296,9 @@ async fn find_ids_with_content_flags_each_kind_of_content_and_nothing_else() {
                 with_deleted_topic,
                 empty,
                 with_shared_notes,
+                with_empty_notes,
             ],
+            &[with_empty_notes].into_iter().collect(),
         )
         .await
         .expect("the query runs");
@@ -311,9 +317,10 @@ async fn find_ids_with_content_flags_each_kind_of_content_and_nothing_else() {
 async fn find_ids_with_content_of_no_sessions_is_empty() {
     within_time_limit(async {
         let db = database().await;
-        let flagged = entity_api::coaching_session::find_ids_with_content(&db, &[])
-            .await
-            .expect("the query runs");
+        let flagged =
+            entity_api::coaching_session::find_ids_with_content(&db, &[], &HashSet::new())
+                .await
+                .expect("the query runs");
         assert!(flagged.is_empty());
     })
     .await;
@@ -1118,6 +1125,165 @@ async fn a_session_a_reschedule_drops_is_recorded_as_rescheduled_away() {
                 serde_json::json!("rescheduled_away")
             )
         );
+    })
+    .await;
+}
+
+/// A two-session series whose second session was opened, so it has a notes document, and a
+/// collab server at `collab` answering whether that document is empty with `emptiness`.
+async fn series_with_opened_leftover(
+    db: &DatabaseConnection,
+    collab: &mut mockito::ServerGuard,
+    emptiness: (usize, &str),
+) -> (Id, Model, Vec<coaching_sessions::Model>) {
+    let (coach_id, series, mut sessions) = upcoming_series(db, 2).await;
+    sessions[1] = opened(db, sessions[1].clone()).await;
+    let document = sessions[1].collab_document_name.clone().expect("opened");
+    collab
+        .mock("GET", format!("/api/documents/{document}").as_str())
+        .match_query(mockito::Matcher::Any)
+        .with_status(emptiness.0)
+        .with_body(emptiness.1)
+        .create_async()
+        .await;
+    (coach_id, series, sessions)
+}
+
+/// Keeps `sessions[0]` and drops the rest by rescheduling to one weekly session, as `coach_id`.
+async fn keep_only_the_first(
+    db: &DatabaseConnection,
+    config: &Config,
+    coach_id: Id,
+    series: &Model,
+    sessions: &[coaching_sessions::Model],
+) -> Result<Rescheduled, Error> {
+    reschedule_following(
+        db,
+        config,
+        &MemoryRecorder::default(),
+        series.id,
+        coach_id,
+        FollowingReschedule {
+            coaching_session_id: sessions[0].id,
+            start_at: sessions[0].date + TimeDelta::hours(1),
+            duration: None,
+            recurrence: Some(weekly(1)),
+        },
+    )
+    .await
+}
+
+fn collab_config(collab: &mockito::ServerGuard) -> Config {
+    Config::from_args([
+        "test",
+        "--tiptap-auth-key=test-auth-key",
+        &format!("--tiptap-url={}", collab.url()),
+    ])
+}
+
+/// A session that was only opened has an empty notes document, which doesn't stop a
+/// reschedule from dropping it; the document goes with it, only if it is still empty.
+#[tokio::test]
+async fn a_reschedule_drops_a_session_whose_notes_are_empty_and_deletes_them() {
+    within_time_limit(async {
+        let db = database().await;
+        let mut collab = mockito::Server::new_async().await;
+        let (coach_id, series, sessions) =
+            series_with_opened_leftover(&db, &mut collab, (200, r#"{"empty":true}"#)).await;
+        let document = sessions[1].collab_document_name.clone().expect("opened");
+        let deleted = collab
+            .mock("DELETE", format!("/api/documents/{document}").as_str())
+            .match_query(mockito::Matcher::UrlEncoded(
+                "if_empty".into(),
+                "true".into(),
+            ))
+            .with_status(204)
+            .create_async()
+            .await;
+
+        keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
+            .await
+            .expect("the reschedule drops the session");
+
+        assert_eq!(
+            reasons(&db, &sessions).await,
+            vec![None, Some(Reason::RescheduledAway)]
+        );
+        deleted.assert_async().await;
+    })
+    .await;
+}
+
+/// Notes with something in them, or notes the collab server can't vouch for, still refuse
+/// the reschedule, and the document is left alone.
+#[tokio::test]
+async fn a_reschedule_keeps_a_session_whose_notes_are_not_confirmed_empty() {
+    within_time_limit(async {
+        for emptiness in [(200, r#"{"empty":false}"#), (500, ""), (404, "")] {
+            let db = database().await;
+            let mut collab = mockito::Server::new_async().await;
+            let (coach_id, series, sessions) =
+                series_with_opened_leftover(&db, &mut collab, emptiness).await;
+            let deleted = collab
+                .mock("DELETE", mockito::Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+
+            let err =
+                keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
+                    .await
+                    .expect_err("the reschedule is refused");
+
+            let DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
+                details: Some(details),
+                ..
+            })) = err.error_kind
+            else {
+                panic!("expected a conflict for {emptiness:?}, got {err:?}");
+            };
+            assert_eq!(details["reason"], "sessions_have_content");
+            assert_eq!(
+                details["coaching_session_ids"],
+                serde_json::json!([sessions[1].id])
+            );
+            assert_eq!(reasons(&db, &sessions).await, vec![None, None]);
+            deleted.assert_async().await;
+        }
+    })
+    .await;
+}
+
+/// A dropped session with an action refuses the reschedule whatever its notes hold, so the
+/// collab server isn't asked about them.
+#[tokio::test]
+async fn a_reschedule_refused_for_other_content_asks_nothing_about_notes() {
+    within_time_limit(async {
+        let db = database().await;
+        let mut collab = mockito::Server::new_async().await;
+        let (coach_id, series, mut sessions) = upcoming_series(&db, 2).await;
+        sessions[1] = opened(&db, sessions[1].clone()).await;
+        seed_action(&db, sessions[1].id, coach_id, "Follow up").await;
+        let asked = collab
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let err = keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
+            .await
+            .expect_err("the reschedule is refused");
+
+        assert!(
+            matches!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Entity(
+                    EntityErrorKind::Conflict { .. }
+                ))
+            ),
+            "{err:?}"
+        );
+        asked.assert_async().await;
     })
     .await;
 }

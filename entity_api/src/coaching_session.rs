@@ -366,11 +366,13 @@ pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<()
 /// by FK.
 ///
 /// The document is created when a session is first opened, and its content can't be read
-/// from here, so any session with one counts as holding notes. One `UNION` query, so a
-/// caller holding locks makes a single round trip.
+/// from here, so a session with one counts as holding notes unless it is among
+/// `empty_documents`, the sessions whose document the caller confirmed is empty. One `UNION`
+/// query, so a caller holding locks makes a single round trip.
 pub async fn find_ids_with_content(
     db: &impl ConnectionTrait,
     ids: &[Id],
+    empty_documents: &HashSet<Id>,
 ) -> Result<HashSet<Id>, Error> {
     if ids.is_empty() {
         return Ok(HashSet::new());
@@ -396,6 +398,7 @@ pub async fn find_ids_with_content(
             UnionType::Distinct,
             session_ids_in::<Entity>(Column::Id, ids)
                 .filter(Column::CollabDocumentName.is_not_null())
+                .filter(Column::Id.is_not_in(empty_documents.iter().copied()))
                 .into_query(),
         )
         .to_owned();

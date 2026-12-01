@@ -17,6 +17,7 @@ use yrs::sync::Awareness;
 use yrs::updates::decoder::Decode;
 use yrs::{ReadTxn, StateVector, Transact, Update};
 
+use crate::content;
 use crate::protocol::{Body, Frame};
 use crate::registry::DocumentRegistry;
 use crate::storage::{Storage, StorageError};
@@ -166,6 +167,33 @@ impl Document {
     /// tell every joined connection it may no longer use it.
     pub async fn discard(&self) {
         self.discarded.store(true, Ordering::Release);
+        self.stop().await;
+    }
+
+    /// [`discard`](Self::discard) the document only if it holds nothing a person wrote. It is
+    /// judged and marked discarded under one lock, so no update lands in between. Returns
+    /// whether it was discarded.
+    pub async fn discard_if_empty(&self) -> bool {
+        let empty = {
+            let aw = self.awareness.lock();
+            let empty = content::is_empty(&aw.doc().transact());
+            if empty {
+                self.discarded.store(true, Ordering::Release);
+            }
+            empty
+        };
+        if empty {
+            self.stop().await;
+        }
+        empty
+    }
+
+    /// Whether the document holds nothing a person wrote, unsaved edits included.
+    pub fn is_empty(&self) -> bool {
+        content::is_empty(&self.awareness.lock().doc().transact())
+    }
+
+    async fn stop(&self) {
         let persist_task = self.persist_task.lock().take();
         if let Some(task) = persist_task {
             task.abort();
@@ -259,12 +287,14 @@ impl Document {
         let _ = Update::decode_v1(bytes)
             .map_err(|e| warn!(name = %self.name, error = %e, "update decode failed"))
             .and_then(|upd| {
-                self.awareness
-                    .lock()
-                    .doc()
-                    .transact_mut()
-                    .apply_update(upd)
-                    .map_err(|e| warn!(name = %self.name, error = %e, "apply_update failed"))
+                let aw = self.awareness.lock();
+                // Checked under the lock `discard_if_empty` judges under, so an update never
+                // lands in a document already judged empty.
+                if self.is_discarded() {
+                    return Ok(());
+                }
+                let applied = aw.doc().transact_mut().apply_update(upd);
+                applied.map_err(|e| warn!(name = %self.name, error = %e, "apply_update failed"))
             });
         // Treat every Update/SyncStep2 as a state-touching event so the
         // debounced persist task fires even when the bytes were rejected by

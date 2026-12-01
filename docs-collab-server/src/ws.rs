@@ -189,7 +189,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(ws_handler))
         .route(
             "/api/documents/:name",
-            post(rest::create_document).delete(rest::delete_document),
+            post(rest::create_document)
+                .get(rest::document_emptiness)
+                .delete(rest::delete_document),
         )
         .route("/health", get(health_handler))
         .route("/health/ready", get(ready_handler))
