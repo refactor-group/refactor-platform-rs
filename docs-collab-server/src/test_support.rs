@@ -10,7 +10,8 @@ use tokio::sync::Notify;
 use crate::storage::{Storage, StorageError};
 
 /// In-memory `Storage` that counts fetch/store/delete calls for invariant tests. It fails the
-/// next `failures` stores, and while `held` is set a store waits for `release` before it lands.
+/// next `failures` stores, and while `held` is set a store waits for `release` before it
+/// fails or lands.
 #[derive(Debug, Default)]
 pub(crate) struct CountingStorage {
     inner: Mutex<HashMap<String, Vec<u8>>>,
@@ -45,15 +46,15 @@ impl Storage for CountingStorage {
 
     async fn store(&self, name: &str, state: &[u8]) -> Result<(), StorageError> {
         self.stores.fetch_add(1, Ordering::SeqCst);
+        if self.held.load(Ordering::SeqCst) {
+            self.release.notified().await;
+        }
         let failing = self
             .failures
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
         if failing {
             return Err(StorageError::Backend("store failed".into()));
-        }
-        if self.held.load(Ordering::SeqCst) {
-            self.release.notified().await;
         }
         self.inner
             .lock()

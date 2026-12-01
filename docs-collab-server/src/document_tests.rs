@@ -14,7 +14,8 @@ use std::time::Duration;
 use super::*;
 use crate::protocol::Body;
 use crate::test_support::CountingStorage;
-use yrs::{Text, Transact, WriteTxn};
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, GetString, Text, Transact, Update, WriteTxn};
 
 // RETIRED (Phase 10): broadcast entries are NOT id-tagged. Echo-skip is structural
 // `Document::join` gives each connection its own broadcast::Sender and fan-out
@@ -22,20 +23,44 @@ use yrs::{Text, Transact, WriteTxn};
 // tests/document_sync.rs::{two_clients_converge_via_document,
 // awareness_updates_fan_out_to_peers}.
 
-#[tokio::test(start_paused = true)]
-async fn update_observe_subscription_outlives_first_callback() {
+const WINDOW: Duration = Duration::from_millis(500);
+
+/// A document named "d" over counting storage, saving `WINDOW` after its last change.
+async fn open_counted() -> (Arc<CountingStorage>, Arc<Document>) {
     let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
+    let doc = Document::open_with_debounce("d".into(), storage.clone(), WINDOW)
         .await
         .expect("open");
+    (storage, doc)
+}
+
+/// The text `type_into` wrote, as storage last saved it.
+async fn stored_text(storage: &CountingStorage) -> String {
+    let bytes = storage.fetch("d").await.expect("fetch").expect("stored");
+    let doc = Doc::new();
+    let text = doc.get_or_insert_text("t");
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&bytes).expect("decode"))
+        .expect("apply");
+    let stored = text.get_string(&doc.transact());
+    stored
+}
+
+/// Moves time past one window and lets the persist task run.
+async fn settle() {
+    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_observe_subscription_outlives_first_callback() {
+    let (storage, doc) = open_counted().await;
 
     // Two separate write+settle cycles. Mutate the inner Doc DIRECTLY (not via
     // handle()), so persistence can only fire through the retained observer.
     for _ in 0..2 {
         type_into(&doc, "x");
-        tokio::time::advance(window + Duration::from_millis(10)).await;
-        tokio::task::yield_now().await;
+        settle().await;
     }
 
     assert_eq!(
@@ -48,8 +73,7 @@ async fn update_observe_subscription_outlives_first_callback() {
 
 #[tokio::test]
 async fn sync_step1_reflects_current_state() {
-    let storage = Arc::new(CountingStorage::new());
-    let doc = Document::open("d".into(), storage).await.expect("open");
+    let (_storage, doc) = open_counted().await;
 
     // Fresh doc: its state vector encodes to the empty-vector sentinel.
     let Body::SyncStep1(sv_empty) = doc.sync_step1() else {
@@ -71,11 +95,7 @@ async fn sync_step1_reflects_current_state() {
 
 #[tokio::test(start_paused = true)]
 async fn debounced_writes_coalesce_a_burst() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
 
     let (id, _rx) = doc.join();
 
@@ -90,17 +110,15 @@ async fn debounced_writes_coalesce_a_burst() {
         tokio::time::advance(step).await;
     }
 
-    // The burst is well under `window`, so still zero stores.
+    // The burst is well under `WINDOW`, so still zero stores.
     assert_eq!(
         storage.stores(),
         0,
         "writes inside the debounce window must not flush"
     );
 
-    // Advance past the window from the last update; debounce must fire exactly once.
-    tokio::time::advance(window + Duration::from_millis(10)).await;
-    // Yield so the spawned debounce task gets a chance to run after the timer.
-    tokio::task::yield_now().await;
+    // Past the window from the last update, the debounce must fire exactly once.
+    settle().await;
 
     assert_eq!(
         storage.stores(),
@@ -121,10 +139,7 @@ fn type_into(doc: &Document, s: &str) {
 /// after.
 #[tokio::test(start_paused = true)]
 async fn leaving_retries_a_failed_save() {
-    let storage = Arc::new(CountingStorage::new());
-    let doc = Document::open("d".into(), storage.clone())
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     let (id, _rx) = doc.join();
     type_into(&doc, "x");
 
@@ -137,17 +152,12 @@ async fn leaving_retries_a_failed_save() {
 /// A failed debounced save runs again after another window, with no new edit to prompt it.
 #[tokio::test(start_paused = true)]
 async fn a_failed_debounced_save_is_retried() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     storage.failures.store(1, Ordering::SeqCst);
     type_into(&doc, "x");
 
     for _ in 0..2 {
-        tokio::time::advance(window + Duration::from_millis(10)).await;
-        tokio::task::yield_now().await;
+        settle().await;
     }
 
     assert!(storage.fetch("d").await.expect("fetch").is_some());
@@ -157,16 +167,11 @@ async fn a_failed_debounced_save_is_retried() {
 /// document after can't cut that save short.
 #[tokio::test(start_paused = true)]
 async fn leaving_waits_for_a_save_in_flight() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     let (id, _rx) = doc.join();
     storage.held.store(true, Ordering::SeqCst);
     type_into(&doc, "x");
-    tokio::time::advance(window + Duration::from_millis(10)).await;
-    tokio::task::yield_now().await;
+    settle().await;
 
     let leaving = doc.leave(id);
     tokio::pin!(leaving);
@@ -176,4 +181,51 @@ async fn leaving_waits_for_a_save_in_flight() {
     storage.release.notify_one();
     leaving.await.expect("save on leave");
     assert!(storage.fetch("d").await.expect("fetch").is_some());
+}
+
+/// Steady editing that never pauses for a whole window saves by the cap after its first
+/// unsaved edit, and again by the cap after the next.
+#[tokio::test(start_paused = true)]
+async fn steady_editing_saves_by_the_cap() {
+    let (storage, doc) = open_counted().await;
+
+    let step = Duration::from_millis(300);
+    let per_cap = (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 1;
+    for cap in 1..=2 {
+        for _ in 0..per_cap {
+            type_into(&doc, "x");
+            tokio::time::advance(step).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(storage.stores(), cap, "a save per cap, none per edit");
+        assert_eq!(stored_text(&storage).await, "x".repeat(cap * per_cap));
+    }
+}
+
+/// A save that fails after edits arrived during it waits a window to retry, rather than
+/// coming due at once on the cap those edits started.
+#[tokio::test(start_paused = true)]
+async fn a_failed_save_waits_a_window_to_retry() {
+    let (storage, doc) = open_counted().await;
+    storage.failures.store(1, Ordering::SeqCst);
+    storage.held.store(true, Ordering::SeqCst);
+
+    let step = Duration::from_millis(300);
+    let steps = 2 * (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 2;
+    for _ in 0..steps {
+        type_into(&doc, "x");
+        tokio::time::advance(step).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(storage.stores(), 1, "the capped save is held");
+
+    storage.release.notify_one();
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(storage.stores(), 1, "no retry before a window passes");
+
+    storage.held.store(false, Ordering::SeqCst);
+    settle().await;
+    assert_eq!(storage.stores(), 2, "the retry runs after a window");
 }
