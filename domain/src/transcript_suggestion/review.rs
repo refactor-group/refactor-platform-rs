@@ -338,7 +338,12 @@ pub async fn accept_action(
         Some(edits) => revise(edits.onto(&stored), &stored, people_of(&relationship))?,
         None => stored.action,
     };
-    check_goal(db, &session, proposed.action.goal_id).await?;
+    goal::ensure_in_relationship(
+        db,
+        proposed.action.goal_id,
+        session.coaching_relationship_id,
+    )
+    .await?;
     ensure_assignees_are_members(db, &relationship, &proposed.assignee_ids).await?;
 
     let due_by = match proposed.action.due_by {
@@ -586,25 +591,6 @@ fn people_of(relationship: &coaching_relationships::Model) -> People {
     }
 }
 
-/// Rejects a goal outside the session's coaching relationship; a missing goal is rejected alike.
-async fn check_goal(
-    db: &DatabaseConnection,
-    session: &coaching_sessions::Model,
-    goal_id: Option<Id>,
-) -> Result<(), Error> {
-    let Some(goal_id) = goal_id else {
-        return Ok(());
-    };
-    let in_relationship = match goal::find_by_id(db, goal_id).await.map_err(Error::from) {
-        Ok(found) => found.coaching_relationship_id == session.coaching_relationship_id,
-        Err(e) if is_not_found(&e) => false,
-        Err(e) => return Err(e),
-    };
-    in_relationship
-        .then_some(())
-        .ok_or_else(|| validation("The goal is not in this coaching relationship."))
-}
-
 /// The action `edits` describe on top of `stored`, with a trimmed body and no repeated assignee.
 fn revise(
     edits: ActionProposal,
@@ -694,13 +680,6 @@ fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
             suggestion.id
         ))
     })
-}
-
-fn is_not_found(error: &Error) -> bool {
-    matches!(
-        error.error_kind,
-        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound))
-    )
 }
 
 fn conflict(message: &str) -> Error {

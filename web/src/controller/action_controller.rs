@@ -2,13 +2,12 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use domain::action::{ActionWithAssignees, Reassignment};
+use domain::action::{ActionWithAssignees, Edit};
 use domain::{
     action as ActionApi, actions::Model, coaching_relationship as CoachingRelationshipApi,
-    coaching_relationships, goal as GoalApi, Id,
+    coaching_relationships, Id,
 };
 use log::*;
-use sea_orm::DatabaseConnection;
 use serde::Deserialize;
 use serde_json::json;
 use service::config::ApiVersion;
@@ -37,10 +36,9 @@ pub struct ActionRequest {
     pub assignee_ids: Option<Vec<Id>>,
 }
 
-/// Refuses assignees who are not the relationship's coach or coachee, and a goal from another
-/// relationship, before anything is written.
-async fn validate_links(
-    db: &DatabaseConnection,
+/// Refuses, with a 422, assignees who are not the relationship's coach or coachee, before
+/// anything is written.
+fn validate_assignees(
     relationship: &coaching_relationships::Model,
     request: &ActionRequest,
 ) -> Result<(), Error> {
@@ -49,22 +47,12 @@ async fn validate_links(
         .iter()
         .flatten()
         .all(|id| relationship.includes_user(*id));
-    if !assignees_in_relationship {
-        return Err(Error::validation(
+    match assignees_in_relationship {
+        true => Ok(()),
+        false => Err(Error::validation(
             "assignee_ids must name participants in the action's relationship.",
-        ));
+        )),
     }
-
-    let Some(goal_id) = request.action.goal_id else {
-        return Ok(());
-    };
-    let goal = GoalApi::find_by_id(db, goal_id).await?;
-    if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::validation(
-            "goal_id must name a goal of the action's relationship.",
-        ));
-    }
-    Ok(())
 }
 
 /// POST create a new Action
@@ -76,7 +64,7 @@ async fn validate_links(
     responses(
         (status = 201, description = "Successfully Created a New Action", body = domain::action::ActionWithAssignees),
         (status = 409, description = "An assignee is no longer a member of the organization; `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status= 422, description = "Unprocessable Entity"),
+        (status= 422, description = "An assignee outside the relationship, or a `goal_id` that doesn't exist or belongs to another relationship"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching session not found"),
@@ -102,7 +90,7 @@ pub async fn create(
             Ok((_, relationship)) => relationship,
             Err(rejection) => return Ok(rejection.into_response()),
         };
-    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
+    validate_assignees(&relationship, &request)?;
     CoachingRelationshipApi::ensure_assignees_are_members(
         app_state.db_conn_ref(),
         &relationship,
@@ -175,7 +163,7 @@ pub async fn read(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Action not found"),
         (status = 409, description = "An added assignee is no longer a member of the organization; `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 422, description = "Unprocessable Entity"),
+        (status = 422, description = "An assignee outside the relationship, or a `goal_id` that doesn't exist or belongs to another relationship"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
@@ -197,12 +185,12 @@ pub async fn update(
     let id = action.id;
     debug!("PUT Update Action with id: {id}");
 
-    validate_links(app_state.db_conn_ref(), &relationship, &request).await?;
+    validate_assignees(&relationship, &request)?;
 
-    let reassignment = request.assignee_ids.map(|assignee_ids| Reassignment {
+    let edit = Edit {
         relationship: &relationship,
-        assignee_ids,
-    });
+        assignee_ids: request.assignee_ids,
+    };
     let action = ActionApi::update_with_assignees(
         app_state.db_conn_ref(),
         app_state.event_publisher.as_ref(),
@@ -210,7 +198,7 @@ pub async fn update(
         id,
         request.action,
         &user,
-        reassignment,
+        edit,
     )
     .await?;
 

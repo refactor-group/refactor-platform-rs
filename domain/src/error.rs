@@ -151,6 +151,14 @@ impl Error {
         }
     }
 
+    /// Whether this is the 404 for a record that does not exist.
+    pub(crate) fn is_not_found(&self) -> bool {
+        matches!(
+            self.error_kind,
+            DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound))
+        )
+    }
+
     /// A request that cannot apply as things stand, answered with a 409 carrying
     /// machine-readable `details`.
     pub(crate) fn conflict(message: impl Into<String>, details: serde_json::Value) -> Self {

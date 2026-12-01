@@ -10,6 +10,7 @@ use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait
 use serde_json::json;
 
 use super::*;
+use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::events::{DomainEvent, EventHandler};
 use crate::test_utils::jobs::job_context;
 use crate::test_utils::sqlite::{database, seed_transcription, within_time_limit};

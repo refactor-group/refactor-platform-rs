@@ -543,20 +543,40 @@ async fn adding_a_coachee_who_left_as_an_assignee_is_refused() {
 
 /// ACT-40
 #[tokio::test]
-async fn a_goal_from_another_relationship_is_refused() {
+async fn a_goal_from_another_relationship_is_refused_like_an_unknown_one() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (s1, g2) = (app.fixture.s1, app.fixture.g2);
         let content = session_content(app.db(), s1).await;
-        let mut body = action(s1, &[]);
-        body["goal_id"] = json!(g2);
 
-        let (status, _) = app
-            .expect(Caller::Coach, Method::POST, "/actions", Some(body))
-            .await;
+        let a1 = app.fixture.a1;
+        let a1_before = action_snapshot(&app, a1).await;
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(session_content(app.db(), s1).await, content);
+        for (method, path) in [
+            (Method::POST, "/actions".to_string()),
+            (Method::PUT, format!("/actions/{a1}")),
+        ] {
+            let mut replies = Vec::new();
+            for goal in [g2, Id::new_v4()] {
+                let mut body = action(s1, &[]);
+                body["goal_id"] = json!(goal);
+                let reply = app
+                    .send(Caller::Coach, method.clone(), &path, Some(body))
+                    .await;
+                assert_eq!(
+                    session_content(app.db(), s1).await,
+                    content,
+                    "{method} {goal}"
+                );
+                replies.push((reply.status, reply.bytes));
+            }
+            assert_eq!(replies[0].0, StatusCode::UNPROCESSABLE_ENTITY, "{method}");
+            assert_eq!(
+                replies[0], replies[1],
+                "{method}: another relationship's goal is refused like an unknown one"
+            );
+        }
+        assert_eq!(action_snapshot(&app, a1).await, a1_before);
     })
     .await;
 }

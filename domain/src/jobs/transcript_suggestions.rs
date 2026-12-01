@@ -17,7 +17,7 @@ use log::*;
 use meeting_ai::traits::analysis;
 use service::config::Config;
 
-use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::gateway::assembly_ai::llm_gateway;
 use crate::jobs::{Context, FirstRun, Job, Outcome};
@@ -174,10 +174,7 @@ fn should_retry(error: &RunError) -> bool {
             meeting_ai::Error::Authentication(_) | meeting_ai::Error::Configuration(_)
         ),
         RunError::Verification(_) => true,
-        RunError::Domain(e) => {
-            e.error_kind
-                != DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound))
-        }
+        RunError::Domain(e) => !e.is_not_found(),
     }
 }
 

@@ -5,6 +5,7 @@ use crate::coaching_session;
 use crate::emails::AssignmentNotice;
 use crate::error::{reason, Error};
 use crate::events::{DomainEvent, EventPublisher};
+use crate::goal;
 use crate::{users, Id};
 use entity_api::query::{IntoQueryFilterMap, QuerySort};
 use entity_api::status::Status;
@@ -146,6 +147,7 @@ pub async fn create_with_assignees(
     assigner: &users::Model,
     assignee_ids: Option<Vec<Id>>,
 ) -> Result<ActionWithAssignees, Error> {
+    goal::ensure_in_relationship(db, action_model.goal_id, relationship.id).await?;
     let notice = AssignmentNotice::of(
         db,
         config,
@@ -176,15 +178,15 @@ pub async fn create_with_assignees(
     Ok(action)
 }
 
-/// A new assignee list for an action of `relationship`.
-pub struct Reassignment<'a> {
+/// The relationship an updated action belongs to, and its new assignee list when it gets one.
+pub struct Edit<'a> {
     pub relationship: &'a coaching_relationships::Model,
-    pub assignee_ids: Vec<Id>,
+    pub assignee_ids: Option<Vec<Id>>,
 }
 
-/// Updates an action, and its assignees when `reassignment` is given, as `assigner`; writes
-/// the assignment email of each assignee it adds in the same transaction, and publishes
-/// `ActionUpdated`.
+/// Updates an action of `edit`'s relationship, and its assignees when `edit` gives a list, as
+/// `assigner`; writes the assignment email of each assignee it adds in the same transaction,
+/// and publishes `ActionUpdated`.
 pub async fn update_with_assignees(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -192,36 +194,26 @@ pub async fn update_with_assignees(
     id: Id,
     model: Model,
     assigner: &users::Model,
-    reassignment: Option<Reassignment<'_>>,
+    edit: Edit<'_>,
 ) -> Result<ActionWithAssignees, Error> {
+    goal::ensure_in_relationship(db, model.goal_id, edit.relationship.id).await?;
     // Loaded for every requested assignee: who was added is known only under the row lock.
-    let notice = match &reassignment {
-        Some(change) => {
-            AssignmentNotice::of(
-                db,
-                config,
-                change.relationship,
-                model.goal_id,
-                &change.assignee_ids,
-            )
-            .await
+    let notice = match &edit.assignee_ids {
+        Some(assignee_ids) => {
+            AssignmentNotice::of(db, config, edit.relationship, model.goal_id, assignee_ids).await
         }
         None => None,
     };
 
-    let relationship = reassignment.as_ref().map(|change| change.relationship);
+    let reassigned = edit.assignee_ids.is_some();
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (action, previous) = entity_api::action::update_with_assignees(
-        &txn,
-        id,
-        model,
-        reassignment.map(|change| change.assignee_ids),
-    )
-    .await?;
+    let (action, previous) =
+        entity_api::action::update_with_assignees(&txn, id, model, edit.assignee_ids).await?;
     // Who was added is decided from the assignees read under the row lock.
     let added = action.added_assignees(&previous);
-    if let Some(relationship) = relationship {
-        coaching_relationship::ensure_assignees_are_members(&txn, relationship, &added).await?;
+    if reassigned {
+        coaching_relationship::ensure_assignees_are_members(&txn, edit.relationship, &added)
+            .await?;
     }
     AssignmentNotice::enqueue(notice.as_ref(), &txn, &action.action, &added, assigner.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;

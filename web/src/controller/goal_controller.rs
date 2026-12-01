@@ -13,7 +13,6 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use domain::coaching_session as CoachingSessionApi;
 use domain::goal as GoalApi;
 use domain::goal_progress as GoalProgressApi;
 use domain::goals::Model;
@@ -63,10 +62,10 @@ pub async fn coaching_sessions_by_goal(
     request_body = domain::goals::Model,
     responses(
         (status = 201, description = "Successfully Created a New Goal", body = domain::goals::Model),
-        (status= 422, description = "Unprocessable Entity"),
+        (status= 422, description = "Invalid goal, or the created-in session doesn't exist or belongs to another relationship"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Coaching relationship or created-in session not found"),
+        (status = 404, description = "Coaching relationship not found"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
@@ -88,17 +87,6 @@ pub async fn create(
         authorize_relationship(&app_state, &user, goal_model.coaching_relationship_id).await
     {
         return Ok(rejection.into_response());
-    }
-
-    if let Some(session_id) = goal_model.created_in_session_id {
-        let (found, relationship) =
-            CoachingSessionApi::find_live_or_cancelled(app_state.db_conn_ref(), session_id).await?;
-        if relationship.id != goal_model.coaching_relationship_id {
-            return Err(Error::validation(
-                "created_in_session_id must name a session of the goal's relationship.",
-            ));
-        }
-        found.live()?;
     }
 
     let goal = GoalApi::create(

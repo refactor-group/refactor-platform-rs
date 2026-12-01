@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use crate::controller::ApiResponse;
 use crate::error::WebErrorKind;
 use crate::extractors::{
-    authenticated_user::AuthenticatedUser,
-    coaching_session_access::{CoachingSessionAccess, CoachingSessionContextAccess},
+    authenticated_user::AuthenticatedUser, coaching_session_access::CoachingSessionAccess,
     coaching_session_goal_access::CoachingSessionGoalBatchAccess,
     compare_api_version::CompareApiVersion,
 };
@@ -34,9 +33,9 @@ use log::*;
         (status = 201, description = "Successfully linked goal to session", body = domain::coaching_sessions_goals::Model),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Coaching session or goal not found"),
+        (status = 404, description = "Coaching session not found"),
         (status = 409, description = "Goal already linked to session"),
-        (status = 422, description = "Unprocessable Entity"),
+        (status = 422, description = "The goal doesn't exist or belongs to another relationship, or another invalid request"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
@@ -47,7 +46,7 @@ use log::*;
 )]
 pub async fn create(
     CompareApiVersion(_v): CompareApiVersion,
-    CoachingSessionContextAccess(session, relationship): CoachingSessionContextAccess,
+    CoachingSessionAccess(session): CoachingSessionAccess,
     State(app_state): State<AppState>,
     Json(params): Json<LinkParams>,
 ) -> Result<impl IntoResponse, Error> {
@@ -56,13 +55,6 @@ pub async fn create(
         "POST Link goal {} to session {}",
         params.goal_id, coaching_session_id
     );
-
-    let goal = GoalApi::find_by_id(app_state.db_conn_ref(), params.goal_id).await?;
-    if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::validation(
-            "goal_id must name a goal of the session's relationship.",
-        ));
-    }
 
     let link = GoalApi::link_to_coaching_session(
         app_state.db_conn_ref(),

@@ -28,6 +28,15 @@ pub async fn create(
     user_id: Id,
 ) -> Result<Model, Error> {
     let created_in_session_id = goal_model.created_in_session_id;
+    if let Some(session_id) = created_in_session_id {
+        crate::coaching_session::find_live_or_cancelled_in(
+            db,
+            session_id,
+            goal_model.coaching_relationship_id,
+        )
+        .await?
+        .live()?;
+    }
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
 
     let created = async {
@@ -199,11 +208,31 @@ where
     Ok(goals)
 }
 
+/// Refuses goal `goal_id`, named in a request's body, unless it belongs to relationship
+/// `relationship_id`: one that doesn't exist and one of another relationship get the same 422.
+/// No goal is nothing to check.
+pub(crate) async fn ensure_in_relationship(
+    db: &DatabaseConnection,
+    goal_id: Option<Id>,
+    relationship_id: Id,
+) -> Result<(), Error> {
+    let Some(goal_id) = goal_id else {
+        return Ok(());
+    };
+    crate::coaching_relationship::within(
+        find_by_id(db, goal_id).await.map_err(Error::from),
+        |goal| goal.coaching_relationship_id,
+        relationship_id,
+        "The goal is not in this coaching relationship.",
+    )
+    .map(|_| ())
+}
+
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod integration_tests {
     use super::*;
-    use crate::test_utils::mock::both_participants_are_members;
+    use crate::test_utils::mock::{both_participants_are_members, session_in};
     use entity_api::coaching_sessions_goals;
     use entity_api::status::Status;
     use events::EventPublisher;
@@ -341,7 +370,9 @@ mod integration_tests {
             ..new_goal.clone()
         };
 
-        // Mock sequence (inside txn):
+        // Mock sequence, before the txn:
+        //   0. the created-in session with its relationship, checked to be the goal's
+        // Inside the txn:
         //   1. goal save (INSERT into goals)
         //   2. coaching_session_goal::create — goal lookup (SELECT goals by id)
         //   3. coaching_session_goal::create — duplicate-link check (SELECT, empty)
@@ -352,6 +383,10 @@ mod integration_tests {
         //   7. relationship lookup
         //   8. membership filter
         let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results(vec![vec![(
+                session_in(session_id, relationship_id),
+                Some(relationship.clone()),
+            )]])
             .append_query_results(vec![vec![new_goal.clone()]])
             .append_query_results(vec![vec![new_goal.clone()]])
             .append_query_results(vec![Vec::<coaching_sessions_goals::Model>::new()])
