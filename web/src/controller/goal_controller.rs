@@ -13,7 +13,6 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use domain::coaching_session as CoachingSessionApi;
 use domain::goal as GoalApi;
 use domain::goal_progress as GoalProgressApi;
 use domain::goals::Model;
@@ -88,16 +87,6 @@ pub async fn create(
         authorize_relationship(&app_state, &user, goal_model.coaching_relationship_id).await
     {
         return Ok(rejection.into_response());
-    }
-
-    if let Some(session_id) = goal_model.created_in_session_id {
-        CoachingSessionApi::find_live_or_cancelled_in(
-            app_state.db_conn_ref(),
-            session_id,
-            goal_model.coaching_relationship_id,
-        )
-        .await?
-        .live()?;
     }
 
     let goal = GoalApi::create(

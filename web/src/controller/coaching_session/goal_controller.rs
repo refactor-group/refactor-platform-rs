@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use crate::controller::ApiResponse;
 use crate::error::WebErrorKind;
 use crate::extractors::{
-    authenticated_user::AuthenticatedUser,
-    coaching_session_access::{CoachingSessionAccess, CoachingSessionContextAccess},
+    authenticated_user::AuthenticatedUser, coaching_session_access::CoachingSessionAccess,
     coaching_session_goal_access::CoachingSessionGoalBatchAccess,
     compare_api_version::CompareApiVersion,
 };
@@ -47,7 +46,7 @@ use log::*;
 )]
 pub async fn create(
     CompareApiVersion(_v): CompareApiVersion,
-    CoachingSessionContextAccess(session, relationship): CoachingSessionContextAccess,
+    CoachingSessionAccess(session): CoachingSessionAccess,
     State(app_state): State<AppState>,
     Json(params): Json<LinkParams>,
 ) -> Result<impl IntoResponse, Error> {
@@ -56,8 +55,6 @@ pub async fn create(
         "POST Link goal {} to session {}",
         params.goal_id, coaching_session_id
     );
-
-    GoalApi::find_in_relationship(app_state.db_conn_ref(), params.goal_id, relationship.id).await?;
 
     let link = GoalApi::link_to_coaching_session(
         app_state.db_conn_ref(),

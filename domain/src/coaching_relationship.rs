@@ -320,20 +320,18 @@ fn not_a_member(message: &str, reason: &str, organization_id: Id, user_id: Id) -
     )
 }
 
-/// `found`, a record a request's body names, with the relationship it belongs to, if that is
-/// `relationship_id`. One that doesn't exist and one of another relationship are both refused
-/// with `refusal` as invalid (422), so the answer never reveals which.
+/// `found`, a record a request's body names, if `owner` says it belongs to `relationship_id`.
+/// One that doesn't exist and one of another relationship get the same refusal, a 422 carrying
+/// `refusal`; any other error passes through.
 pub(crate) fn within<T>(
-    found: Result<(T, Id), Error>,
+    found: Result<T, Error>,
+    owner: impl FnOnce(&T) -> Id,
     relationship_id: Id,
     refusal: &'static str,
 ) -> Result<T, Error> {
     match found {
-        Ok((record, owner)) if owner == relationship_id => Ok(record),
-        Ok((_, owner)) => {
-            log::warn!("{refusal} It belongs to {owner}, not {relationship_id}");
-            Err(Error::validation(refusal))
-        }
+        Ok(record) if owner(&record) == relationship_id => Ok(record),
+        Ok(_) => Err(Error::validation(refusal)),
         Err(e) if e.is_not_found() => Err(Error::validation(refusal)),
         Err(e) => Err(e),
     }
@@ -357,6 +355,18 @@ mod tests {
 
     use super::*;
     use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
+
+    /// A failure other than a missing record, such as a lost connection, is not turned into
+    /// the 422, so a client can still tell it apart and retry.
+    #[test]
+    fn within_passes_on_an_error_other_than_a_missing_record() {
+        let refused = within::<Id>(Err(Error::forbidden()), |id| *id, Id::new_v4(), "Not here.")
+            .expect_err("refused");
+        assert!(matches!(
+            refused.error_kind,
+            DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Forbidden))
+        ));
+    }
 
     fn relationship() -> Model {
         let now = chrono::Utc::now();

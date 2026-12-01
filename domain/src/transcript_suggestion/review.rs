@@ -338,7 +338,12 @@ pub async fn accept_action(
         Some(edits) => revise(edits.onto(&stored), &stored, people_of(&relationship))?,
         None => stored.action,
     };
-    check_goal(db, &session, proposed.action.goal_id).await?;
+    goal::ensure_in_relationship(
+        db,
+        proposed.action.goal_id,
+        session.coaching_relationship_id,
+    )
+    .await?;
     ensure_assignees_are_members(db, &relationship, &proposed.assignee_ids).await?;
 
     let due_by = match proposed.action.due_by {
@@ -584,20 +589,6 @@ fn people_of(relationship: &coaching_relationships::Model) -> People {
         coach_id: relationship.coach_id,
         coachee_id: relationship.coachee_id,
     }
-}
-
-/// Rejects a goal outside the session's coaching relationship; a missing goal is rejected alike.
-async fn check_goal(
-    db: &DatabaseConnection,
-    session: &coaching_sessions::Model,
-    goal_id: Option<Id>,
-) -> Result<(), Error> {
-    let Some(goal_id) = goal_id else {
-        return Ok(());
-    };
-    goal::find_in_relationship(db, goal_id, session.coaching_relationship_id)
-        .await
-        .map(|_| ())
 }
 
 /// The action `edits` describe on top of `stored`, with a trimmed body and no repeated assignee.

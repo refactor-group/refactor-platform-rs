@@ -34,6 +34,7 @@ pub async fn link_to_coaching_session(
     let (found, relationship) =
         crate::coaching_session::find_live_or_cancelled(db, coaching_session_id).await?;
     found.live()?;
+    crate::goal::ensure_in_relationship(db, Some(goal_id), relationship.id).await?;
     let notify_user_ids =
         entity_api::coaching_relationship::notify_member_ids(db, &relationship).await?;
 
@@ -227,9 +228,8 @@ mod sqlite_tests;
 mod integration_tests {
     use super::*;
     use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
-    use crate::test_utils::mock::{both_participants_are_members, recording_publisher};
+    use crate::test_utils::mock::{both_participants_are_members, recording_publisher, session_in};
     use entity_api::coaching_relationships;
-    use entity_api::coaching_sessions;
     use entity_api::status::Status;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
 
@@ -265,28 +265,6 @@ mod integration_tests {
         }
     }
 
-    fn build_session(id: Id, relationship_id: Id) -> coaching_sessions::Model {
-        let now = chrono::Utc::now();
-        coaching_sessions::Model {
-            id,
-            coaching_relationship_id: relationship_id,
-            coaching_session_series_id: None,
-            ical_sequence: 0,
-            ical_recurrence_id: None,
-            collab_document_name: None,
-            date: now.naive_utc(),
-            duration_minutes: crate::duration::Duration::default_minutes(),
-            title: None,
-            meeting_url: None,
-            provider: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: Some(now.into()),
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
-        }
-    }
-
     fn build_link(session_id: Id, goal_id: Id) -> coaching_sessions_goals::Model {
         let now = chrono::Utc::now().fixed_offset();
         coaching_sessions_goals::Model {
@@ -317,18 +295,21 @@ mod integration_tests {
         // Mock sequence (relationship lookup now runs FIRST, before the txn opens,
         // so a missing session fails fast without any writes):
         //   1. find_by_id_with_coaching_relationship — JOIN returning (session, relationship)
-        //   2. organization-membership filter on the notify set
+        //   2. SELECT goal by id, checked to be in that relationship
+        //   3. organization-membership filter on the notify set
         // Then inside the txn opened by link_to_coaching_session:
-        //   3. SELECT goal by id (entity_api::coaching_session_goal::create)
-        //   4. SELECT existing link (duplicate-check, returns empty)
-        //   5. SELECT in-progress goals on relationship (cap check, returns empty)
-        //   6. INSERT into coaching_sessions_goals (the new link row)
-        //   7. UPDATE goals (auto-promotion to InProgress)
+        //   4. SELECT goal by id (entity_api::coaching_session_goal::create)
+        //   5. SELECT existing link (duplicate-check, returns empty)
+        //   6. SELECT in-progress goals on relationship (cap check, returns empty)
+        //   7. INSERT into coaching_sessions_goals (the new link row)
+        //   8. UPDATE goals (auto-promotion to InProgress)
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![(
-                build_session(new_session_id, relationship_id),
+                session_in(new_session_id, relationship_id),
                 Some(relationship.clone()),
             )]])
+            // the goal, checked to be in the session's relationship
+            .append_query_results(vec![vec![goal.clone()]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![goal.clone()]])
             .append_query_results(vec![Vec::<coaching_sessions_goals::Model>::new()])
@@ -409,9 +390,11 @@ mod integration_tests {
         //   5. INSERT into coaching_sessions_goals
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![(
-                build_session(new_session_id, relationship_id),
+                session_in(new_session_id, relationship_id),
                 Some(relationship.clone()),
             )]])
+            // the goal, checked to be in the session's relationship
+            .append_query_results(vec![vec![goal.clone()]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![goal.clone()]])
             .append_query_results(vec![Vec::<coaching_sessions_goals::Model>::new()])
@@ -455,9 +438,11 @@ mod integration_tests {
         // No further queries — error returns before INSERT.
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![(
-                build_session(new_session_id, relationship_id),
+                session_in(new_session_id, relationship_id),
                 Some(relationship.clone()),
             )]])
+            // the goal, checked to be in the session's relationship
+            .append_query_results(vec![vec![goal.clone()]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![goal.clone()]])
             .append_query_results(vec![vec![existing_link]])
@@ -502,9 +487,11 @@ mod integration_tests {
         // No further queries — error returns immediately.
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![(
-                build_session(new_session_id, relationship_id),
+                session_in(new_session_id, relationship_id),
                 Some(relationship.clone()),
             )]])
+            // the goal, checked to be in the session's relationship
+            .append_query_results(vec![vec![goal.clone()]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![goal.clone()]])
             .into_connection();
@@ -558,9 +545,11 @@ mod integration_tests {
         // No further queries — error returns before INSERT.
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![(
-                build_session(new_session_id, relationship_id),
+                session_in(new_session_id, relationship_id),
                 Some(relationship.clone()),
             )]])
+            // the goal, checked to be in the session's relationship
+            .append_query_results(vec![vec![goal.clone()]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![goal.clone()]])
             .append_query_results(vec![Vec::<coaching_sessions_goals::Model>::new()])

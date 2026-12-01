@@ -10,7 +10,7 @@ use mockito::{Matcher, Server, ServerGuard};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
-use crate::action::Reassignment;
+use crate::action::Edit;
 use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
@@ -1387,10 +1387,10 @@ async fn updating_an_action_writes_emails_only_for_the_assignees_it_adds() {
             created.action.id,
             created.action.clone(),
             &seeded.coach,
-            Some(Reassignment {
+            Edit {
                 relationship: &seeded.relationship,
-                assignee_ids: vec![seeded.coach.id, seeded.coachee.id],
-            }),
+                assignee_ids: Some(vec![seeded.coach.id, seeded.coachee.id]),
+            },
         )
         .await
         .expect("the action is updated");
@@ -1425,10 +1425,10 @@ async fn updating_an_action_with_the_assignees_it_has_writes_no_email() {
             created.action.id,
             created.action.clone(),
             &seeded.coach,
-            Some(Reassignment {
+            Edit {
                 relationship: &seeded.relationship,
-                assignee_ids: assignees.clone(),
-            }),
+                assignee_ids: Some(assignees.clone()),
+            },
         )
         .await
         .expect("the action is updated");

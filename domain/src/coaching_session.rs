@@ -184,6 +184,22 @@ pub async fn find_live_or_cancelled(
     })
 }
 
+/// Session `id`, live or deleted, named in a request's body, if it belongs to relationship
+/// `relationship_id`. One that doesn't exist and one of another relationship get the same 422.
+pub(crate) async fn find_live_or_cancelled_in(
+    db: &DatabaseConnection,
+    id: Id,
+    relationship_id: Id,
+) -> Result<FoundSession, Error> {
+    crate::coaching_relationship::within(
+        find_live_or_cancelled(db, id).await,
+        |(_, relationship)| relationship.id,
+        relationship_id,
+        "The session is not in this coaching relationship.",
+    )
+    .map(|(found, _)| found)
+}
+
 /// The sessions among `ids`, live or deleted, each with its relationship, in two queries at
 /// most. Ids never scheduled are left out.
 pub async fn find_many_live_or_cancelled(
@@ -1387,22 +1403,6 @@ fn generate_document_name(
     unique_id: Id,
 ) -> String {
     format!("{organization_slug}.{relationship_slug}.{unique_id}-v0")
-}
-
-/// Session `id`, live or deleted, named in a request's body, if it belongs to relationship
-/// `relationship_id`. One that doesn't exist and one of another relationship are refused alike
-/// with a 422.
-pub async fn find_live_or_cancelled_in(
-    db: &DatabaseConnection,
-    id: Id,
-    relationship_id: Id,
-) -> Result<FoundSession, Error> {
-    let found = find_live_or_cancelled(db, id).await;
-    crate::coaching_relationship::within(
-        found.map(|(session, relationship)| (session, relationship.id)),
-        relationship_id,
-        "The session is not in this coaching relationship.",
-    )
 }
 
 #[cfg(test)]
