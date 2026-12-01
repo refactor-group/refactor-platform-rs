@@ -23,4 +23,4 @@ pub use document::{ConnectionId, Document};
 pub use protocol::{Body, Frame, ProtocolError};
 pub use registry::DocumentRegistry;
 pub use storage::{MemoryStorage, PostgresStorage, Storage, StorageError};
-pub use ws::{build_router, serve, AppState, ServeError};
+pub use ws::{build_router, serve, serve_until, AppState, ServeError};

@@ -6,21 +6,24 @@
 //! These tests boot the real router on an ephemeral port and speak the wire protocol over a
 //! real socket with real HS256 tokens.
 
-use std::future::IntoFuture;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use docs_collab_server::storage::StorageError;
 use docs_collab_server::{
-    build_router, AppState, Body, DocumentRegistry, Frame, JwtAuthenticator, MemoryStorage, Storage,
+    serve_until, AppState, Body, DocumentRegistry, Frame, JwtAuthenticator, MemoryStorage,
+    ServeError, Storage,
 };
 use futures_util::{SinkExt, StreamExt};
 use jsonwebtoken::{encode, EncodingKey, Header};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -67,16 +70,58 @@ fn mint() -> String {
     .expect("mint test token")
 }
 
-/// In-process server with the storage behind it. Holds the shutdown sender so the
-/// per-connection actors stay up.
+/// In-process server with the storage behind it. It runs until `stop` is sent or dropped.
 struct TestServer {
     addr: std::net::SocketAddr,
     storage: Arc<dyn Storage>,
-    _shutdown: watch::Sender<bool>,
+    stop: oneshot::Sender<()>,
+    stopped: JoinHandle<Result<(), ServeError>>,
+}
+
+impl TestServer {
+    /// Shuts the server down the way a signal does, returning once it has stopped.
+    async fn shut_down(self) -> Result<(), ServeError> {
+        let _ = self.stop.send(());
+        self.stopped.await.expect("server task")
+    }
+}
+
+/// Memory storage that fails its next `failures` stores.
+struct FlakyStorage {
+    inner: MemoryStorage,
+    failures: AtomicUsize,
+}
+
+#[async_trait]
+impl Storage for FlakyStorage {
+    async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.fetch(name).await
+    }
+
+    async fn store(&self, name: &str, state: &[u8]) -> Result<(), StorageError> {
+        match self
+            .failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        {
+            Ok(_) => Err(StorageError::Backend("store failed".into())),
+            Err(_) => self.inner.store(name, state).await,
+        }
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), StorageError> {
+        self.inner.delete(name).await
+    }
+
+    async fn ping(&self) -> Result<(), StorageError> {
+        self.inner.ping().await
+    }
 }
 
 async fn start_server() -> TestServer {
-    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
+    start_server_with(Arc::new(MemoryStorage::new())).await
+}
+
+async fn start_server_with(storage: Arc<dyn Storage>) -> TestServer {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let state = AppState::new(
         DocumentRegistry::new(storage.clone()),
@@ -89,11 +134,15 @@ async fn start_server() -> TestServer {
         .await
         .expect("bind ephemeral port");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(axum::serve(listener, build_router(state)).into_future());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let stopped = tokio::spawn(serve_until(listener, state, shutdown_tx, async {
+        let _ = stopped.await;
+    }));
     TestServer {
         addr,
         storage,
-        _shutdown: shutdown_tx,
+        stop,
+        stopped,
     }
 }
 
@@ -333,6 +382,26 @@ async fn the_last_editor_leaving_saves_its_edits() {
     })
     .await;
     assert_eq!(stored.as_deref().ok(), Some("notes"));
+}
+
+/// Shutdown returns only after an open editor's save lands, retries included.
+#[tokio::test]
+async fn shutdown_waits_for_each_editor_to_save() {
+    let server = start_server_with(Arc::new(FlakyStorage {
+        inner: MemoryStorage::new(),
+        failures: AtomicUsize::new(2),
+    }))
+    .await;
+    let storage = server.storage.clone();
+    let _editor = open_and_write(&server, "notes").await;
+
+    server.shut_down().await.expect("clean shutdown");
+
+    let stored = storage.fetch(DOC).await.expect("fetch");
+    assert!(
+        stored.is_some(),
+        "the edits are saved before shutdown returns"
+    );
 }
 
 /// A document only opened is empty: the conditional delete removes it and tells the editor.
