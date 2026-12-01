@@ -33,6 +33,12 @@ async fn open_counted() -> (Arc<CountingStorage>, Arc<Document>) {
     (storage, doc)
 }
 
+/// Moves time past one window and lets the persist task run.
+async fn settle() {
+    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn update_observe_subscription_outlives_first_callback() {
     let (storage, doc) = open_counted().await;
@@ -41,8 +47,7 @@ async fn update_observe_subscription_outlives_first_callback() {
     // handle()), so persistence can only fire through the retained observer.
     for _ in 0..2 {
         type_into(&doc, "x");
-        tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
-        tokio::task::yield_now().await;
+        settle().await;
     }
 
     assert_eq!(
@@ -99,10 +104,8 @@ async fn debounced_writes_coalesce_a_burst() {
         "writes inside the debounce window must not flush"
     );
 
-    // Advance past the window from the last update; debounce must fire exactly once.
-    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
-    // Yield so the spawned debounce task gets a chance to run after the timer.
-    tokio::task::yield_now().await;
+    // Past the window from the last update, the debounce must fire exactly once.
+    settle().await;
 
     assert_eq!(
         storage.stores(),
@@ -141,8 +144,7 @@ async fn a_failed_debounced_save_is_retried() {
     type_into(&doc, "x");
 
     for _ in 0..2 {
-        tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
-        tokio::task::yield_now().await;
+        settle().await;
     }
 
     assert!(storage.fetch("d").await.expect("fetch").is_some());
@@ -156,8 +158,7 @@ async fn leaving_waits_for_a_save_in_flight() {
     let (id, _rx) = doc.join();
     storage.held.store(true, Ordering::SeqCst);
     type_into(&doc, "x");
-    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
-    tokio::task::yield_now().await;
+    settle().await;
 
     let leaving = doc.leave(id);
     tokio::pin!(leaving);
