@@ -63,7 +63,26 @@ pub struct AppState {
     /// actors `select!` on it so an idle WS loop wakes promptly on Ctrl-C.
     pub shutdown: watch::Receiver<bool>,
     /// Every connection actor, so shutdown can wait for each to save what it leaves.
-    pub connections: TaskTracker,
+    connections: TaskTracker,
+}
+
+impl AppState {
+    pub fn new(
+        registry: Arc<DocumentRegistry>,
+        storage: Arc<dyn Storage>,
+        authenticator: Arc<dyn Authenticator>,
+        management_auth_key: Arc<str>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            registry,
+            storage,
+            authenticator,
+            management_auth_key,
+            shutdown,
+            connections: TaskTracker::new(),
+        }
+    }
 }
 
 /// Fatal startup or runtime error from `serve`. Connection-level errors are
@@ -87,8 +106,8 @@ pub enum ServeError {
 /// Boot the server from a fully-resolved `Config`. Refuses to start if either
 /// shared secret is absent (an empty fallback would silently accept every token
 /// and every management call). Installs Ctrl-C as the graceful-shutdown signal
-/// and runs a final `flush_all` so debounced writes still in-flight at shutdown
-/// land in storage before exit.
+/// and, at shutdown, waits for each connection to save what it leaves, then runs
+/// `flush_all` as a backstop.
 pub async fn serve(config: Config) -> Result<(), ServeError> {
     let jwt_key = config
         .jwt_signing_key()
@@ -116,14 +135,13 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let state = AppState {
-        registry: registry.clone(),
+    let state = AppState::new(
+        registry.clone(),
         storage,
         authenticator,
-        management_auth_key: Arc::from(mgmt_key),
-        shutdown: shutdown_rx,
-        connections: TaskTracker::new(),
-    };
+        Arc::from(mgmt_key),
+        shutdown_rx,
+    );
     let connections = state.connections.clone();
 
     let router = build_router(state);
