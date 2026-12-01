@@ -209,8 +209,8 @@ cargo test -p docs-collab-server
   rejected). Backs Phase 4 step 13.
 - `tests/document_sync.rs`: two-client convergence and
   `persistence_survives_evict_and_reload`. Backs Phases 2 and 3.
-- `tests/document_delete.rs`: `the_last_editor_leaving_saves_its_edits`. Backs
-  Phase 3.
+- `tests/document_delete.rs`: `the_last_editor_leaving_saves_its_edits` and
+  `shutdown_waits_for_each_editor_to_save`. Backs Phases 3 and 7.
 - `src/registry_tests.rs`: `flush_all_flushes_every_live_document`, evict and
   concurrent-load invariants. Backs Phases 3 and 7.
 - `src/document_tests.rs`: `sync_step1_reflects_current_state`, debounce

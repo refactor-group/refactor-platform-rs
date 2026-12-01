@@ -7,6 +7,7 @@
 //! authenticates, matching the reference Hocuspocus server.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -136,15 +137,12 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let state = AppState::new(
-        registry.clone(),
+        registry,
         storage,
         authenticator,
         Arc::from(mgmt_key),
         shutdown_rx,
     );
-    let connections = state.connections.clone();
-
-    let router = build_router(state);
     let addr = config.bind_addr().to_string();
     let listener = TcpListener::bind(&addr)
         .await
@@ -154,14 +152,28 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         })?;
     info!(addr = %addr, "docs-collab-server listening");
 
+    serve_until(listener, state, shutdown_tx, await_shutdown_signal()).await
+}
+
+/// Serve `state` on `listener` until `stop` resolves, then tell every connection through
+/// `shutdown` (the sender of `state.shutdown`), wait for each to save what it leaves, and
+/// save anything still loaded.
+pub async fn serve_until(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: watch::Sender<bool>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
+    let registry = state.registry.clone();
+    let connections = state.connections.clone();
     let shutdown_signal = async move {
-        await_shutdown_signal().await;
+        stop.await;
         // Wake per-connection actors. Errors here mean every receiver has
         // already dropped, which is harmless.
-        let _ = shutdown_tx.send(true);
+        let _ = shutdown.send(true);
     };
 
-    axum::serve(listener, router)
+    axum::serve(listener, build_router(state))
         .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(ServeError::Serve)?;
