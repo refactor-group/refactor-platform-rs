@@ -357,7 +357,7 @@ How to read the tables:
 | ACT-37 | POST /actions `{coaching_session_id: S3, assignee_ids: [REMOVED_ID]}` | COACH | 409 `assignee_not_a_member`, nothing written, no email | `web/src/controller/action_controller.rs:101`; `domain/src/coaching_relationship.rs:105` | [membership] `details: {reason, organization_id, user_id}` |
 | ACT-38 | PUT /actions/A6 editing the body, REMOVED still assigned | COACH | 200, A6 updated, no email | `web/src/controller/action_controller.rs:197` | [membership] Only newly added assignees are checked |
 | ACT-39 | PUT /actions/A7 adding REMOVED_ID as an assignee | COACH | 409 `assignee_not_a_member`, A7 unchanged, no email | `web/src/controller/action_controller.rs:197`; `domain/src/coaching_relationship.rs:117` | [membership] `details: {reason, organization_id, user_id}` |
-| ACT-40 | POST /actions `{coaching_session_id: S1, goal_id: G2}`, then an unknown goal_id | COACH | 404 for both, identical bodies; nothing written | `web/src/controller/action_controller.rs:61` | [tightened] G2 belongs to R2; an action's goal must be in its relationship, and another relationship's goal reads as unknown |
+| ACT-40 | POST /actions `{coaching_session_id: S1, goal_id: G2}`, then an unknown goal_id | COACH | 422 for both, identical bodies; nothing written | `web/src/controller/action_controller.rs:61` | [tightened] G2 belongs to R2; an action's goal must be in its relationship, and another relationship's goal is refused like an unknown one |
 | ACT-41 | GET /organizations/O1/coaching_relationships/actions | COACHEE, once they also coach MEMBER in a new O1 relationship R4 whose session holds one action each for COACHEE, MEMBER and nobody | 200, R1 [A2 A3], R2 [A5], R4 [all three] | `entity_api/src/action.rs:615`, `:497` | [rows] Visibility is decided per relationship: everything where the caller coaches, own or unassigned where they are the coachee |
 | ACT-42 | any actions route (`/actions`, `/users/{id}/actions`, the organization action lists) | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | |
 | ACT-43 | GET /users/{SUPER_ID}/actions (scope=sessions) | SUPER, once they also coach OUTSIDER in a new O2 relationship R5 whose session holds one action each for SUPER, OUTSIDER and nobody | 200, all three | `web/src/extractors/user_actions_access.rs:36`; `web/src/controller/user/action_controller.rs:88`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in. `scope=assigned`: SUPER's action |
@@ -383,7 +383,7 @@ How to read the tables:
 | GOAL-07 | DELETE /goals/G1 | COACH, COACHEE | 200, `{id}` | `web/src/extractors/goal_access.rs:45` | Either participant |
 | GOAL-08 | PUT, DELETE /goals/G1 | non-participants | 403 | `web/src/extractors/goal_access.rs:45` | |
 | GOAL-09 | GET /goals/G1/sessions | COACH, COACHEE | 200, S1 | `web/src/extractors/goal_access.rs:45` | [rows] |
-| GOAL-10 | POST /goals `{coaching_relationship_id: R1}` | COACH, COACHEE | 200 (201), new goal | `web/src/controller/goal_controller.rs:80` | [tightened] Non-participants: GOAL-25 |
+| GOAL-10 | POST /goals `{coaching_relationship_id: R1}` | COACH, COACHEE | 200 (201), new goal | `web/src/controller/goal_controller.rs:79` | [tightened] Non-participants: GOAL-25 |
 | GOAL-11 | GET /coaching_sessions/S1/goals | COACH, COACHEE | 200, G1 | `web/src/extractors/coaching_session_access.rs:193` | [rows] |
 | GOAL-12 | GET /coaching_sessions/S1/goals | non-participants | 403 | `web/src/extractors/coaching_session_access.rs:193` | |
 | GOAL-13 | POST /coaching_sessions/SR1-1/goals `{goal_id: G1}` (an R1 session G1 isn't linked to yet) | COACH, COACHEE | 200 (201), link | `web/src/controller/coaching_session/goal_controller.rs:48` | [tightened] Non-participants: GOAL-26 |
@@ -398,14 +398,14 @@ How to read the tables:
 | GOAL-22 | GET /users/{COACH_ID}/goals | COACH | 200, G1 | `web/src/extractors/user_self_access.rs:28` | [rows] goals the user created |
 | GOAL-23 | GET /users/{COACHEE_ID}/goals | COACHEE | 200, empty list | `web/src/extractors/user_self_access.rs:28` | [rows] COACHEE created no goal |
 | GOAL-24 | GET /users/{COACHEE_ID}/goals | COACH, MEMBER, ADMIN, SUPER | 403 | `web/src/extractors/user_self_access.rs:28` | Self only |
-| GOAL-25 | POST /goals `{coaching_relationship_id: R1}` | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403, nothing written | `web/src/controller/goal_controller.rs:89` | [tightened] Unknown relationship: 404. REMOVED on R3: 403 |
+| GOAL-25 | POST /goals `{coaching_relationship_id: R1}` | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403, nothing written | `web/src/controller/goal_controller.rs:88` | [tightened] Unknown relationship: 404. REMOVED on R3: 403 |
 | GOAL-26 | POST /coaching_sessions/S1/goals, DELETE /coaching_sessions/S1/goals/G1 | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403, links unchanged | `web/src/controller/coaching_session/goal_controller.rs:48`, `:95` | [tightened] REMOVED on S3: 403 |
-| GOAL-27 | POST /coaching_sessions/S1/goals `{goal_id: G2}`, then an unknown goal_id | COACH | 404 for both, identical bodies; nothing linked | `web/src/controller/coaching_session/goal_controller.rs:60` | [tightened] G2 belongs to R2; a goal links only to sessions in its own relationship, and another relationship's goal reads as unknown |
-| GOAL-28 | POST /goals `{coaching_relationship_id: R1, created_in_session_id: S2}`, then an unknown created_in_session_id | COACH | 404 for both, identical bodies; nothing written | `web/src/controller/goal_controller.rs:98` | [tightened] S2 is in R2; a new goal's created-in session must be in its relationship, and another relationship's session reads as unknown |
+| GOAL-27 | POST /coaching_sessions/S1/goals `{goal_id: G2}`, then an unknown goal_id | COACH | 422 for both, identical bodies; nothing linked | `web/src/controller/coaching_session/goal_controller.rs:60` | [tightened] G2 belongs to R2; a goal links only to sessions in its own relationship, and another relationship's goal is refused like an unknown one |
+| GOAL-28 | POST /goals `{coaching_relationship_id: R1, created_in_session_id: S2}`, then an unknown created_in_session_id | COACH | 422 for both, identical bodies; nothing written | `web/src/controller/goal_controller.rs:94` | [tightened] S2 is in R2; a new goal's created-in session must be in its relationship, and another relationship's session is refused like an unknown one |
 | GOAL-29 | PUT /goals/G1/status?value=on_hold | COACH, COACHEE | 200, G1 with status `OnHold` | `web/src/extractors/goal_access.rs:45` | |
 | GOAL-30 | GET /goals/G1/progress | COACH, COACHEE | 200, G1's progress: one linked session, no actions | `web/src/extractors/goal_access.rs:45` | |
 | GOAL-31 | PUT /goals/G1/status, GET /goals/G1/progress | non-participants | 403, G1 unchanged | `web/src/extractors/goal_access.rs:45` | Unknown goal: 404 |
-| GOAL-32 | POST /goals `{coaching_relationship_id: R1, created_in_session_id: S1}` | COACH | 200 (201), new goal linked to S1 | `web/src/controller/goal_controller.rs:94` | The allowed side of GOAL-28 |
+| GOAL-32 | POST /goals `{coaching_relationship_id: R1, created_in_session_id: S1}` | COACH | 200 (201), new goal linked to S1 | `web/src/controller/goal_controller.rs:93` | The allowed side of GOAL-28 |
 | GOAL-33 | any goal route (`/goals`, `/coaching_sessions/.../goals`, `/users/{id}/goals`, `goal_progress`) | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | |
 | GOAL-34 | GET /users/{REMOVED_ID}/goals, REMOVED having created a goal in R3 | REMOVED | 200, empty list | `web/src/extractors/user_self_access.rs:28`; `entity_api/src/goal.rs:38`; `entity_api/src/coaching_relationship.rs:426` | [membership] self list leaves out goals in R3 |
 | GOAL-35 | GET /users/{SUPER_ID}/goals | SUPER, once they also coach OUTSIDER in a new O2 relationship R5, SUPER having created a goal in R5 | 200, that goal | `web/src/extractors/user_self_access.rs:28`; `web/src/controller/user/goal_controller.rs:56`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in |
@@ -961,7 +961,7 @@ a frozen `domain` test, or by hand with the reason.
 | ACT-37 | `web/src/controller/action_controller_sqlite_tests.rs::assigning_a_coachee_who_left_is_refused` |
 | ACT-38 | `web/src/controller/action_controller_sqlite_tests.rs::a_coach_edits_an_action_still_assigned_to_a_coachee_who_left` |
 | ACT-39 | `web/src/controller/action_controller_sqlite_tests.rs::adding_a_coachee_who_left_as_an_assignee_is_refused` |
-| ACT-40 | `web/src/controller/action_controller_sqlite_tests.rs::a_goal_from_another_relationship_looks_like_an_unknown_goal` |
+| ACT-40 | `web/src/controller/action_controller_sqlite_tests.rs::a_goal_from_another_relationship_is_refused_like_an_unknown_one` |
 | ACT-41 | `web/src/controller/organization/coaching_relationship/actions_controller_sqlite_tests.rs::a_coachee_who_also_coaches_lists_each_relationship_by_their_role_in_it` |
 | ACT-42 | `web/src/controller/action_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_actions` |
 | ACT-43 | `web/src/controller/user/action_controller_sqlite_tests.rs::a_super_admin_lists_their_own_actions_in_an_org_they_hold_no_role_in` |
@@ -991,8 +991,8 @@ a frozen `domain` test, or by hand with the reason.
 | GOAL-24 | `web/src/controller/user/goal_controller_sqlite_tests.rs::only_the_user_lists_their_own_goals` |
 | GOAL-25 | `web/src/controller/goal_controller_sqlite_tests.rs::non_participants_cannot_create_a_goal_in_the_relationship` |
 | GOAL-26 | `web/src/controller/coaching_session/goal_controller_sqlite_tests.rs::non_participants_cannot_change_the_sessions_goal_links` |
-| GOAL-27 | `web/src/controller/coaching_session/goal_controller_sqlite_tests.rs::linking_a_goal_from_another_relationship_looks_like_an_unknown_goal` |
-| GOAL-28 | `web/src/controller/goal_controller_sqlite_tests.rs::a_created_in_session_from_another_relationship_looks_like_an_unknown_session` |
+| GOAL-27 | `web/src/controller/coaching_session/goal_controller_sqlite_tests.rs::linking_a_goal_from_another_relationship_is_refused_like_an_unknown_one` |
+| GOAL-28 | `web/src/controller/goal_controller_sqlite_tests.rs::a_created_in_session_from_another_relationship_is_refused_like_an_unknown_one` |
 | GOAL-29 | `web/src/controller/goal_controller_sqlite_tests.rs::participants_update_the_goal_status`; SQL shape (the enum cast) in `entity_api/src/goal.rs::tests::update_status_writes_the_sent_status_with_the_enum_cast` |
 | GOAL-30 | `web/src/controller/goal_controller_sqlite_tests.rs::participants_read_the_goals_progress` |
 | GOAL-31 | `web/src/controller/goal_controller_sqlite_tests.rs::non_participants_cannot_set_the_goal_status_or_read_its_progress` |

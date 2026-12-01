@@ -1,5 +1,4 @@
 use crate::controller::ApiResponse;
-use crate::error::WebErrorKind;
 use crate::extractors::{
     authenticated_user::AuthenticatedUser,
     coaching_relationship_access::{authorize_relationship, CoachingRelationshipQueryAccess},
@@ -64,10 +63,10 @@ pub async fn coaching_sessions_by_goal(
     request_body = domain::goals::Model,
     responses(
         (status = 201, description = "Successfully Created a New Goal", body = domain::goals::Model),
-        (status= 422, description = "Unprocessable Entity"),
+        (status= 422, description = "Invalid goal, or the created-in session doesn't exist or belongs to another relationship"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 404, description = "Coaching relationship not found, or the created-in session doesn't exist or belongs to another relationship"),
+        (status = 404, description = "Coaching relationship not found"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
@@ -92,17 +91,13 @@ pub async fn create(
     }
 
     if let Some(session_id) = goal_model.created_in_session_id {
-        let (found, relationship) =
-            CoachingSessionApi::find_live_or_cancelled(app_state.db_conn_ref(), session_id).await?;
-        // A session of another relationship is answered as one that doesn't exist.
-        if relationship.id != goal_model.coaching_relationship_id {
-            warn!(
-                "Session {session_id} is not in relationship {}; answering not found",
-                goal_model.coaching_relationship_id
-            );
-            return Err(Error::Web(WebErrorKind::NotFound));
-        }
-        found.live()?;
+        CoachingSessionApi::find_live_or_cancelled_in(
+            app_state.db_conn_ref(),
+            session_id,
+            goal_model.coaching_relationship_id,
+        )
+        .await?
+        .live()?;
     }
 
     let goal = GoalApi::create(

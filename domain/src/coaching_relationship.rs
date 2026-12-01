@@ -320,6 +320,25 @@ fn not_a_member(message: &str, reason: &str, organization_id: Id, user_id: Id) -
     )
 }
 
+/// `found`, a record a request's body names, with the relationship it belongs to, if that is
+/// `relationship_id`. One that doesn't exist and one of another relationship are both refused
+/// with `refusal` as invalid (422), so the answer never reveals which.
+pub(crate) fn within<T>(
+    found: Result<(T, Id), Error>,
+    relationship_id: Id,
+    refusal: &'static str,
+) -> Result<T, Error> {
+    match found {
+        Ok((record, owner)) if owner == relationship_id => Ok(record),
+        Ok((_, owner)) => {
+            log::warn!("{refusal} It belongs to {owner}, not {relationship_id}");
+            Err(Error::validation(refusal))
+        }
+        Err(e) if e.is_not_found() => Err(Error::validation(refusal)),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 #[path = "coaching_relationship_sqlite_tests.rs"]
 mod sqlite_tests;

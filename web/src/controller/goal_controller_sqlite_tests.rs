@@ -285,7 +285,7 @@ async fn non_participants_cannot_create_a_goal_in_the_relationship() {
 
 /// GOAL-28
 #[tokio::test]
-async fn a_created_in_session_from_another_relationship_looks_like_an_unknown_session() {
+async fn a_created_in_session_from_another_relationship_is_refused_like_an_unknown_one() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (r1, s2) = (app.fixture.r1, app.fixture.s2);
@@ -302,10 +302,10 @@ async fn a_created_in_session_from_another_relationship_looks_like_an_unknown_se
             replies.push((reply.status, reply.bytes));
         }
 
-        assert_eq!(replies[0].0, StatusCode::NOT_FOUND);
+        assert_eq!(replies[0].0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             replies[0], replies[1],
-            "another relationship's session reads as unknown"
+            "another relationship's session is refused like an unknown one"
         );
     })
     .await;
