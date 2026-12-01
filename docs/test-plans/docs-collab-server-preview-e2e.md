@@ -38,8 +38,9 @@ Key facts the checks rely on:
   documents. A document is provisioned on demand the first time a session's notes
   are opened.
 - **Persistence** is debounced write-behind: `PERSIST_DEBOUNCE_MS` (default 500)
-  coalesces a burst into one store, and steady editing still saves at least every
-  5 s. The last editor leaving a document saves what is
+  coalesces a burst into one store. Steady editing that never pauses saves within
+  5 s of its oldest unsaved edit (or the debounce, if longer), plus the store's own
+  time. The last editor leaving a document saves what is
   still waiting on the debounce, and a graceful shutdown waits for every connection
   to do so.
 

@@ -22,19 +22,26 @@ use yrs::{Text, Transact, WriteTxn};
 // tests/document_sync.rs::{two_clients_converge_via_document,
 // awareness_updates_fan_out_to_peers}.
 
-#[tokio::test(start_paused = true)]
-async fn update_observe_subscription_outlives_first_callback() {
+const WINDOW: Duration = Duration::from_millis(500);
+
+/// A document named "d" over counting storage, saving `WINDOW` after its last change.
+async fn open_counted() -> (Arc<CountingStorage>, Arc<Document>) {
     let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
+    let doc = Document::open_with_debounce("d".into(), storage.clone(), WINDOW)
         .await
         .expect("open");
+    (storage, doc)
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_observe_subscription_outlives_first_callback() {
+    let (storage, doc) = open_counted().await;
 
     // Two separate write+settle cycles. Mutate the inner Doc DIRECTLY (not via
     // handle()), so persistence can only fire through the retained observer.
     for _ in 0..2 {
         type_into(&doc, "x");
-        tokio::time::advance(window + Duration::from_millis(10)).await;
+        tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
     }
 
@@ -48,8 +55,7 @@ async fn update_observe_subscription_outlives_first_callback() {
 
 #[tokio::test]
 async fn sync_step1_reflects_current_state() {
-    let storage = Arc::new(CountingStorage::new());
-    let doc = Document::open("d".into(), storage).await.expect("open");
+    let (_storage, doc) = open_counted().await;
 
     // Fresh doc: its state vector encodes to the empty-vector sentinel.
     let Body::SyncStep1(sv_empty) = doc.sync_step1() else {
@@ -71,11 +77,7 @@ async fn sync_step1_reflects_current_state() {
 
 #[tokio::test(start_paused = true)]
 async fn debounced_writes_coalesce_a_burst() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
 
     let (id, _rx) = doc.join();
 
@@ -90,7 +92,7 @@ async fn debounced_writes_coalesce_a_burst() {
         tokio::time::advance(step).await;
     }
 
-    // The burst is well under `window`, so still zero stores.
+    // The burst is well under `WINDOW`, so still zero stores.
     assert_eq!(
         storage.stores(),
         0,
@@ -98,7 +100,7 @@ async fn debounced_writes_coalesce_a_burst() {
     );
 
     // Advance past the window from the last update; debounce must fire exactly once.
-    tokio::time::advance(window + Duration::from_millis(10)).await;
+    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
     // Yield so the spawned debounce task gets a chance to run after the timer.
     tokio::task::yield_now().await;
 
@@ -121,10 +123,7 @@ fn type_into(doc: &Document, s: &str) {
 /// after.
 #[tokio::test(start_paused = true)]
 async fn leaving_retries_a_failed_save() {
-    let storage = Arc::new(CountingStorage::new());
-    let doc = Document::open("d".into(), storage.clone())
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     let (id, _rx) = doc.join();
     type_into(&doc, "x");
 
@@ -137,16 +136,12 @@ async fn leaving_retries_a_failed_save() {
 /// A failed debounced save runs again after another window, with no new edit to prompt it.
 #[tokio::test(start_paused = true)]
 async fn a_failed_debounced_save_is_retried() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     storage.failures.store(1, Ordering::SeqCst);
     type_into(&doc, "x");
 
     for _ in 0..2 {
-        tokio::time::advance(window + Duration::from_millis(10)).await;
+        tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
     }
 
@@ -157,15 +152,11 @@ async fn a_failed_debounced_save_is_retried() {
 /// document after can't cut that save short.
 #[tokio::test(start_paused = true)]
 async fn leaving_waits_for_a_save_in_flight() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     let (id, _rx) = doc.join();
     storage.held.store(true, Ordering::SeqCst);
     type_into(&doc, "x");
-    tokio::time::advance(window + Duration::from_millis(10)).await;
+    tokio::time::advance(WINDOW + Duration::from_millis(10)).await;
     tokio::task::yield_now().await;
 
     let leaving = doc.leave(id);
@@ -178,18 +169,15 @@ async fn leaving_waits_for_a_save_in_flight() {
     assert!(storage.fetch("d").await.expect("fetch").is_some());
 }
 
-/// Steady editing that never pauses for a whole window still saves once the cap passes.
+/// Steady editing that never pauses for a whole window saves by the cap after its first
+/// unsaved edit, and again by the cap after the next.
 #[tokio::test(start_paused = true)]
 async fn steady_editing_saves_by_the_cap() {
-    let storage = Arc::new(CountingStorage::new());
-    let window = Duration::from_millis(500);
-    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
-        .await
-        .expect("open");
+    let (storage, doc) = open_counted().await;
     let (id, _rx) = doc.join();
 
     let step = Duration::from_millis(300);
-    let steps = (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 2;
+    let steps = 2 * (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 2;
     for _ in 0..steps {
         doc.handle(id, Body::Update(vec![1, 2, 3]))
             .await
@@ -198,5 +186,5 @@ async fn steady_editing_saves_by_the_cap() {
         tokio::task::yield_now().await;
     }
 
-    assert_eq!(storage.stores(), 1, "one save by the cap, none per edit");
+    assert_eq!(storage.stores(), 2, "a save per cap, none per edit");
 }

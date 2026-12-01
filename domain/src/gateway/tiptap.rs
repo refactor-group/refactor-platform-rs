@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::error::{DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
 use crate::gateway::auth::{Authenticator, SecretAuth};
 use log::*;
+use reqwest::{Method, RequestBuilder};
 use serde_json::json;
 use service::config::Config;
 
@@ -49,10 +50,8 @@ impl TiptapDocument {
     }
 
     pub async fn create(&self, document_name: &str) -> Result<(), Error> {
-        let url = self.format_url(document_name);
         let response = self
-            .client
-            .post(url)
+            .request(Method::POST, document_name)
             .json(&json!({"type": "doc", "content": []}))
             .send()
             .await
@@ -68,10 +67,8 @@ impl TiptapDocument {
     }
 
     pub async fn delete(&self, document_name: &str) -> Result<(), Error> {
-        let url = self.format_url(document_name);
         let response = self
-            .client
-            .delete(url)
+            .request(Method::DELETE, document_name)
             .send()
             .await
             .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
@@ -89,8 +86,7 @@ impl TiptapDocument {
     /// any other answer is an error, so a document it can't vouch for is never taken as empty.
     pub async fn is_empty(&self, document_name: &str) -> Result<bool, Error> {
         let response = self
-            .client
-            .get(self.format_url(document_name))
+            .request(Method::GET, document_name)
             .send()
             .await
             .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
@@ -110,8 +106,7 @@ impl TiptapDocument {
     /// because it holds something.
     pub async fn delete_if_empty(&self, document_name: &str) -> Result<bool, Error> {
         let response = self
-            .client
-            .delete(self.format_url(document_name))
+            .request(Method::DELETE, document_name)
             .query(&[("if_empty", "true")])
             .send()
             .await
@@ -127,11 +122,13 @@ impl TiptapDocument {
         }
     }
 
-    fn format_url(&self, document_name: &str) -> String {
-        format!(
-            "{}/api/documents/{}?format=json",
-            self.base_url, document_name
-        )
+    fn request(&self, method: Method, document_name: &str) -> RequestBuilder {
+        self.client
+            .request(
+                method,
+                format!("{}/api/documents/{document_name}", self.base_url),
+            )
+            .query(&[("format", "json")])
     }
 }
 

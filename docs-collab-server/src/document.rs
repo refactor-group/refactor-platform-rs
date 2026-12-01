@@ -49,7 +49,8 @@ pub const DELETED: &str = "document deleted";
 /// Shared state poked by `handle` (and by `observe_update_v1`) and read by the
 /// persist task to decide when a coalesced store should fire.
 struct PersistState {
-    dirty: AtomicBool,
+    // When the oldest change not yet stored was made; `None` once it is stored.
+    unsaved_since: Mutex<Option<Instant>>,
     last_change: Mutex<Option<Instant>>,
     notify: Notify,
     // Held from snapshot to store, so stores land in the order their snapshots were taken.
@@ -59,7 +60,7 @@ struct PersistState {
 impl PersistState {
     fn new() -> Self {
         Self {
-            dirty: AtomicBool::new(false),
+            unsaved_since: Mutex::new(None),
             last_change: Mutex::new(None),
             notify: Notify::new(),
             saving: AsyncMutex::new(()),
@@ -68,9 +69,19 @@ impl PersistState {
 
     /// Mark "something changed at `now`" and wake the persist task.
     fn poke(&self) {
-        self.dirty.store(true, Ordering::Release);
-        *self.last_change.lock() = Some(Instant::now());
+        let now = Instant::now();
+        self.unsaved_since.lock().get_or_insert(now);
+        *self.last_change.lock() = Some(now);
         self.notify.notify_one();
+    }
+
+    /// When the pending save is due: `window` after the latest change, but no later than
+    /// `MAX_SAVE_DELAY` (or `window`, if longer) after the oldest unsaved one. `None` when
+    /// nothing is unsaved.
+    fn save_due(&self, window: Duration) -> Option<Instant> {
+        let since = (*self.unsaved_since.lock())?;
+        let last = (*self.last_change.lock())?;
+        Some((last + window).min(since + window.max(MAX_SAVE_DELAY)))
     }
 }
 
@@ -387,7 +398,7 @@ impl Drop for Document {
 
 /// Background coalescing write-behind: waits for the first poke, then sleeps
 /// until `last_change + window`. If a fresher poke arrived during the sleep,
-/// re-arms, up to `MAX_SAVE_DELAY` after the first poke; then snapshots state
+/// re-arms, up to `MAX_SAVE_DELAY` after the oldest unsaved change; then snapshots state
 /// under the awareness lock, releases it, and stores. One burst inside `window`
 /// coalesces to one store.
 async fn persist_loop(
@@ -399,18 +410,11 @@ async fn persist_loop(
 ) {
     loop {
         persist.notify.notified().await;
-        let cap = Instant::now() + window.max(MAX_SAVE_DELAY);
 
-        // Wait until `window` has elapsed since the most recent poke. If a
-        // fresher poke arrives while we sleep, the deadline moves forward and
-        // we re-sleep. The let-binding scopes the guard to a single statement
-        // so it drops before the await — a `while let` would extend the
-        // temporary across the loop body and the (non-Send) MutexGuard would
-        // straddle the await point.
+        // Sleep until the save is due. A fresher poke moves the deadline forward,
+        // up to the cap, so re-check after each sleep.
         loop {
-            let next_deadline = (*persist.last_change.lock())
-                .map(|t| (t + window).min(cap))
-                .filter(|d| Instant::now() < *d);
+            let next_deadline = persist.save_due(window).filter(|d| Instant::now() < *d);
             let Some(deadline) = next_deadline else { break };
             sleep_until(deadline).await;
         }
@@ -426,7 +430,8 @@ async fn persist_loop(
 }
 
 /// Store the whole current state. Changes are judged under the save lock, so a save that
-/// waits out one in flight sees what it stored. A failed store leaves the document dirty.
+/// waits out one in flight sees what it stored. A failed store leaves the document unsaved,
+/// counted from now so a retry waits a window rather than coming due at once.
 async fn save(
     name: &str,
     awareness: &Mutex<Awareness>,
@@ -435,7 +440,8 @@ async fn save(
     when: Save,
 ) -> Result<(), StorageError> {
     let _saving = persist.saving.lock().await;
-    if !persist.dirty.swap(false, Ordering::AcqRel) && when == Save::IfChanged {
+    let unsaved = persist.unsaved_since.lock().take().is_some();
+    if !unsaved && when == Save::IfChanged {
         return Ok(());
     }
     let bytes = {
@@ -443,10 +449,9 @@ async fn save(
         let txn = aw.doc().transact();
         txn.encode_state_as_update_v1(&StateVector::default())
     };
-    storage
-        .store(name, &bytes)
-        .await
-        .inspect_err(|_| persist.dirty.store(true, Ordering::Release))
+    storage.store(name, &bytes).await.inspect_err(|_| {
+        persist.unsaved_since.lock().get_or_insert(Instant::now());
+    })
 }
 
 #[cfg(test)]
