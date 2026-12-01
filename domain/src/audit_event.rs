@@ -6,7 +6,10 @@ use sea_orm::{ActiveEnum, DatabaseTransaction};
 use serde_json::{json, Value};
 
 use crate::audit_events::Action;
+use crate::cancelled_coaching_sessions::Reason;
 use crate::coaching_relationships;
+use crate::coaching_session_series;
+use crate::coaching_sessions;
 use crate::error::Error;
 use crate::user::Role;
 use crate::{Actor, Id};
@@ -123,6 +126,41 @@ pub fn member_role_changed(
         user_id,
         json!({ "from": from.to_value(), "to": to.to_value() }),
     )
+}
+
+/// `actor` removed `session`, of a relationship in `organization_id`, for `reason`.
+pub fn session_cancelled(
+    actor: Actor,
+    organization_id: Id,
+    session: &coaching_sessions::Model,
+    reason: Reason,
+) -> NewEvent {
+    NewEvent {
+        organization_id,
+        actor: Some(actor),
+        action: Action::SessionCancelled,
+        subject_id: session.id,
+        details: json!({
+            "coaching_relationship_id": session.coaching_relationship_id,
+            "coaching_session_series_id": session.coaching_session_series_id,
+            "reason": reason,
+        }),
+    }
+}
+
+/// `actor` cancelled `series`, of a relationship in `organization_id`.
+pub fn series_cancelled(
+    actor: Actor,
+    organization_id: Id,
+    series: &coaching_session_series::Model,
+) -> NewEvent {
+    NewEvent {
+        organization_id,
+        actor: Some(actor),
+        action: Action::SeriesCancelled,
+        subject_id: series.id,
+        details: json!({ "coaching_relationship_id": series.coaching_relationship_id }),
+    }
 }
 
 /// An event about `relationship`, in its organization, naming its kind and who holds each seat.

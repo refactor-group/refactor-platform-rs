@@ -1,17 +1,16 @@
-use std::collections::HashMap;
-
 use axum::{
     async_trait,
     extract::{FromRef, FromRequestParts, Query},
-    http::{request::Parts, StatusCode},
+    http::request::Parts,
 };
-use domain::{coaching_session as CoachingSessionApi, users, Id};
+use domain::coaching_session as CoachingSessionApi;
+use domain::{users, Id};
 
 use crate::{
     extractors::{
         authenticated_user::AuthenticatedUser,
-        coaching_relationship_access::authorize_relationship, lookup_rejection, not_found,
-        RejectionType,
+        coaching_relationship_access::authorize_relationship, forbidden, live_or_gone,
+        lookup_rejection, not_found, RejectionType,
     },
     params::coaching_session::goal::BatchIndexParams,
     AppState,
@@ -52,30 +51,26 @@ where
 }
 
 /// Admits `user` only if they are a participant still in the organization of every session's
-/// relationship. Loads the sessions in one query, then walks the ids in request order: the
-/// first unknown id is a 404, the first session of someone else's relationship a 403.
+/// relationship, and every session is still scheduled. Loads the sessions, live or deleted,
+/// then walks the ids in request order: the first unknown id is a 404, the first session of
+/// someone else's relationship a 403, and the first deleted one of the caller's own a 410.
 async fn authorize_sessions(
     state: &AppState,
     user: &users::Model,
     coaching_session_ids: &[Id],
 ) -> Result<(), RejectionType> {
-    let relationships: HashMap<Id, _> = CoachingSessionApi::find_by_ids_with_coaching_relationship(
-        state.db_conn_ref(),
-        coaching_session_ids,
-    )
-    .await
-    .map_err(|e| lookup_rejection(e.into()))?
-    .into_iter()
-    .map(|(session, relationship)| (session.id, relationship))
-    .collect();
+    let sessions =
+        CoachingSessionApi::find_many_live_or_cancelled(state.db_conn_ref(), coaching_session_ids)
+            .await
+            .map_err(lookup_rejection)?;
 
     coaching_session_ids.iter().try_for_each(|id| {
-        relationships
-            .get(id)
-            .ok_or_else(not_found)?
+        let (found, relationship) = sessions.get(id).ok_or_else(not_found)?;
+        live_or_gone(found.as_ref(), relationship, user)?;
+        relationship
             .is_participant_and_member(user)
             .then_some(())
-            .ok_or_else(|| (StatusCode::FORBIDDEN, "FORBIDDEN".to_string()))
+            .ok_or_else(forbidden)
     })
 }
 

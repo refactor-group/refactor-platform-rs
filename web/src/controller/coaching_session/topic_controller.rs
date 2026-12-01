@@ -54,6 +54,7 @@ pub struct StatusParams {
         (status = 200, description = "Topics retrieved", body = [domain::coaching_session_topics::Model]),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Coaching session not found"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -82,6 +83,7 @@ pub async fn index(
         (status = 201, description = "Topic created", body = domain::coaching_session_topics::Model),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Coaching session not found"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -120,6 +122,7 @@ pub async fn create(
         (status = 200, description = "Topic updated", body = domain::coaching_session_topics::Model),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Topic not found in this session"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -156,6 +159,7 @@ pub async fn update(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Coaching session not found"),
         (status = 422, description = "Provided ids are not a permutation of the session's topics"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -191,6 +195,7 @@ pub async fn reorder(
         (status = 200, description = "Topic deleted"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Topic not found in this session, or the caller may not delete it"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -228,6 +233,7 @@ pub async fn delete(
         (status = 200, description = "Topic status updated", body = domain::coaching_session_topics::Model),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Topic not found in this session"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -275,6 +281,7 @@ pub async fn set_status(
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Topic not found in this session, caller is not a participant, or (when undoing a deletion) not the author"),
         (status = 422, description = "Topic has no reversible change to undo"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

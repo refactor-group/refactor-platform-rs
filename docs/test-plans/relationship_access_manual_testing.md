@@ -15,6 +15,10 @@ role type. Phase 4 adds colleague rows, starting with creating one (KIND-04, KIN
 coach and coachee rows answer as before. Phase 5 adds switching a relationship's kind in place
 (KIND-28 to KIND-44).
 
+Rows marked `[cancelled]` cover cancelled sessions and series answering 410 to their
+participants; see `docs/architecture/cancelled_sessions.md`. Run them on a disposable session or
+series: a cancel can't be undone.
+
 Rows marked `[membership]` change in phase M (org membership consistency), which also lands
 before the baseline. Their expected results already show the phase M rule:
 
@@ -253,6 +257,10 @@ How to read the tables:
 | SES-45 | GET /users/{SUPER_ID}/coaching_sessions/nearest?coaching_relationship_ids=R5 | SUPER, once they also coach OUTSIDER in a new O2 relationship R5 with one session | 200, R5's session | `web/src/extractors/user_self_access.rs:28`; `web/src/controller/user/coaching_session_controller.rs:162`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in |
 | SES-46 | POST /coaching_sessions `{coaching_relationship_id: RC}`, RC the KIND-04 colleague relationship of COACH and MEMBER, after MEMBER's O1 role is removed (ORG-04) | COACH | 409 `participant_not_a_member`, `details.user_id` MEMBER, nothing written, no email | `domain/src/coaching_relationship.rs:104` | [membership] Either seat's colleague leaving refuses the other. Restore MEMBER's role afterwards |
 | SES-47 | POST /coaching_sessions/{RC session}/resend_invite, RC the KIND-04 colleague relationship, a session MEMBER scheduled with a pending reschedule | MEMBER | 204; both colleagues' invites written to the outbox, the pending reschedule cleared | `domain::coaching_session::resend_invite` | Every participant still in the organization gets a copy or nothing is written, so who scheduled the session no longer matters. Manual only: the automated test covers a coaching relationship |
+| SES-48 | GET /coaching_sessions/{id} after COACH cancels a content-free R1 session (S4) | COACH, COACHEE | 410, `error` `coaching_session_cancelled`, `details.reason` `cancelled`, `details.cancelled_at` set, `details.coaching_session_series_id` null (present) | `web/src/extractors/coaching_session_access.rs` (`find_session`); `domain::coaching_session::find_live_or_cancelled` | [cancelled] See `docs/architecture/cancelled_sessions.md` |
+| SES-49 | GET /coaching_sessions/{id} of the SES-48 session, beside a live S4 | non-participants | the same status as for the live session (403), never 410 | `web/src/extractors/coaching_session_access.rs` (`find_session`); `domain::coaching_session::find_live_or_cancelled` | [cancelled] The status reveals nothing to outsiders |
+| SES-50 | On the SES-48 session: GET `/topics`, GET `/goals`, POST `/view`, GET /jwt/generate_collab_token?coaching_session_id=, POST /actions and POST /agreements naming it | COACH | 410 `coaching_session_cancelled` from each | `web/src/extractors/coaching_session_access.rs` (`find_session`); `domain::coaching_session::find_live_or_cancelled`; `domain::coaching_session::cancelled_under` | [cancelled] |
+| SES-51 | GET /coaching_sessions/{unknown}, then the SES-48 session | COACH | 404, then 410 | `web/src/extractors/coaching_session_access.rs` (`find_session`); `domain::coaching_session::find_live_or_cancelled` | [cancelled] 404 means never existed |
 
 ### 4.3 Series (`SER`)
 
@@ -284,6 +292,9 @@ How to read the tables:
 | SER-26 | POST /coaching_session_series/SRC/reschedule from the first session of a series on RC that COACH created | MEMBER | 200; `rule.timezone` becomes `America/New_York` | `domain/src/coaching_session_series.rs` (`reschedule_following`) | A reschedule re-publishes in the zone of whoever made it. Zones as SER-25 |
 | SER-27 | POST /coaching_session_series/{SRC}/reschedule_following on a series MEMBER created, its sessions with pending reschedules, first with the backend run without `--frontend-base-url`, then (second run) with it | MEMBER | first run: no email written, moved sessions keep their pending reschedules; second run: both colleagues' emails written and the moves settle in the same transaction | `domain::coaching_session_series::record_following_notice`, `domain::emails::Delivered::of_written` | Each moved session settles once everyone but its scheduler was written to or has left |
 | SER-29 | POST /coaching_session_series/{SRC}/reschedule_following on a weekly series on RC that COACH created in New York across March's US and UK DST changes, from a session before both, with that session's own start and no recurrence or duration | MEMBER (London) | 200, `changed: false`; no session's date changes; `rule.timezone` still `America/New_York`; no email | `domain/src/coaching_session_series.rs` `plan_following` (`SeriesRule::schedules_as`) | An unchanged save is a no-op whoever saves it: it is planned in the series' zone. Set COACH to `America/New_York` and MEMBER to `Europe/London` first |
+| SER-30 | DELETE a weekly series COACH created in R1, then GET it and one of its upcoming sessions | COACH, COACHEE | the series: 410 `coaching_session_series_cancelled`; the session: 410 `coaching_session_cancelled`, `details.reason` `series_cancelled`, `details.coaching_session_series_id` the series | `web/src/extractors/coaching_session_series_access.rs` (`resolve`); `domain::coaching_session_series::find_live_or_cancelled` | [cancelled] |
+| SER-31 | GET the SER-30 series, beside live SR1 | non-participants | the same status as for SR1 (403), never 410 | `web/src/extractors/coaching_session_series_access.rs` (`resolve`); `domain::coaching_session_series::find_live_or_cancelled` | [cancelled] |
+| SER-32 | POST /coaching_session_series/{id}/reschedule from the first of three weekly sessions with `recurrence.count` 2, then GET the third | COACHEE | moved sessions keep their ids; the third: 410, `details.reason` `rescheduled_away`, `details.coaching_session_series_id` the series | `domain::coaching_session_series::reschedule_following` | [cancelled] FE says "removed when the series was rescheduled" |
 
 ### 4.4 Agreements (`AGR`)
 
@@ -399,6 +410,7 @@ How to read the tables:
 | GOAL-34 | GET /users/{REMOVED_ID}/goals, REMOVED having created a goal in R3 | REMOVED | 200, empty list | `web/src/extractors/user_self_access.rs:28`; `entity_api/src/goal.rs:38`; `entity_api/src/coaching_relationship.rs:426` | [membership] self list leaves out goals in R3 |
 | GOAL-35 | GET /users/{SUPER_ID}/goals | SUPER, once they also coach OUTSIDER in a new O2 relationship R5, SUPER having created a goal in R5 | 200, that goal | `web/src/extractors/user_self_access.rs:28`; `web/src/controller/user/goal_controller.rs:56`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in |
 | GOAL-36 | GET /organizations/O1/coaching_relationships/RC/goal_progress?assignee=coach (and `coachee`), RC the KIND-04 colleague relationship | COACH | 422, `details.reason` `assignee_scope_not_applicable`; `?assignee={MEMBER_ID}`: 200 | `web/src/controller/organization/coaching_relationship_controller.rs:219`; `domain/src/action.rs:24` | Same rule as ACT-44 |
+| GOAL-37 | POST /goals with `created_in_session_id` S4, cancel S4, then GET the goal and POST another goal naming S4 | COACH, COACHEE | the goal: 200; the second create: 410 `coaching_session_cancelled`; batch GET /coaching_sessions/goals?coaching_session_ids=S1,S4: 410 | `web/src/controller/goal_controller.rs` (`create`); `web/src/extractors/coaching_session_goal_access.rs` | [cancelled] Goals belong to the relationship |
 
 ### 4.7 Topics (`TOP`)
 
@@ -503,6 +515,7 @@ relationship's org) via `entity_api/src/search/visibility.rs:18`; SuperAdmins sk
 | JWT-02 | GET /jwt/generate_collab_token?coaching_session_id=S1 | non-participants | 403 | `web/src/extractors/coaching_session_access.rs:193` | Unknown session: 404 |
 | JWT-03 | GET /jwt/generate_collab_token?coaching_session_id=S3 | REMOVED | 403 | `web/src/extractors/coaching_session_access.rs:193` | |
 | JWT-04 | GET /jwt/generate_collab_token?coaching_session_id=S1 | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | |
+| JWT-05 | With S4's notes open in two browsers, COACH cancels S4; then reload the coachee's tab | COACH, COACHEE | the open editors stop syncing (`PermissionDenied` "document deleted"); the reload's session read is 410 and the notes are not recreated: `collab_documents` row for the name has `deleted_at` set and empty `state` | `docs-collab-server/src/rest.rs` (`delete_document`); `docs-collab-server/src/storage.rs` | [cancelled] |
 
 ### 4.12 Users (`USR`)
 
@@ -1058,6 +1071,7 @@ a frozen `domain` test, or by hand with the reason.
 | JWT-02 | `web/src/controller/jwt_controller_sqlite_tests.rs::non_participants_get_no_token` |
 | JWT-03 | `web/src/controller/jwt_controller_sqlite_tests.rs::a_removed_coachee_gets_no_token` |
 | JWT-04 | `web/src/controller/jwt_controller_sqlite_tests.rs::signed_out_callers_get_no_token` |
+| JWT-05 | `docs-collab-server/tests/document_delete.rs` (both tests); `docs-collab-server/tests/storage_pg_delete.rs` (ignored, needs Postgres) |
 | USR-01 | `web/src/controller/user/coaching_session_controller_sqlite_tests.rs::a_coachees_sessions_include_their_relationships` |
 | USR-02 | `web/src/controller/user/coaching_relationships_controller_sqlite_tests.rs::a_coachee_coaches_no_one` |
 | USR-03 | `web/src/controller/user/coaching_relationships_controller_sqlite_tests.rs::a_coach_lists_the_relationships_they_coach` |
@@ -1184,6 +1198,7 @@ a frozen `domain` test, or by hand with the reason.
 | ACT-50 | `web/src/controller/organization/coaching_relationship/actions_controller_sqlite_tests.rs::a_colleague_scoped_batch_is_empty_without_a_colleague_relationship` |
 | ACT-51 | `web/src/controller/organization/coaching_relationship/actions_controller_sqlite_tests.rs::a_colleague_scopes_relationship_actions_to_the_other_colleague`; `entity_api/src/action.rs::tests::a_role_scope_names_the_holder_who_is_not_the_caller_or_no_one`, `entity_api/src/action.rs::tests::role_scopes_name_each_kinds_participants_as_pinned` |
 | GOAL-36 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::colleagues_cannot_scope_goal_progress_to_a_seat` |
+| GOAL-37 | `web/src/controller/goal_controller_sqlite_tests.rs::a_goal_outlives_the_session_it_was_created_in`; `web/src/extractors/coaching_session_goal_access_sqlite_tests.rs::a_cancelled_session_answers_its_410_in_the_batch_order` |
 | KIND-19 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::a_coaching_relationship_tells_each_participant_what_they_may_do` |
 | KIND-20 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::a_colleague_relationship_tells_each_colleague_they_may_do_everything` |
 | KIND-21 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::an_admin_is_no_viewer_of_the_relationships_they_list` |
@@ -1197,6 +1212,10 @@ a frozen `domain` test, or by hand with the reason.
 | MAIL-18 | `domain/src/emails_tests.rs::each_colleagues_scheduled_email_names_the_other_a_colleague`, `domain/src/emails_tests.rs::each_colleagues_rescheduled_email_names_the_other_a_colleague`, `domain/src/emails_tests.rs::each_colleagues_cancelled_email_names_the_other_a_colleague`; series sends share `Participants::copies` |
 | MAIL-19 | `domain/src/emails_tests.rs::a_coaching_description_names_the_coach_as_before`, `domain/src/emails_tests.rs::a_colleague_description_names_both_colleagues_and_no_coach`, `domain/src/emails_tests.rs::each_colleagues_scheduled_email_names_the_other_a_colleague` |
 | SES-47 | `domain/src/emails_sqlite_tests.rs::a_session_resend_writes_both_invites_and_settles_its_reschedule` |
+| SES-48 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_cancelled_session_is_gone_for_its_participants`; `domain/src/coaching_session_delete_sqlite_tests.rs::a_deleted_session_is_recorded_as_cancelled_by_its_actor` |
+| SES-49 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_cancelled_session_answers_others_as_a_live_one_does` |
+| SES-50 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::routes_naming_a_cancelled_session_are_gone`; `domain/src/coaching_session_delete_sqlite_tests.rs::a_write_racing_the_cancel_answers_its_410` |
+| SES-51 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::an_id_never_scheduled_is_not_found_while_a_cancelled_one_is_gone` |
 | JOB-07 | `domain/src/jobs/coaching_session_pending_reschedule_sqlite_tests.rs::a_due_move_is_written_to_both_members_their_notice_stamped_and_settled` |
 | SER-27 | `domain/src/coaching_session_series_sqlite_tests.rs::a_following_reschedule_that_composes_no_email_leaves_its_moves_pending`, `domain/src/coaching_session_series_sqlite_tests.rs::a_following_reschedule_that_tells_both_stamps_and_settles_every_move`; `domain/src/emails_tests.rs::written_emails_settle_once_everyone_owed_is_written_to_or_has_left` |
 | ORG-40 | `web/src/controller/organization/user_controller_sqlite_tests.rs::a_member_body_with_the_replaced_coach_id_is_refused` |
@@ -1208,6 +1227,9 @@ a frozen `domain` test, or by hand with the reason.
 | TRN-33 | `domain/src/transcription_analysis_hook_sqlite_tests.rs::completing_a_colleague_transcript_writes_no_analysis`, `domain/src/transcription_analysis_hook_sqlite_tests.rs::completing_with_a_target_writes_one_pending_analysis_with_the_segments` |
 | KIND-27 | `domain/src/coaching_relationship_sqlite_tests.rs::a_returned_colleague_relationship_names_each_seat_by_its_own_user` |
 | SER-29 | `domain/src/coaching_session_series.rs::tests::an_unchanged_following_save_from_another_zone_moves_nothing` (mock: reschedule-following takes Postgres advisory locks) |
+| SER-30 | `web/src/controller/coaching_session_series_controller_sqlite_tests.rs::a_cancelled_series_and_its_sessions_are_gone_for_participants`; `domain/src/coaching_session_series_sqlite_tests.rs::a_cancelled_series_records_itself_and_the_sessions_it_removed` |
+| SER-31 | `web/src/controller/coaching_session_series_controller_sqlite_tests.rs::a_cancelled_series_answers_others_as_a_live_one_does` |
+| SER-32 | `web/src/controller/coaching_session_series_controller_sqlite_tests.rs::a_session_dropped_by_a_reschedule_is_gone_as_rescheduled_away`; `domain/src/coaching_session_series_sqlite_tests.rs::a_session_a_reschedule_drops_is_recorded_as_rescheduled_away` |
 | REL-23 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::a_created_relationship_is_recorded` |
 | REL-24 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::a_returned_relationship_is_not_recorded_again` |
 | ORG-45 | `web/src/controller/organization/user_controller_sqlite_tests.rs::adding_a_member_records_the_membership_and_the_relationship` |

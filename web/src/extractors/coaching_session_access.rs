@@ -5,11 +5,15 @@ use axum::{
     extract::{FromRef, FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode},
 };
-use domain::{coaching_session, Id};
+use domain::coaching_session;
+use domain::Id;
 use serde::Deserialize;
 
 use crate::{
-    extractors::{authenticated_user::AuthenticatedUser, lookup_rejection, RejectionType},
+    extractors::{
+        authenticated_user::AuthenticatedUser, forbidden, live_or_gone, lookup_rejection,
+        RejectionType,
+    },
     AppState,
 };
 use domain::{
@@ -91,7 +95,7 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let state = AppState::from_ref(state);
         let (user, coaching_session_id) = caller_and_path_session(parts, &state).await?;
-        let (session, relationship) = find_session(&state, coaching_session_id).await?;
+        let (session, relationship) = find_session(&state, &user, coaching_session_id).await?;
         let operation = format!("{} {}", parts.method, parts.uri.path());
         let relationship_id = relationship.id;
 
@@ -100,7 +104,7 @@ where
                 "{operation} auth denied (not permitted to schedule): coaching_session_id={} relationship_id={relationship_id} user_id={}",
                 session.id, user.id
             );
-            return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+            return Err(forbidden());
         };
 
         debug!(
@@ -188,28 +192,31 @@ pub(crate) async fn authorize_session(
     coaching_session_id: Id,
 ) -> Result<(coaching_sessions::Model, coaching_relationships::Model), RejectionType> {
     let (coaching_session, coaching_relationship) =
-        find_session(state, coaching_session_id).await?;
+        find_session(state, user, coaching_session_id).await?;
 
     if !coaching_relationship.is_participant_and_member(user) {
-        return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+        return Err(forbidden());
     }
 
     Ok((coaching_session, coaching_relationship))
 }
 
-/// Loads the session and its relationship; an unknown session is a 404.
+/// Loads the session and its relationship; an unknown session is a 404. A deleted one is a
+/// 410 for `user` when they are a participant still in the organization, and otherwise the
+/// 403 a live one would be, so its status tells an outsider nothing.
 async fn find_session(
     state: &AppState,
+    user: &users::Model,
     coaching_session_id: Id,
 ) -> Result<(coaching_sessions::Model, coaching_relationships::Model), RejectionType> {
     debug!("Checking coaching session access for coaching_session_id={coaching_session_id}");
 
-    coaching_session::find_by_id_with_coaching_relationship(
-        state.db_conn_ref(),
-        coaching_session_id,
-    )
-    .await
-    .map_err(lookup_rejection)
+    let (found, relationship) =
+        coaching_session::find_live_or_cancelled(state.db_conn_ref(), coaching_session_id)
+            .await
+            .map_err(lookup_rejection)?;
+    let session = live_or_gone(found, &relationship, user)?;
+    Ok((session, relationship))
 }
 
 #[cfg(test)]
@@ -312,6 +319,8 @@ mod tests {
                     test_session.clone(),
                     None::<coaching_relationships::Model>,
                 )]])
+                // no record of a cancellation either
+                .append_query_results([Vec::<domain::cancelled_coaching_sessions::Model>::new()])
                 .into_connection(),
         );
 

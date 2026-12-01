@@ -54,13 +54,16 @@ pub async fn start(
     let abandoned_before = chrono::Utc::now() - ABANDONED_CLAIM_AFTER;
     recording_api::fail_abandoned_claims(db, session_id, abandoned_before.into()).await?;
 
-    let claim = recording_api::claim(db, session_id).await?.ok_or_else(|| {
-        Error::conflict_because(
-            reason::RECORDING_ALREADY_ACTIVE,
-            "This session already has an active recording.",
-            serde_json::json!({}),
-        )
-    })?;
+    let claimed = recording_api::claim(db, session_id).await;
+    let claim = crate::coaching_session::unless_cancelled(db, session_id, claimed)
+        .await?
+        .ok_or_else(|| {
+            Error::conflict_because(
+                reason::RECORDING_ALREADY_ACTIVE,
+                "This session already has an active recording.",
+                serde_json::json!({}),
+            )
+        })?;
 
     let (db, event_publisher, meeting_url) =
         (db.clone(), event_publisher.clone(), meeting_url.to_string());

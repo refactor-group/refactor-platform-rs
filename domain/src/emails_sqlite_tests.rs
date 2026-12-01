@@ -16,6 +16,7 @@ use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
 use crate::test_utils::sqlite::read_back::{
@@ -373,6 +374,8 @@ async fn deleting_a_series_writes_both_cancellations_with_the_delete() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -478,6 +481,8 @@ async fn deleting_a_series_with_nothing_upcoming_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -501,6 +506,8 @@ async fn a_refused_series_delete_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -537,6 +544,8 @@ async fn a_series_delete_whose_commit_fails_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -606,6 +615,7 @@ async fn reschedule_series_following(
     crate::coaching_session_series::reschedule_following(
         db,
         &composing(),
+        &MemoryRecorder::default(),
         series.id,
         seeded.coach.id,
         crate::coaching_session_series::FollowingReschedule {
@@ -1560,9 +1570,16 @@ async fn deleting_a_session_writes_both_cancellations_with_the_delete() {
             .await
             .expect("the organization reads");
 
-        crate::coaching_session::delete(&db, &config, seeded.session.id, seeded.coach.id)
-            .await
-            .expect("the delete succeeds");
+        crate::coaching_session::delete(
+            &db,
+            &config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            seeded.session.id,
+            seeded.coach.id,
+        )
+        .await
+        .expect("the delete succeeds");
 
         let rows = outbox(&db).await;
         let conversation = Subject::CoachingRelationship(seeded.relationship.id).key();
@@ -1821,9 +1838,16 @@ async fn a_refused_delete_writes_no_cancellation() {
         let seeded = seed(&db).await;
         seed_action(&db, seeded.session.id, seeded.coach.id, "Follow up").await;
 
-        crate::coaching_session::delete(&db, &composing(), seeded.session.id, seeded.coach.id)
-            .await
-            .expect_err("a session with an action is refused");
+        crate::coaching_session::delete(
+            &db,
+            &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            seeded.session.id,
+            seeded.coach.id,
+        )
+        .await
+        .expect_err("a session with an action is refused");
 
         assert!(outbox(&db).await.is_empty());
     })

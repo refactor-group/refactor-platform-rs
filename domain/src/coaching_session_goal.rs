@@ -31,15 +31,16 @@ pub async fn link_to_coaching_session(
     coaching_session_id: Id,
     goal_id: Id,
 ) -> Result<coaching_sessions_goals::Model, Error> {
-    let (_, relationship) =
-        crate::coaching_session::find_by_id_with_coaching_relationship(db, coaching_session_id)
-            .await?;
+    let (found, relationship) =
+        crate::coaching_session::find_live_or_cancelled(db, coaching_session_id).await?;
+    found.live()?;
     let notify_user_ids =
         entity_api::coaching_relationship::notify_member_ids(db, &relationship).await?;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (link, promoted_goal) =
-        CoachingSessionGoalApi::create(&txn, coaching_session_id, goal_id).await?;
+    let created = CoachingSessionGoalApi::create(&txn, coaching_session_id, goal_id).await;
+    let ((link, promoted_goal), txn) =
+        crate::coaching_session::unless_cancelled_in(db, coaching_session_id, created, txn).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     event_publisher

@@ -8,7 +8,7 @@ use axum::{
 use domain::{user as UserApi, users};
 
 use crate::{
-    extractors::{lookup_rejection, parse_path_id, RejectionType},
+    extractors::{lookup_rejection, not_found, parse_path_id, RejectionType},
     AppState,
 };
 
@@ -53,6 +53,6 @@ where
             .into_iter()
             .find(|user| user.id == user_id)
             .map(OrganizationUserAccess)
-            .ok_or((StatusCode::NOT_FOUND, "NOT FOUND".to_string()))
+            .ok_or_else(not_found)
     }
 }

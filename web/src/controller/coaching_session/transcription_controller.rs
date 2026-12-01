@@ -51,6 +51,7 @@ enum Representation {
         (status = 401, description = "Unauthorized"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -96,6 +97,7 @@ pub async fn read_latest(
         (status = 406, description = "Accept names no supported representation"),
         (status = 409, description = "`transcription_not_completed`: plain text requested before transcription completed"),
         (status = 422, description = "`speaker_not_identified`: no speaker is attributed to a requested role"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

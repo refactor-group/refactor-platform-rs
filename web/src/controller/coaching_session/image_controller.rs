@@ -41,6 +41,7 @@ use crate::{AppState, Error};
         (status = 415, description = "Sniffed type is not an allowed image type"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Object storage is not configured, or the database is unreachable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

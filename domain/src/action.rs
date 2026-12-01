@@ -155,10 +155,13 @@ pub async fn create_with_assignees(
     )
     .await;
 
+    let coaching_session_id = action_model.coaching_session_id;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let action =
+    let created =
         entity_api::action::create_with_assignees(&txn, action_model, assigner.id, assignee_ids)
-            .await?;
+            .await;
+    let (action, txn) =
+        coaching_session::unless_cancelled_in(db, coaching_session_id, created, txn).await?;
     AssignmentNotice::enqueue(
         notice.as_ref(),
         &txn,

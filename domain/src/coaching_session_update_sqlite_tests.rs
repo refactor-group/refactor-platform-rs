@@ -6,6 +6,7 @@ use entity_api::{coaching_session_pending_reschedule, mutate};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, Value};
 
 use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::{
     database, organization_of, seed_coaching_session, seed_membership, seed_user, within_time_limit,
 };
@@ -354,6 +355,8 @@ async fn deleting_a_session_whose_coachee_left_the_organization_is_allowed() {
         crate::coaching_session::delete(
             &db,
             &service::config::Config::default(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             session_id,
             Id::new_v4(),
         )

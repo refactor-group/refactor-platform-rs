@@ -71,7 +71,7 @@ impl DocumentRegistry {
             let debounce = self.persist_debounce;
             let name_for_init = name.to_string();
 
-            let weak = cell
+            let loaded = cell
                 .get_or_try_init(|| async move {
                     let doc =
                         Document::open_in_registry(name_for_init, storage, debounce, registry)
@@ -80,23 +80,55 @@ impl DocumentRegistry {
                     *arc_slot_for_init.lock() = Some(doc);
                     Ok::<_, StorageError>(weak)
                 })
-                .await?;
+                .await;
+            let weak = match loaded {
+                Ok(weak) => weak,
+                Err(e) => {
+                    // Drop the never-filled cell so a refused name leaves nothing behind.
+                    self.docs.remove_if(name, |_, existing| {
+                        Arc::ptr_eq(existing, &cell) && existing.get().is_none()
+                    });
+                    return Err(e);
+                }
+            };
 
-            if let Some(arc) = arc_slot.lock().take() {
-                return Ok(arc);
-            }
-
-            // The initializer ran for a peer caller; our slot is empty. The
-            // peer is still mid-return holding the `Arc` strongly, so the
-            // upgrade succeeds in the well-formed case.
-            if let Some(arc) = weak.upgrade() {
-                return Ok(arc);
+            // Our slot holds the `Arc` when our initializer ran; otherwise a peer's did and
+            // is still mid-return holding it, so the upgrade succeeds in the well-formed case.
+            let loaded = arc_slot.lock().take().or_else(|| weak.upgrade());
+            if let Some(arc) = loaded {
+                return self.unless_deleted_while_loading(name, &cell, arc).await;
             }
 
             // The cell outlived its `Document`. Prune by-identity and retry
             // so a concurrent fresh insert by another caller is preserved.
             self.docs
                 .remove_if(name, |_, existing| Arc::ptr_eq(existing, &cell));
+        }
+    }
+
+    /// `doc`, loaded into `cell`, unless a delete took `cell` out of the registry while it
+    /// loaded: `discard` can't reach a document still loading, so it is discarded here.
+    async fn unless_deleted_while_loading(
+        &self,
+        name: &str,
+        cell: &Arc<OnceCell<Weak<Document>>>,
+        doc: Arc<Document>,
+    ) -> Result<Arc<Document>, StorageError> {
+        let registered = self
+            .docs
+            .get(name)
+            .is_some_and(|entry| Arc::ptr_eq(entry.value(), cell));
+        if registered {
+            return Ok(doc);
+        }
+        // Any failure to confirm the document still exists refuses it, so it is never
+        // handed out unreachable by a later `discard`.
+        match self.storage.fetch(name).await {
+            Ok(_) => Ok(doc),
+            Err(err) => {
+                doc.discard().await;
+                Err(err)
+            }
         }
     }
 
@@ -112,6 +144,18 @@ impl DocumentRegistry {
         match live_doc {
             Some(doc) => doc.flush().await.map(|_| true),
             None => Ok(was_present),
+        }
+    }
+
+    /// Drop `name` without saving it, after its storage was deleted. A live document stops
+    /// and its connections are told; the next load finds it deleted.
+    pub async fn discard(&self, name: &str) {
+        let live = self
+            .docs
+            .remove(name)
+            .and_then(|(_, cell)| cell.get().and_then(Weak::upgrade));
+        if let Some(doc) = live {
+            doc.discard().await;
         }
     }
 
@@ -157,3 +201,7 @@ impl DocumentRegistry {
 #[cfg(test)]
 #[path = "registry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "registry_delete_tests.rs"]
+mod delete_tests;
