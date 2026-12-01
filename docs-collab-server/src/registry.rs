@@ -147,6 +147,13 @@ impl DocumentRegistry {
         }
     }
 
+    /// The live document for `name`, if one is loaded. Never loads it.
+    pub fn peek(&self, name: &str) -> Option<Arc<Document>> {
+        self.docs
+            .get(name)
+            .and_then(|cell| cell.get().and_then(Weak::upgrade))
+    }
+
     /// Drop `name` without saving it, after its storage was deleted. A live document stops
     /// and its connections are told; the next load finds it deleted.
     pub async fn discard(&self, name: &str) {

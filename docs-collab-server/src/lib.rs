@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod content;
 pub mod document;
 pub mod protocol;
 pub mod registry;

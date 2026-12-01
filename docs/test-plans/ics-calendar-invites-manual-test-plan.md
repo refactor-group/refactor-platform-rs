@@ -252,7 +252,8 @@ written to the email outbox; without a frontend base URL none composes (see RS2)
 
 > A reschedule moves sessions in place, so their notes, actions and agreements stay with them. It
 > deletes only leftover sessions the new rule has no slot for, and answers **409**
-> (`sessions_have_content`) when one of those holds an action, agreement, live topic or notes document. Series cancel still
+> (`sessions_have_content`) when one of those holds an action, agreement, live topic or notes with something written in
+> them. A session that was only opened has empty notes and is dropped with them. Series cancel still
 > deletes future sessions (`refactor-platform-fe#446`).
 
 Rescheduling a whole series (`POST /coaching_session_series/:id/reschedule` from its first upcoming

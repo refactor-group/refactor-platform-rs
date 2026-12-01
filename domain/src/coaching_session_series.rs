@@ -7,6 +7,8 @@
 
 pub mod with_permit;
 
+use std::collections::HashSet;
+
 use crate::audit_event::{self, Recorder};
 use crate::cancelled_coaching_sessions::Reason;
 use crate::coaching_relationship::{self, ensure_required_participants_are_members};
@@ -605,6 +607,14 @@ pub(crate) async fn reschedule_following(
         }
     };
 
+    // Asked before the transaction, so no connection or lock waits on the collab server. A
+    // session that becomes a leftover only under the locks was never asked about, so its notes
+    // still count as content.
+    let empty_notes = match draft.changes_nothing() {
+        true => HashSet::new(),
+        false => with_empty_notes(config, &draft.leftovers).await,
+    };
+
     // Session locks first, then the series row: the order the other series writes take.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     entity_api::coaching_session::acquire_advisory_locks(&txn, draft.affected_ids()).await?;
@@ -629,7 +639,8 @@ pub(crate) async fn reschedule_following(
     let leftover_ids = plan.leftover_ids();
     entity_api::coaching_session::lock_for_update(&txn, &leftover_ids).await?;
     let with_content =
-        entity_api::coaching_session::find_ids_with_content(&txn, &leftover_ids).await?;
+        entity_api::coaching_session::find_ids_with_content(&txn, &leftover_ids, &empty_notes)
+            .await?;
     if !with_content.is_empty() {
         let blocking: Vec<Id> = leftover_ids
             .iter()
@@ -789,7 +800,15 @@ pub(crate) async fn reschedule_following(
         .iter()
         .filter_map(|session| session.collab_document_name.clone())
         .collect();
-    cleanup_orphaned_docs(config, series_id, "reschedule", &doc_names).await;
+    // Every leftover document was confirmed empty; one written to since is kept.
+    cleanup_orphaned_docs(
+        config,
+        series_id,
+        "reschedule",
+        &doc_names,
+        DocumentRemoval::IfEmpty,
+    )
+    .await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
     Ok(Rescheduled {
@@ -930,7 +949,14 @@ pub(crate) async fn delete_with_future_sessions(
 
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
-    cleanup_orphaned_docs(config, series_id, "delete", &doc_names_to_cleanup).await;
+    cleanup_orphaned_docs(
+        config,
+        series_id,
+        "delete",
+        &doc_names_to_cleanup,
+        DocumentRemoval::Always,
+    )
+    .await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
     Ok(session_ids)
@@ -1142,11 +1168,64 @@ async fn bump_invite(
     Ok((bumped, rows))
 }
 
+/// How many notes documents a reschedule asks about at once.
+const EMPTINESS_CHECKS_AT_ONCE: usize = 4;
+
+/// The sessions among `leftovers` whose notes document the collab server confirms is empty.
+/// One it can't vouch for is left out, so it still counts as content.
+async fn with_empty_notes(config: &Config, leftovers: &[coaching_sessions::Model]) -> HashSet<Id> {
+    // Owned, so each check's future borrows nothing but the client.
+    let documents: Vec<(Id, String)> = leftovers
+        .iter()
+        .filter_map(|session| Some((session.id, session.collab_document_name.clone()?)))
+        .collect();
+    if documents.is_empty() {
+        return HashSet::new();
+    }
+    let tiptap = match TiptapDocument::new(config).await {
+        Ok(tiptap) => tiptap,
+        Err(err) => {
+            warn!(
+                "Could not ask whether {} notes document(s) are empty: {err}",
+                documents.len()
+            );
+            return HashSet::new();
+        }
+    };
+    stream::iter(documents)
+        .map(|(id, name)| {
+            let tiptap = &tiptap;
+            async move {
+                match tiptap.is_empty(&name).await {
+                    Ok(empty) => empty.then_some(id),
+                    Err(err) => {
+                        warn!("Could not read whether notes document {name:?} is empty: {err}");
+                        None
+                    }
+                }
+            }
+        })
+        .buffer_unordered(EMPTINESS_CHECKS_AT_ONCE)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
+/// How a series write removes the notes documents of the sessions it deleted.
+#[derive(Clone, Copy)]
+enum DocumentRemoval {
+    /// The sessions were cancelled, notes and all.
+    Always,
+    /// The notes were confirmed empty; a document written to since is kept.
+    IfEmpty,
+}
+
 async fn cleanup_orphaned_docs(
     config: &Config,
     series_id: Id,
     operation: &str,
     doc_names: &[String],
+    removal: DocumentRemoval,
 ) {
     if doc_names.is_empty() {
         return;
@@ -1154,11 +1233,20 @@ async fn cleanup_orphaned_docs(
     match TiptapDocument::new(config).await {
         Ok(tiptap) => {
             for name in doc_names {
-                if let Err(err) = tiptap.delete(name).await {
-                    warn!(
+                let removed = match removal {
+                    DocumentRemoval::Always => tiptap.delete(name).await.map(|()| true),
+                    DocumentRemoval::IfEmpty => tiptap.delete_if_empty(name).await,
+                };
+                match removed {
+                    Ok(true) => {}
+                    Ok(false) => warn!(
+                        "Kept doc {name:?} after series {operation} {series_id}: it was \
+                         written to after it was found empty"
+                    ),
+                    Err(err) => warn!(
                         "Tiptap cleanup failed for orphaned doc {name:?} after series \
                          {operation} {series_id}: {err}"
-                    );
+                    ),
                 }
             }
         }

@@ -47,7 +47,7 @@ flowchart TB
     subgraph APPDOM["domain"]
       djwt["jwt::generate_collab_token<br/>HS256 sign · sub=docName · allowedDocumentNames"]
       session["coaching_session<br/>create / delete"]
-      gw["gateway/tiptap::TiptapDocument<br/>REST create/delete client"]
+      gw["gateway/tiptap::TiptapDocument<br/>REST create/emptiness/delete client"]
     end
     svc["service::config<br/>tiptap_url · tiptap_auth_key ·<br/>tiptap_jwt_signing_key"]
     eapi["entity_api / entity<br/>(SeaORM)"]
@@ -67,7 +67,7 @@ flowchart TB
     dmain["main.rs<br/>bootstrap + tracing"]
     dcfg["config.rs<br/>--jwt-signing-key · --management-auth-key"]
     dws["ws.rs<br/>serve · AppState · per-connection actor"]
-    drest["rest.rs<br/>POST/DELETE /api/documents/:name"]
+    drest["rest.rs<br/>POST/GET/DELETE /api/documents/:name"]
     dauth["auth.rs<br/>JwtAuthenticator (HS256 verify + scope)"]
     dreg["registry.rs<br/>DocumentRegistry (single-flight)"]
     ddoc["document.rs<br/>Document · yrs CRDT · fan-out · debounce"]
@@ -129,6 +129,11 @@ flowchart TB
    document can't be loaded, and a save to it is ignored, so an editor holding a valid
    token can't sync its local copy back. A live copy is dropped unsaved and its
    connections get `PermissionDenied("document deleted")`.
+   A "reschedule from here" that drops a session with a document first asks
+   `GET /api/documents/:name` whether it is empty (`{"empty": bool}`; only the editor's
+   bookkeeping and blank paragraphs). A document it can't confirm is empty still blocks the
+   reschedule. After commit it sends `DELETE ...?if_empty=true`, which loads the document and
+   judges and discards it under one lock, so text written since the check keeps it (409).
 
 ## Two shared-secret invariants (dashed edges)
 
