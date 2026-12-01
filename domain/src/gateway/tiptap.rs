@@ -109,10 +109,10 @@ impl TiptapDocument {
     /// Deletes the document only if it holds nothing a person wrote: `false` when it was kept
     /// because it holds something.
     pub async fn delete_if_empty(&self, document_name: &str) -> Result<bool, Error> {
-        let url = format!("{}&if_empty=true", self.format_url(document_name));
         let response = self
             .client
-            .delete(url)
+            .delete(self.format_url(document_name))
+            .query(&[("if_empty", "true")])
             .send()
             .await
             .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;

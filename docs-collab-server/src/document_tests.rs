@@ -187,3 +187,26 @@ async fn leaving_waits_for_a_save_in_flight() {
     leaving.await.expect("save on leave");
     assert!(storage.fetch("d").await.expect("fetch").is_some());
 }
+
+/// Steady editing that never pauses for a whole window still saves once the cap passes.
+#[tokio::test(start_paused = true)]
+async fn steady_editing_saves_by_the_cap() {
+    let storage = Arc::new(CountingStorage::new());
+    let window = Duration::from_millis(500);
+    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
+        .await
+        .expect("open");
+    let (id, _rx) = doc.join();
+
+    let step = Duration::from_millis(300);
+    let steps = (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 2;
+    for _ in 0..steps {
+        doc.handle(id, Body::Update(vec![1, 2, 3]))
+            .await
+            .expect("handle");
+        tokio::time::advance(step).await;
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(storage.stores(), 1, "one save by the cap, none per edit");
+}

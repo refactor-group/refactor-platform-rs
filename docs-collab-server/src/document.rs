@@ -28,6 +28,10 @@ pub struct ConnectionId(pub u64);
 
 const BROADCAST_CAPACITY: usize = 256;
 
+/// Longest steady editing goes unsaved: the debounce moves with each edit, so without a cap
+/// a burst that never pauses would never save.
+const MAX_SAVE_DELAY: Duration = Duration::from_secs(5);
+
 /// How many times the save on leave is tried, since the document is dropped after.
 const LEAVE_SAVE_ATTEMPTS: usize = 3;
 const LEAVE_SAVE_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -383,8 +387,9 @@ impl Drop for Document {
 
 /// Background coalescing write-behind: waits for the first poke, then sleeps
 /// until `last_change + window`. If a fresher poke arrived during the sleep,
-/// re-arms; otherwise snapshots state under the awareness lock, releases it,
-/// and stores. One burst inside `window` coalesces to one store.
+/// re-arms, up to `MAX_SAVE_DELAY` after the first poke; then snapshots state
+/// under the awareness lock, releases it, and stores. One burst inside `window`
+/// coalesces to one store.
 async fn persist_loop(
     name: String,
     awareness: Arc<Mutex<Awareness>>,
@@ -394,6 +399,7 @@ async fn persist_loop(
 ) {
     loop {
         persist.notify.notified().await;
+        let cap = Instant::now() + window.max(MAX_SAVE_DELAY);
 
         // Wait until `window` has elapsed since the most recent poke. If a
         // fresher poke arrives while we sleep, the deadline moves forward and
@@ -403,7 +409,7 @@ async fn persist_loop(
         // straddle the await point.
         loop {
             let next_deadline = (*persist.last_change.lock())
-                .map(|t| t + window)
+                .map(|t| (t + window).min(cap))
                 .filter(|d| Instant::now() < *d);
             let Some(deadline) = next_deadline else { break };
             sleep_until(deadline).await;
