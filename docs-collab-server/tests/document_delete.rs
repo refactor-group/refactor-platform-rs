@@ -324,12 +324,17 @@ async fn saved_text_keeps_a_document_from_a_delete_if_empty() {
 async fn the_last_editor_leaving_saves_its_edits() {
     let server = start_server().await;
     drop(open_and_write(&server, "notes").await);
-    tokio::time::sleep(Duration::from_millis(800)).await;
 
-    assert_eq!(
-        stored_text(&server).await.ok().flatten().as_deref(),
-        Some("notes")
-    );
+    let stored = timeout(REPLY, async {
+        loop {
+            match stored_text(&server).await.ok().flatten() {
+                Some(text) => return text,
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await;
+    assert_eq!(stored.as_deref().ok(), Some("notes"));
 }
 
 /// A document only opened is empty: the conditional delete removes it and tells the editor.

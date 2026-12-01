@@ -213,7 +213,9 @@ cargo test -p docs-collab-server
 - `src/registry_tests.rs`: `flush_all_flushes_every_live_document`, evict and
   concurrent-load invariants. Backs Phases 3 and 7.
 - `src/document_tests.rs`: `sync_step1_reflects_current_state`, debounce
-  coalescing, observer lifetime. Backs Phases 5 and 3.
+  coalescing, observer lifetime, and retried or in-flight saves
+  (`leaving_retries_a_failed_save`, `a_failed_debounced_save_is_retried`,
+  `leaving_waits_for_a_save_in_flight`). Backs Phases 5 and 3.
 - `tests/authz_e2e.rs`, `tests/e2e_provider.rs`, `tests/storage_pg.rs`: end-to-end
   WS and Postgres-backed checks. Marked `#[ignore]` pending an in-process server
   harness / a live Postgres; run explicitly when that harness exists.

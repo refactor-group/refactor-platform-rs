@@ -119,25 +119,71 @@ async fn debounced_writes_coalesce_a_burst() {
     );
 }
 
-/// A failed save keeps the edits unsaved, so the last editor leaving saves them.
-#[tokio::test]
-async fn a_failed_save_is_retried_when_the_last_editor_leaves() {
+/// Writes into `doc` directly, as an applied update does.
+fn type_into(doc: &Document) {
+    let aw = doc.awareness.lock();
+    let mut txn = aw.doc().transact_mut();
+    let text = txn.get_or_insert_text("t");
+    text.push(&mut txn, "x");
+}
+
+/// Saving when the last editor leaves retries a failed store, since the document is dropped
+/// after.
+#[tokio::test(start_paused = true)]
+async fn leaving_retries_a_failed_save() {
     let storage = Arc::new(CountingStorage::new());
     let doc = Document::open("d".into(), storage.clone())
         .await
         .expect("open");
     let (id, _rx) = doc.join();
-    {
-        let aw = doc.awareness.lock();
-        let mut txn = aw.doc().transact_mut();
-        let text = txn.get_or_insert_text("t");
-        text.push(&mut txn, "x");
-    }
+    type_into(&doc);
 
-    storage.failing.store(true, Ordering::SeqCst);
-    assert!(doc.flush().await.is_err(), "the save fails");
-    storage.failing.store(false, Ordering::SeqCst);
+    storage.failures.store(2, Ordering::SeqCst);
     doc.leave(id).await.expect("save on leave");
 
+    assert!(storage.fetch("d").await.expect("fetch").is_some());
+}
+
+/// A failed debounced save runs again after another window, with no new edit to prompt it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_debounced_save_is_retried() {
+    let storage = Arc::new(CountingStorage::new());
+    let window = Duration::from_millis(500);
+    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
+        .await
+        .expect("open");
+    storage.failures.store(1, Ordering::SeqCst);
+    type_into(&doc);
+
+    for _ in 0..2 {
+        tokio::time::advance(window + Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+    }
+
+    assert!(storage.fetch("d").await.expect("fetch").is_some());
+}
+
+/// The last editor leaving waits out a debounced save already in flight, so dropping the
+/// document after can't cut that save short.
+#[tokio::test(start_paused = true)]
+async fn leaving_waits_for_a_save_in_flight() {
+    let storage = Arc::new(CountingStorage::new());
+    let window = Duration::from_millis(500);
+    let doc = Document::open_with_debounce("d".into(), storage.clone(), window)
+        .await
+        .expect("open");
+    let (id, _rx) = doc.join();
+    storage.held.store(true, Ordering::SeqCst);
+    type_into(&doc);
+    tokio::time::advance(window + Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+
+    let leaving = doc.leave(id);
+    tokio::pin!(leaving);
+    let waited = tokio::time::timeout(Duration::from_secs(1), &mut leaving).await;
+    assert!(waited.is_err(), "leave waits for the save in flight");
+
+    storage.release.notify_one();
+    leaving.await.expect("save on leave");
     assert!(storage.fetch("d").await.expect("fetch").is_some());
 }

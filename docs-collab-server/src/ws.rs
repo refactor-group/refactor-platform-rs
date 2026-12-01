@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
+use futures::future::join_all;
 use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
 use thiserror::Error;
@@ -42,6 +43,9 @@ pub const PREAUTH_QUEUE_MAX_BYTES: usize = 256 * 1024;
 /// Distinct documents one connection may have awaiting a token at once. The
 /// provider multiplexes a small fixed set, so this only bites an abuser.
 pub const PREAUTH_QUEUE_MAX_DOCS: usize = 8;
+/// How long shutdown waits for connections to save what they leave, inside Docker's 10 s
+/// grace period. The final pass saves whatever a stuck connection still holds.
+pub const SHUTDOWN_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the readiness check waits on storage, pool queue included.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -146,7 +150,12 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
 
     // Upgraded connections outlive the server; each saves its documents as it leaves.
     connections.close();
-    connections.wait().await;
+    if tokio::time::timeout(SHUTDOWN_SAVE_TIMEOUT, connections.wait())
+        .await
+        .is_err()
+    {
+        warn!("connections still open at shutdown; saving what they hold");
+    }
     // Backstop for any document still loaded.
     if let Err(e) = registry.flush_all().await {
         warn!(error = %e, "shutdown flush_all reported an error");
@@ -336,11 +345,12 @@ async fn run_connection(socket: WebSocket, mut state: AppState) {
         }
     }
 
-    for (name, (doc, id)) in conn.joined.drain() {
+    join_all(conn.joined.drain().map(|(name, (doc, id))| async move {
         if let Err(e) = doc.leave(id).await {
             error!(name = %name, error = %e, "save on leave failed; unsaved edits are lost");
         }
-    }
+    }))
+    .await;
 }
 
 /// Encode and write one frame. `Err(())` means the sink stopped accepting.
