@@ -612,7 +612,7 @@ pub(crate) async fn reschedule_following(
     // still count as content.
     let empty_notes = match draft.changes_nothing() {
         true => HashSet::new(),
-        false => with_empty_notes(config, &draft.leftovers).await,
+        false => with_empty_notes(db, config, &draft.leftovers).await?,
     };
 
     // Session locks first, then the series row: the order the other series writes take.
@@ -1172,15 +1172,28 @@ async fn bump_invite(
 const EMPTINESS_CHECKS_AT_ONCE: usize = 4;
 
 /// The sessions among `leftovers` whose notes document the collab server confirms is empty.
-/// One it can't vouch for is left out, so it still counts as content.
-async fn with_empty_notes(config: &Config, leftovers: &[coaching_sessions::Model]) -> HashSet<Id> {
+/// One it can't vouch for is left out, so it still counts as content. Asks nothing when a
+/// leftover holds other content, since that refuses the reschedule anyway.
+async fn with_empty_notes(
+    db: &DatabaseConnection,
+    config: &Config,
+    leftovers: &[coaching_sessions::Model],
+) -> Result<HashSet<Id>, Error> {
     // Owned, so each check's future borrows nothing but the client.
     let documents: Vec<(Id, String)> = leftovers
         .iter()
         .filter_map(|session| Some((session.id, session.collab_document_name.clone()?)))
         .collect();
     if documents.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<Id> = leftovers.iter().map(|session| session.id).collect();
+    let every_document = documents.iter().map(|(id, _)| *id).collect();
+    if !entity_api::coaching_session::find_ids_with_content(db, &ids, &every_document)
+        .await?
+        .is_empty()
+    {
+        return Ok(HashSet::new());
     }
     let tiptap = match TiptapDocument::new(config).await {
         Ok(tiptap) => tiptap,
@@ -1189,10 +1202,10 @@ async fn with_empty_notes(config: &Config, leftovers: &[coaching_sessions::Model
                 "Could not ask whether {} notes document(s) are empty: {err}",
                 documents.len()
             );
-            return HashSet::new();
+            return Ok(HashSet::new());
         }
     };
-    stream::iter(documents)
+    Ok(stream::iter(documents)
         .map(|(id, name)| {
             let tiptap = &tiptap;
             async move {
@@ -1208,7 +1221,7 @@ async fn with_empty_notes(config: &Config, leftovers: &[coaching_sessions::Model
         .buffer_unordered(EMPTINESS_CHECKS_AT_ONCE)
         .filter_map(std::future::ready)
         .collect()
-        .await
+        .await)
 }
 
 /// How a series write removes the notes documents of the sessions it deleted.

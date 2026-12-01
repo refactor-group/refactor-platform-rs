@@ -13,15 +13,16 @@ use yrs::{
 /// The root the editor writes its notes into.
 const NOTES: &str = "default";
 
-/// Prefix of the roots the editor's provider keeps for itself, such as who edited.
-const PROVIDER_ROOTS: &str = "__tiptapcollab__";
+/// The roots the editor's provider keeps for itself: who edited, and its settings. Its other
+/// roots, such as comment threads and saved versions, hold what people wrote.
+const BOOKKEEPING: [&str; 2] = ["__tiptapcollab__users", "__tiptapcollab__config"];
 
 /// Whether the document `txn` reads holds nothing a person wrote: its notes are at most blank
 /// paragraphs, and every other root but the provider's is empty.
 pub fn is_empty(txn: &impl ReadTxn) -> bool {
     txn.root_refs()
         .map(|(name, _)| name)
-        .filter(|name| !name.starts_with(PROVIDER_ROOTS))
+        .filter(|name| !BOOKKEEPING.contains(name))
         .all(|name| match name {
             NOTES => notes_are_blank(txn),
             other => root_is_empty(txn, other),
@@ -187,6 +188,18 @@ mod tests {
             items.insert(&mut txn, 0, "hidden");
         }
         assert_eq!(text.get_string(&doc.transact()), "Agenda");
+        assert!(!empty(&doc));
+    }
+
+    #[test]
+    fn a_comment_thread_is_content() {
+        let doc = Doc::new();
+        with_editor_record(&doc);
+        {
+            let mut txn = doc.transact_mut();
+            let threads = txn.get_or_insert_array("__tiptapcollab__threads");
+            threads.push_back(&mut txn, "Can we revisit this?");
+        }
         assert!(!empty(&doc));
     }
 

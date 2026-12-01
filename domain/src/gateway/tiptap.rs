@@ -56,7 +56,7 @@ impl TiptapDocument {
             .json(&json!({"type": "doc", "content": []}))
             .send()
             .await
-            .map_err(network)?;
+            .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
 
         if response.status().is_success() || response.status().as_u16() == 409 {
             Ok(())
@@ -69,7 +69,12 @@ impl TiptapDocument {
 
     pub async fn delete(&self, document_name: &str) -> Result<(), Error> {
         let url = self.format_url(document_name);
-        let response = self.client.delete(url).send().await.map_err(network)?;
+        let response = self
+            .client
+            .delete(url)
+            .send()
+            .await
+            .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
 
         let status = response.status();
         if status.is_success() || status.as_u16() == 404 {
@@ -88,13 +93,16 @@ impl TiptapDocument {
             .get(self.format_url(document_name))
             .send()
             .await
-            .map_err(network)?;
+            .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
         let status = response.status();
         if !status.is_success() {
             warn!("Failed to read whether {document_name} is empty, with status: {status}");
             return Err(network_failure());
         }
-        let body: Emptiness = response.json().await.map_err(network)?;
+        let body: Emptiness = response
+            .json()
+            .await
+            .inspect_err(|e| warn!("Unreadable answer on whether {document_name} is empty: {e}"))?;
         Ok(body.empty)
     }
 
@@ -102,9 +110,15 @@ impl TiptapDocument {
     /// because it holds something.
     pub async fn delete_if_empty(&self, document_name: &str) -> Result<bool, Error> {
         let url = format!("{}&if_empty=true", self.format_url(document_name));
-        let response = self.client.delete(url).send().await.map_err(network)?;
+        let response = self
+            .client
+            .delete(url)
+            .send()
+            .await
+            .inspect_err(|e| warn!("Failed to send request: {e:?}"))?;
+        // The server answers only these two; anything else, a 404 included, is misrouted.
         match response.status().as_u16() {
-            204 | 404 => Ok(true),
+            204 => Ok(true),
             409 => Ok(false),
             status => {
                 warn!("Failed to delete empty document {document_name}, with status: {status}");
@@ -124,14 +138,6 @@ impl TiptapDocument {
 #[derive(serde::Deserialize)]
 struct Emptiness {
     empty: bool,
-}
-
-fn network(e: reqwest::Error) -> Error {
-    warn!("Failed to send request: {e:?}");
-    Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::External(ExternalErrorKind::Network),
-    }
 }
 
 fn network_failure() -> Error {
@@ -218,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_if_empty_reports_a_document_kept_for_its_content() {
-        for (status, deleted) in [(204, true), (404, true), (409, false)] {
+        for (status, deleted) in [(204, true), (409, false)] {
             let (_server, tiptap) = answering("DELETE", status, "").await;
             assert_eq!(
                 tiptap.delete_if_empty(DOC).await.ok(),
@@ -226,8 +232,10 @@ mod tests {
                 "{status}"
             );
         }
-        let (_server, tiptap) = answering("DELETE", 500, "").await;
-        assert!(tiptap.delete_if_empty(DOC).await.is_err());
+        for status in [404, 500] {
+            let (_server, tiptap) = answering("DELETE", status, "").await;
+            assert!(tiptap.delete_if_empty(DOC).await.is_err(), "{status}");
+        }
     }
 
     #[tokio::test]

@@ -1254,6 +1254,40 @@ async fn a_reschedule_keeps_a_session_whose_notes_are_not_confirmed_empty() {
     .await;
 }
 
+/// A dropped session with an action refuses the reschedule whatever its notes hold, so the
+/// collab server isn't asked about them.
+#[tokio::test]
+async fn a_reschedule_refused_for_other_content_asks_nothing_about_notes() {
+    within_time_limit(async {
+        let db = database().await;
+        let mut collab = mockito::Server::new_async().await;
+        let (coach_id, series, mut sessions) = upcoming_series(&db, 2).await;
+        sessions[1] = opened(&db, sessions[1].clone()).await;
+        seed_action(&db, sessions[1].id, coach_id, "Follow up").await;
+        let asked = collab
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let err = keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
+            .await
+            .expect_err("the reschedule is refused");
+
+        assert!(
+            matches!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Entity(
+                    EntityErrorKind::Conflict { .. }
+                ))
+            ),
+            "{err:?}"
+        );
+        asked.assert_async().await;
+    })
+    .await;
+}
+
 /// A second cancel of a series the first already removed records no audit event of its own.
 #[tokio::test]
 async fn a_repeated_series_cancel_is_audited_once() {
