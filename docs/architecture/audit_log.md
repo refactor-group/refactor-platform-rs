@@ -20,6 +20,8 @@ and after; keep it to strings, integers, booleans and ids.
 | `member_added` | `user` |
 | `member_removed` | `user` |
 | `member_role_changed` | `user` |
+| `session_cancelled` | `coaching_session` |
+| `series_cancelled` | `coaching_session_series` |
 
 ## Guarantees
 

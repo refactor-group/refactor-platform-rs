@@ -27,6 +27,9 @@ pub struct ConnectionId(pub u64);
 
 const BROADCAST_CAPACITY: usize = 256;
 
+/// Why a connection is refused a deleted document.
+pub const DELETED: &str = "document deleted";
+
 /// Shared state poked by `handle` (and by `observe_update_v1`) and read by the
 /// persist task to decide when a coalesced store should fire.
 struct PersistState {
@@ -63,6 +66,8 @@ pub struct Document {
     // Retained for its side effect: dropping unsubscribes the update observer.
     _update_sub: yrs::Subscription,
     persist_task: Mutex<Option<JoinHandle<()>>>,
+    // Set once the document is deleted: it stops applying updates and is never saved again.
+    discarded: AtomicBool,
     // Empty when this `Document` was opened outside the registry. When set,
     // `Drop` self-removes the registry's cell iff `conns` is empty, so that an
     // idle, unjoined doc is auto-evicted as its last `Arc` is released.
@@ -131,6 +136,7 @@ impl Document {
             persist,
             _update_sub: update_sub,
             persist_task: Mutex::new(Some(persist_task)),
+            discarded: AtomicBool::new(false),
             registry,
         }))
     }
@@ -156,10 +162,37 @@ impl Document {
         self.conns.lock().remove(&id);
     }
 
+    /// Stop the document for good after it was deleted: drop its pending save unwritten and
+    /// tell every joined connection it may no longer use it.
+    pub async fn discard(&self) {
+        self.discarded.store(true, Ordering::Release);
+        let persist_task = self.persist_task.lock().take();
+        if let Some(task) = persist_task {
+            task.abort();
+            let _ = task.await;
+        }
+        let denied = Frame {
+            name: self.name.clone(),
+            body: Body::PermissionDenied(DELETED.to_string()),
+        }
+        .encode();
+        self.conns.lock().drain().for_each(|(_, tx)| {
+            let _ = tx.send(denied.clone());
+        });
+    }
+
+    /// Whether the document was deleted while loaded.
+    pub fn is_discarded(&self) -> bool {
+        self.discarded.load(Ordering::Acquire)
+    }
+
     /// Apply a body sent by `from`. Returns reply frames the server must send
     /// back to `from` directly (sync replies, ack). Peer fan-out happens on
     /// the per-connection broadcast channels returned by `join`.
     pub async fn handle(&self, from: ConnectionId, body: Body) -> Result<Vec<Body>, StorageError> {
+        if self.is_discarded() {
+            return Ok(vec![Body::PermissionDenied(DELETED.to_string())]);
+        }
         match body {
             Body::SyncStep1(client_sv) => Ok(vec![self.reply_step2(&client_sv)]),
             Body::SyncStep2(bytes) => {
@@ -190,6 +223,9 @@ impl Document {
     /// Force-persist the current state. Production uses debounced write-behind
     /// plus a shutdown flush; tests call this directly to assert durability.
     pub async fn flush(&self) -> Result<(), StorageError> {
+        if self.is_discarded() {
+            return Ok(());
+        }
         let bytes = self.snapshot_state();
         self.persist.dirty.store(false, Ordering::Release);
         self.storage.store(&self.name, &bytes).await

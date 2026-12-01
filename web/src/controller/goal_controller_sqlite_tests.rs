@@ -7,6 +7,7 @@
 
 use axum::http::{Method, StatusCode};
 use domain::status::Status;
+use domain::test_utils::sqlite::fixture::seed_content_free_session;
 use domain::test_utils::sqlite::read_back::{goal_state, relationship_goals, session_goals};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -449,5 +450,62 @@ async fn signed_out_callers_cannot_reach_goals() {
             (Method::GET, format!("/users/{coach}/goals")),
         ]
     }))
+    .await;
+}
+
+/// GOAL-37: a goal belongs to its relationship, so it stays readable after the session it was
+/// created in is cancelled; a new goal naming that session as its origin answers the 410.
+#[tokio::test]
+async fn a_goal_outlives_the_session_it_was_created_in() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let r1 = app.fixture.r1;
+        let session = seed_content_free_session(app.db(), r1).await;
+        let in_session = |title: &str| {
+            let mut body = goal(r1, title);
+            body["created_in_session_id"] = json!(session);
+            body
+        };
+        let created = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                "/goals",
+                Some(in_session("Kept")),
+            )
+            .await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+        let goal_id = *created.ids().first().expect("the goal");
+        let deleted = app
+            .send(
+                Caller::Coach,
+                Method::DELETE,
+                &format!("/coaching_sessions/{session}"),
+                None,
+            )
+            .await;
+        assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+
+        let (read, ids) = app
+            .expect(
+                Caller::Coachee,
+                Method::GET,
+                &format!("/goals/{goal_id}"),
+                None,
+            )
+            .await;
+        assert_eq!((read, ids), (StatusCode::OK, [goal_id].into()));
+
+        let refused = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                "/goals",
+                Some(in_session("Late")),
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::GONE, "{}", refused.body);
+        assert_eq!(refused.body["error"], "coaching_session_cancelled");
+    })
     .await;
 }

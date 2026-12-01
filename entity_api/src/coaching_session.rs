@@ -1,8 +1,10 @@
 use super::error::{EntityApiErrorKind, Error};
+use crate::cancelled_coaching_session;
 use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
 use crate::duration::Duration;
 use crate::mutate::UpdateMap;
 use chrono::NaiveDateTime;
+use entity::cancelled_coaching_sessions::Reason;
 use entity::coaching_relationship_kind::{Kind, Seat};
 use entity::{
     actions, agreements, coaching_relationships,
@@ -266,18 +268,23 @@ pub async fn find_future_sessions_by_series_id(
         .await?)
 }
 
-/// Bulk-deletes coaching sessions by id. Returns the number of rows removed.
-/// FK cascades on dependent rows (goals, recordings, transcriptions) handle
-/// child cleanup.
-pub async fn bulk_delete_by_ids(db: &impl ConnectionTrait, ids: &[Id]) -> Result<u64, Error> {
+/// Bulk-deletes coaching sessions by id and records each one deleted as gone for `reason`.
+/// Returns the rows removed. FK cascades on dependent rows (goals, recordings,
+/// transcriptions) handle child cleanup.
+pub async fn bulk_delete_by_ids(
+    db: &impl ConnectionTrait,
+    ids: &[Id],
+    reason: Reason,
+) -> Result<Vec<Model>, Error> {
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
-    let result = Entity::delete_many()
+    let deleted = Entity::delete_many()
         .filter(Column::Id.is_in(ids.iter().copied()))
-        .exec(db)
+        .exec_with_returning(db)
         .await?;
-    Ok(result.rows_affected)
+    cancelled_coaching_session::record(db, &deleted, reason).await?;
+    Ok(deleted)
 }
 
 /// Where [`move_to_slot`] puts a series session.
@@ -840,9 +847,11 @@ pub async fn find_by_ids_with_coaching_relationship(
         .collect())
 }
 
+/// Deletes a coaching session and records it as cancelled.
 pub async fn delete(db: &impl ConnectionTrait, coaching_session_id: Id) -> Result<(), Error> {
-    Entity::delete_by_id(coaching_session_id).exec(db).await?;
-    Ok(())
+    bulk_delete_by_ids(db, &[coaching_session_id], Reason::Cancelled)
+        .await
+        .map(|_| ())
 }
 
 /// Acquires a transaction-scoped Postgres advisory lock keyed on the session
@@ -2738,25 +2747,6 @@ mod tests {
                     coaching_session_id.into(),
                     sea_orm::Value::BigUnsigned(Some(1))
                 ]
-            )]
-        );
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn delete_deletes_a_single_record() -> Result<(), Error> {
-        let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
-
-        let coaching_session_id = Id::new_v4();
-        let _ = delete(&db, coaching_session_id).await;
-
-        assert_eq!(
-            db.into_transaction_log(),
-            [Transaction::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                r#"DELETE FROM "refactor_platform"."coaching_sessions" WHERE "coaching_sessions"."id" = $1"#,
-                [coaching_session_id.into(),]
             )]
         );
 

@@ -572,3 +572,128 @@ async fn a_series_with_a_colleague_who_left_is_refused() {
     })
     .await;
 }
+
+/// A three-session weekly series created in R1 by its coach: the series and its sessions in
+/// date order.
+async fn weekly_series(app: &mut TestApp) -> (Id, [Id; 3]) {
+    let created = app
+        .send(
+            Caller::Coach,
+            Method::POST,
+            "/coaching_session_series",
+            Some(json!({
+                "coaching_relationship_id": app.fixture.r1,
+                "start_at": start_in(10),
+                "recurrence": { "frequency": "weekly", "interval": 1, "count": 3 },
+            })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let series = *ids_in(&created.body["data"]["series"])
+        .first()
+        .expect("one series");
+    let sessions = [0, 1, 2].map(|at| {
+        *ids_in(&created.body["data"]["sessions"][at])
+            .first()
+            .expect("a session")
+    });
+    (series, sessions)
+}
+
+/// The 410 details `caller` gets for GET `path`.
+async fn gone(app: &mut TestApp, caller: Caller, path: &str, error: &str) -> Value {
+    let reply = app.send(caller, Method::GET, path, None).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::GONE,
+        "{caller:?} {path}: {}",
+        reply.body
+    );
+    assert_eq!(reply.body["error"], error, "{path}");
+    reply.body["details"].clone()
+}
+
+/// SER-30: a cancelled series answers 410 to its participants, and so does each session the
+/// cancel removed, naming the series as the cause.
+#[tokio::test]
+async fn a_cancelled_series_and_its_sessions_are_gone_for_participants() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (series, [first, ..]) = weekly_series(&mut app).await;
+        let path = format!("/coaching_session_series/{series}");
+        let cancelled = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+        assert!(cancelled.status.is_success(), "{}", cancelled.body);
+
+        for caller in [Caller::Coach, Caller::Coachee] {
+            let details = gone(&mut app, caller, &path, "coaching_session_series_cancelled").await;
+            assert_eq!(details["coaching_session_series_id"], json!(series));
+
+            let session = format!("/coaching_sessions/{first}");
+            let details = gone(&mut app, caller, &session, "coaching_session_cancelled").await;
+            assert_eq!(details["reason"], "series_cancelled");
+            assert_eq!(details["coaching_session_series_id"], json!(series));
+        }
+    })
+    .await;
+}
+
+/// SER-31: anyone else gets what they get for a live series.
+#[tokio::test]
+async fn a_cancelled_series_answers_others_as_a_live_one_does() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (cancelled, _) = weekly_series(&mut app).await;
+        let path = format!("/coaching_session_series/{cancelled}");
+        let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+        assert!(reply.status.is_success(), "{}", reply.body);
+        let live = format!("/coaching_session_series/{}", app.fixture.sr1);
+
+        for caller in NON_PARTICIPANTS {
+            let (as_live, _) = app.expect(caller, Method::GET, &live, None).await;
+            let (as_cancelled, _) = app.expect(caller, Method::GET, &path, None).await;
+            assert_eq!(as_cancelled, as_live, "{caller:?}");
+        }
+    })
+    .await;
+}
+
+/// SER-32: a session a "reschedule from here" left no slot answers 410 as removed by the
+/// reschedule, naming the series that carries on; the moved sessions keep their ids.
+#[tokio::test]
+async fn a_session_dropped_by_a_reschedule_is_gone_as_rescheduled_away() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (series, [first, second, third]) = weekly_series(&mut app).await;
+
+        let rescheduled = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                &format!("/coaching_session_series/{series}/reschedule"),
+                Some(json!({
+                    "coaching_session_id": first,
+                    "start_at": start_in(11),
+                    "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
+                })),
+            )
+            .await;
+        assert_eq!(rescheduled.status, StatusCode::OK, "{}", rescheduled.body);
+        assert_eq!(
+            ids_in(&rescheduled.body["data"]["sessions"]),
+            BTreeSet::from([first, second]),
+            "the moved sessions keep their ids"
+        );
+
+        let path = format!("/coaching_sessions/{third}");
+        let details = gone(
+            &mut app,
+            Caller::Coachee,
+            &path,
+            "coaching_session_cancelled",
+        )
+        .await;
+        assert_eq!(details["reason"], "rescheduled_away");
+        assert_eq!(details["coaching_session_series_id"], json!(series));
+    })
+    .await;
+}

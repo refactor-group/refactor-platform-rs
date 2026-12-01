@@ -42,6 +42,7 @@ const ACTION_TARGET: &str = "action";
         (status = 403, description = "Not a participant in the session"),
         (status = 404, description = "Coaching session not found"),
         (status = 422, description = "Unsupported target or status"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -82,6 +83,7 @@ pub async fn index(
         (status = 403, description = "Not a participant in the session"),
         (status = 404, description = "Coaching session not found"),
         (status = 422, description = "Unsupported target"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -121,6 +123,7 @@ pub async fn scan(
         (status = 404, description = "Coaching session not found"),
         (status = 409, description = "A scan is running or already completed"),
         (status = 422, description = "Unsupported target, or suggestions are not available for this session"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -171,6 +174,7 @@ pub async fn start_scan(
         (status = 404, description = "Suggestion not found in this session"),
         (status = 409, description = "The suggestion is no longer pending, or an assignee is no longer a member of the organization: `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 422, description = "Invalid edits"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -212,6 +216,7 @@ pub async fn accept(
         (status = 403, description = "The coachee may not dismiss this suggestion"),
         (status = 404, description = "Suggestion not found in this session"),
         (status = 409, description = "The suggestion is not pending"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -250,6 +255,7 @@ pub async fn dismiss(
         (status = 403, description = "The coachee may not restore this suggestion"),
         (status = 404, description = "Suggestion not found in this session"),
         (status = 409, description = "The suggestion is not dismissed"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

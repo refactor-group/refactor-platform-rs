@@ -43,7 +43,8 @@ fn get_x_version(parts: &mut Parts) -> Result<HeaderValue, RejectionType> {
         Err((
             StatusCode::BAD_REQUEST,
             format!("`{}` header is missing", ApiVersion::field_name()),
-        ))
+        )
+            .into())
     }
 }
 
@@ -77,6 +78,7 @@ fn is_current_api_version(
                 "`{}` header is not a valid API version",
                 ApiVersion::field_name()
             ),
-        ))
+        )
+            .into())
     }
 }

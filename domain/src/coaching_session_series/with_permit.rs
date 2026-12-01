@@ -8,6 +8,7 @@ use sea_orm::DatabaseConnection;
 use service::config::Config;
 
 use super::{FollowingReschedule, Model, Rescheduled, Timing};
+use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
 use crate::coaching_session::publish_sessions_changed;
@@ -50,13 +51,15 @@ pub async fn reschedule_following(
     db: &DatabaseConnection,
     config: &Config,
     event_publisher: &EventPublisher,
+    recorder: &dyn Recorder,
     permit: &SchedulingPermit,
     series: &Model,
     request: FollowingReschedule,
 ) -> Result<Rescheduled, Error> {
     ensure_permits(permit, series.coaching_relationship_id)?;
     let rescheduled =
-        super::reschedule_following(db, config, series.id, permit.user_id(), request).await?;
+        super::reschedule_following(db, config, recorder, series.id, permit.user_id(), request)
+            .await?;
     publish_rescheduled(db, event_publisher, permit, series, &rescheduled).await;
     Ok(rescheduled)
 }
@@ -98,11 +101,20 @@ pub async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
     event_publisher: &EventPublisher,
+    recorder: &dyn Recorder,
     permit: &SchedulingPermit,
     series: &Model,
 ) -> Result<(), Error> {
     ensure_permits(permit, series.coaching_relationship_id)?;
-    let touched = super::delete_with_future_sessions(db, config, series, permit.user_id()).await?;
+    let touched = super::delete_with_future_sessions(
+        db,
+        config,
+        recorder,
+        permit.relationship().organization_id,
+        series,
+        permit.user_id(),
+    )
+    .await?;
     publish_sessions_changed(
         db,
         event_publisher,

@@ -7,9 +7,12 @@
 
 pub mod with_permit;
 
+use crate::audit_event::{self, Recorder};
+use crate::cancelled_coaching_sessions::Reason;
 use crate::coaching_relationship::{self, ensure_required_participants_are_members};
 use crate::coaching_relationships;
 use crate::coaching_session;
+use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
 use crate::coaching_sessions;
 use crate::duration::Duration;
@@ -22,10 +25,13 @@ use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::gateway::ical;
 use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
-use crate::Id;
+use crate::{Actor, Id};
 use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
-use entity_api::{coaching_session_pending_invite, coaching_session_series};
+use entity_api::{
+    cancelled_coaching_session_series as cancelled_series, coaching_session_pending_invite,
+    coaching_session_series,
+};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use futures::TryFutureExt;
 use log::{debug, warn};
@@ -168,6 +174,41 @@ pub(crate) async fn create_with_sessions(
 async fn publication_zone(db: &DatabaseConnection, owner_id: Id) -> Result<Tz, Error> {
     let owner = entity_api::user::find_by_id_without_roles(db, owner_id).await?;
     Ok(emails::publication_zone(&owner))
+}
+
+/// A series as [`find_live_or_cancelled`] found it.
+pub type FoundSeries = Found<Model, cancelled_series::Model>;
+
+/// Series `id` with its relationship, live or cancelled. An id never scheduled, or one whose
+/// relationship is gone with its records, is a `NotFound`.
+pub async fn find_live_or_cancelled(
+    db: &DatabaseConnection,
+    id: Id,
+) -> Result<(FoundSeries, coaching_relationships::Model), Error> {
+    let found = live_or_cancelled(coaching_session_series::find_by_id(db, id).await, || {
+        cancelled_series::find_by_id(db, id)
+    })
+    .await?;
+    let relationship_id = match &found {
+        Found::Live(series) => series.coaching_relationship_id,
+        Found::Cancelled(record) => record.coaching_relationship_id,
+    };
+    let relationship = coaching_relationship::find_by_id(db, relationship_id).await?;
+    Ok((found, relationship))
+}
+
+impl Gone for cancelled_series::Model {
+    fn gone(&self) -> Error {
+        Error::gone(
+            "coaching_session_series_cancelled",
+            "This series was cancelled.",
+            serde_json::json!({
+                "reason": Reason::Cancelled,
+                "cancelled_at": self.cancelled_at,
+                "coaching_session_series_id": self.coaching_session_series_id,
+            }),
+        )
+    }
 }
 
 /// List every series owned by the given coaching relationship.
@@ -531,6 +572,7 @@ fn rule_of(series: &Model) -> Result<SeriesRule, Error> {
 pub(crate) async fn reschedule_following(
     db: &DatabaseConnection,
     config: &Config,
+    recorder: &dyn Recorder,
     series_id: Id,
     acting_user_id: Id,
     request: FollowingReschedule,
@@ -666,7 +708,12 @@ pub(crate) async fn reschedule_following(
     )
     .await?;
     coaching_session::stamp_inserted_notice(&txn, &relationship, &created).await?;
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &leftover_ids).await?;
+    let removed = entity_api::coaching_session::bulk_delete_by_ids(
+        &txn,
+        &leftover_ids,
+        Reason::RescheduledAway,
+    )
+    .await?;
 
     let previous_overrides = plan.previous_overrides(&existing_rule);
     let (reissued, _) = emails::retire_previous_overrides(&existing, &previous_overrides, &target)?;
@@ -682,6 +729,23 @@ pub(crate) async fn reschedule_following(
     let moved: Vec<coaching_sessions::Model> = moved.into_iter().map(as_published).collect();
     let created: Vec<coaching_sessions::Model> = created.into_iter().map(as_published).collect();
     let listed = by_date(moved.iter().chain(&created).cloned());
+    recorder
+        .record_all(
+            &txn,
+            // Only the rows this removed: one cancelled meanwhile keeps its own record.
+            removed
+                .iter()
+                .map(|leftover| {
+                    audit_event::session_cancelled(
+                        Actor::new(acting_user_id),
+                        relationship.organization_id,
+                        leftover,
+                        Reason::RescheduledAway,
+                    )
+                })
+                .collect(),
+        )
+        .await?;
 
     // Every row and session lock is held, so the outbox's conversation lock comes last.
     if let Some(notice) = &notice {
@@ -785,6 +849,8 @@ async fn settle_told(
 pub(crate) async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
+    recorder: &dyn Recorder,
+    organization_id: Id,
     series: &Model,
     actor_id: Id,
 ) -> Result<Vec<Id>, Error> {
@@ -831,7 +897,8 @@ pub(crate) async fn delete_with_future_sessions(
             .filter(|session| future_ids.contains(&session.id))
             .collect();
 
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids).await?;
+    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids, Reason::SeriesCancelled)
+        .await?;
 
     // Bump the SEQUENCE inside the delete transaction so the cancellation outranks any
     // reschedule that commits alongside it. Reading the series before the transaction and
@@ -843,7 +910,15 @@ pub(crate) async fn delete_with_future_sessions(
         .await
         .ok();
 
-    coaching_session_series::delete(&txn, series_id).await?;
+    // A concurrent cancel that already removed the series is not this actor's.
+    if coaching_session_series::delete(&txn, series_id).await? {
+        recorder
+            .record(
+                &txn,
+                audit_event::series_cancelled(Actor::new(actor_id), organization_id, series),
+            )
+            .await?;
+    }
 
     // The session locks and the series row are held, so the outbox's conversation lock
     // comes last.
@@ -1111,11 +1186,30 @@ mod tests {
     use super::*;
     use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
+    use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
         both_participants_are_members, members, membership_statements, user_with_email, Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
+
+    /// Deletes `series` as `actor_id`, of a new organization.
+    async fn delete_as(
+        db: &DatabaseConnection,
+        config: &Config,
+        series: &Model,
+        actor_id: Id,
+    ) -> Result<Vec<Id>, Error> {
+        delete_with_future_sessions(
+            db,
+            config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            series,
+            actor_id,
+        )
+        .await
+    }
 
     fn weekly_rule_count(n: u32) -> Recurrence {
         Recurrence {
@@ -1311,6 +1405,7 @@ mod tests {
         reschedule_following(
             &db,
             &mailbox.config(),
+            &MemoryRecorder::default(),
             series.id,
             p.coach.id,
             FollowingReschedule {
@@ -1637,12 +1732,18 @@ mod tests {
             }])
             // re-read of the future sessions, now under the locks
             .append_query_results(vec![future_sessions.clone()])
-            // bulk_delete_by_ids → DELETE
+            // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
+            .append_query_results(vec![future_sessions.clone()])
+            // increment_ical_sequence → UPDATE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // coaching_session_series::delete → DELETE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // the sessions' cancellation records → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 2,
             }])
-            // coaching_session_series::delete → DELETE
+            // the series' cancellation record → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -1654,7 +1755,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete_with_future_sessions(
+        delete_as(
             &db,
             &test_config(),
             &series_row(series_id, relationship_id),
@@ -1707,12 +1808,18 @@ mod tests {
             }])
             // re-read of the future sessions, now under the locks
             .append_query_results(vec![vec![future_session.clone()]])
-            // bulk_delete_by_ids → DELETE
+            // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
+            .append_query_results(vec![vec![future_session.clone()]])
+            // increment_ical_sequence → UPDATE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // coaching_session_series::delete → DELETE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // the sessions' cancellation records → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // coaching_session_series::delete → DELETE
+            // the series' cancellation record → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -1726,7 +1833,7 @@ mod tests {
 
         // Tiptap is unreachable, so cleanup fails internally — but the call
         // returns Ok, proving the failure is swallowed rather than propagated.
-        delete_with_future_sessions(
+        delete_as(
             &db,
             &test_config(),
             &series_row(series_id, relationship_id),
@@ -1811,19 +1918,32 @@ mod tests {
             archived_at: None,
             archived_by: None,
         };
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results([snapshot])
-            .append_query_results([Vec::<coaching_session_images::Model>::new()])
-            .append_query_results([[relationship]])
-            .append_query_results([[coach.clone()], [coachee]])
-            .append_query_results([[organization]])
-            .append_query_results([locked])
-            .append_query_results([[bumped]])
-            .append_exec_results((0..10).map(|_| exec_ok()))
-            .into_connection();
+        // With nothing upcoming the delete loads no email, reads no images and deletes no
+        // session, so only the snapshot, the re-read and the series statements run.
+        let upcoming = !snapshot.is_empty();
+        let db =
+            MockDatabase::new(DatabaseBackend::Postgres).append_query_results([snapshot.clone()]);
+        let db = if upcoming {
+            db.append_query_results([Vec::<coaching_session_images::Model>::new()])
+                .append_query_results([[relationship]])
+                .append_query_results([[coach.clone()], [coachee]])
+                .append_query_results([[organization]])
+        } else {
+            db
+        }
+        .append_query_results([locked]);
+        // the deleted sessions, then the SEQUENCE bump and the series delete, each RETURNING
+        let db = if upcoming {
+            db.append_query_results([snapshot])
+        } else {
+            db
+        }
+        .append_query_results([[bumped.clone()], [bumped]])
+        .append_exec_results((0..10).map(|_| exec_ok()))
+        .into_connection();
         let mailbox = Mailbox::new().await;
 
-        delete_with_future_sessions(&db, &mailbox.config(), series, coach.id)
+        delete_as(&db, &mailbox.config(), series, coach.id)
             .await
             .expect("the delete succeeds");
 
@@ -2015,6 +2135,7 @@ mod tests {
         let err = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2056,6 +2177,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2127,6 +2249,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &mailbox.config(),
+            &MemoryRecorder::default(),
             series.id,
             london_colleague,
             FollowingReschedule {
@@ -2174,6 +2297,7 @@ mod tests {
         let err = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2283,6 +2407,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2419,6 +2544,7 @@ mod tests {
         reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             acting_user,
             FollowingReschedule {

@@ -9,6 +9,7 @@ use sea_orm::DatabaseConnection;
 use service::config::Config;
 
 use super::publish_sessions_changed;
+use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
 use crate::coaching_sessions::Model;
@@ -61,11 +62,20 @@ pub async fn delete(
     db: &DatabaseConnection,
     config: &Config,
     event_publisher: &EventPublisher,
+    recorder: &dyn Recorder,
     permit: &SchedulingPermit,
     session: &Model,
 ) -> Result<(), Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
-    super::delete(db, config, session.id, permit.user_id()).await?;
+    super::delete(
+        db,
+        config,
+        recorder,
+        permit.relationship().organization_id,
+        session.id,
+        permit.user_id(),
+    )
+    .await?;
     publish_session_changed(db, event_publisher, permit, session).await;
     Ok(())
 }

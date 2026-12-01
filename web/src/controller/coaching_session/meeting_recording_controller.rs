@@ -33,6 +33,7 @@ pub struct StartRecordingParams {
         (status = 401, description = "Unauthorized"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -68,6 +69,7 @@ pub async fn read(
         (status = 409, description = "An active recording already exists for this session (`details.reason` is `recording_already_active`), or the session's organization is archived (`error` is `organization_archived`, no `details`)"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -114,6 +116,7 @@ pub async fn create(
         (status = 404, description = "No active recording found for this session"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

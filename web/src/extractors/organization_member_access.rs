@@ -62,7 +62,8 @@ where
                     Err((
                         StatusCode::NOT_FOUND,
                         format!("Organization {organization_id} not found"),
-                    ))
+                    )
+                        .into())
                 }
                 _ => Err(lookup_rejection(domain_err)),
             };
@@ -83,7 +84,8 @@ where
             return Err((
                 StatusCode::FORBIDDEN,
                 "You are not authorized to access the organization".to_string(),
-            ));
+            )
+                .into());
         }
 
         Ok(OrganizationMemberAccess(organization_id))

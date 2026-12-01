@@ -69,7 +69,8 @@ pub async fn coaching_sessions_by_goal(
         (status = 404, description = "Coaching relationship or created-in session not found"),
         (status = 405, description = "Method not allowed"),
         (status = 500, description = "Internal Server Error"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -90,12 +91,14 @@ pub async fn create(
     }
 
     if let Some(session_id) = goal_model.created_in_session_id {
-        let session = CoachingSessionApi::find_by_id(app_state.db_conn_ref(), session_id).await?;
-        if session.coaching_relationship_id != goal_model.coaching_relationship_id {
+        let (found, relationship) =
+            CoachingSessionApi::find_live_or_cancelled(app_state.db_conn_ref(), session_id).await?;
+        if relationship.id != goal_model.coaching_relationship_id {
             return Err(Error::validation(
                 "created_in_session_id must name a session of the goal's relationship.",
             ));
         }
+        found.live()?;
     }
 
     let goal = GoalApi::create(

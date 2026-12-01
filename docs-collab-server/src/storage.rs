@@ -3,7 +3,7 @@
 //! `Storage` is the abstract interface; `MemoryStorage` backs tests,
 //! `PostgresStorage` backs runtime via `sqlx`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -17,18 +17,23 @@ pub enum StorageError {
     Backend(String),
     #[error("not found")]
     NotFound,
+    /// The document was deleted; it may not be loaded or written again.
+    #[error("document deleted")]
+    Deleted,
 }
 
 /// Blob persistence for a single named document.
 #[async_trait]
 pub trait Storage: Send + Sync + 'static {
-    /// Load the persisted state for `name`, or `None` if absent.
+    /// Load the persisted state for `name`, or `None` if absent. A deleted document is
+    /// [`StorageError::Deleted`].
     async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>, StorageError>;
 
-    /// Upsert the document's state bytes.
+    /// Upsert the document's state bytes. Does nothing once the document is deleted, so a
+    /// late save cannot bring it back.
     async fn store(&self, name: &str, state: &[u8]) -> Result<(), StorageError>;
 
-    /// Remove the row for `name`; not-found is not an error.
+    /// Wipe the state for `name` and mark it deleted for good; not-found is not an error.
     async fn delete(&self, name: &str) -> Result<(), StorageError>;
 
     /// Confirm the backend answers, for the readiness check.
@@ -39,6 +44,7 @@ pub trait Storage: Send + Sync + 'static {
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
     inner: Mutex<HashMap<String, Vec<u8>>>,
+    deleted: Mutex<HashSet<String>>,
 }
 
 impl MemoryStorage {
@@ -50,15 +56,21 @@ impl MemoryStorage {
 #[async_trait]
 impl Storage for MemoryStorage {
     async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        Ok(self.inner.lock().get(name).cloned())
+        match self.deleted.lock().contains(name) {
+            true => Err(StorageError::Deleted),
+            false => Ok(self.inner.lock().get(name).cloned()),
+        }
     }
 
     async fn store(&self, name: &str, state: &[u8]) -> Result<(), StorageError> {
-        self.inner.lock().insert(name.to_string(), state.to_vec());
+        if !self.deleted.lock().contains(name) {
+            self.inner.lock().insert(name.to_string(), state.to_vec());
+        }
         Ok(())
     }
 
     async fn delete(&self, name: &str) -> Result<(), StorageError> {
+        self.deleted.lock().insert(name.to_string());
         self.inner.lock().remove(name);
         Ok(())
     }
@@ -126,10 +138,29 @@ impl PostgresStorage {
             "CREATE TABLE IF NOT EXISTS {schema}.collab_documents (\
                  name TEXT PRIMARY KEY, \
                  state BYTEA NOT NULL, \
-                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()\
+                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), \
+                 deleted_at TIMESTAMPTZ\
              )"
         );
         run_bootstrap_ddl(pool, &create_table).await?;
+        // A table created before deletes were kept lacks the column. Checked first, so a start
+        // needs neither ownership nor the table lock once it is there.
+        let has_deleted_at = sqlx::query(
+            "SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = 'collab_documents' \
+             AND column_name = 'deleted_at'",
+        )
+        .bind(schema)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| StorageError::Backend(e.to_string()))?
+        .is_some();
+        if !has_deleted_at {
+            let add_deleted_at = format!(
+                "ALTER TABLE {schema}.collab_documents ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"
+            );
+            run_bootstrap_ddl(pool, &add_deleted_at).await?;
+        }
         Ok(())
     }
 }
@@ -171,25 +202,30 @@ fn validate_schema_ident(schema: &str) -> Result<(), StorageError> {
 impl Storage for PostgresStorage {
     async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>, StorageError> {
         let sql = format!(
-            "SELECT state FROM {}.collab_documents WHERE name = $1",
+            "SELECT state, deleted_at IS NOT NULL AS deleted \
+             FROM {}.collab_documents WHERE name = $1",
             self.schema
         );
-        sqlx::query(AssertSqlSafe(sql))
+        let Some(row) = sqlx::query(AssertSqlSafe(sql))
             .bind(name)
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| StorageError::Backend(e.to_string()))?
-            .map(|r| {
-                r.try_get::<Vec<u8>, _>("state")
-                    .map_err(|e| StorageError::Backend(e.to_string()))
-            })
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        let read = |e: sqlx::Error| StorageError::Backend(e.to_string());
+        match row.try_get::<bool, _>("deleted").map_err(read)? {
+            true => Err(StorageError::Deleted),
+            false => row.try_get::<Vec<u8>, _>("state").map(Some).map_err(read),
+        }
     }
 
     async fn store(&self, name: &str, state: &[u8]) -> Result<(), StorageError> {
         let sql = format!(
             "INSERT INTO {}.collab_documents (name, state) VALUES ($1, $2) \
-             ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
+             ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, updated_at = now() \
+             WHERE collab_documents.deleted_at IS NULL",
             self.schema
         );
         sqlx::query(AssertSqlSafe(sql))
@@ -202,8 +238,11 @@ impl Storage for PostgresStorage {
     }
 
     async fn delete(&self, name: &str) -> Result<(), StorageError> {
+        // The row stays, emptied, as the mark that refuses later loads and saves.
         let sql = format!(
-            "DELETE FROM {}.collab_documents WHERE name = $1",
+            "INSERT INTO {}.collab_documents (name, state, deleted_at) VALUES ($1, '', now()) \
+             ON CONFLICT (name) DO UPDATE \
+             SET state = '', deleted_at = now(), updated_at = now()",
             self.schema
         );
         sqlx::query(AssertSqlSafe(sql))

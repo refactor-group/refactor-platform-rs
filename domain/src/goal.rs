@@ -1,3 +1,4 @@
+use crate::coaching_session::unless_cancelled_in;
 use crate::error::Error;
 use crate::events::{DomainEvent, EventPublisher};
 use crate::goals::Model;
@@ -26,10 +27,19 @@ pub async fn create(
     goal_model: Model,
     user_id: Id,
 ) -> Result<Model, Error> {
+    let created_in_session_id = goal_model.created_in_session_id;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
 
-    let goal = GoalApi::create(&txn, goal_model, user_id).await?;
-    link_to_created_in_session(&txn, &goal).await?;
+    let created = async {
+        let goal = GoalApi::create(&txn, goal_model, user_id).await?;
+        link_to_created_in_session(&txn, &goal).await?;
+        Ok(goal)
+    }
+    .await;
+    let (goal, txn) = match created_in_session_id {
+        Some(session_id) => unless_cancelled_in(db, session_id, created, txn).await?,
+        None => (created?, txn),
+    };
 
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
@@ -57,7 +67,10 @@ pub async fn create(
 
 /// Links a newly created goal to its `created_in_session` in the join table
 /// so that "goals linked to session X" queries return it immediately.
-async fn link_to_created_in_session(db: &impl ConnectionTrait, goal: &Model) -> Result<(), Error> {
+async fn link_to_created_in_session(
+    db: &impl ConnectionTrait,
+    goal: &Model,
+) -> Result<(), entity_api::error::Error> {
     if let Some(session_id) = goal.created_in_session_id {
         CoachingSessionGoalApi::create(db, session_id, goal.id).await?;
         debug!(

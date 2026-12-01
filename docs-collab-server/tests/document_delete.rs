@@ -1,0 +1,233 @@
+//! Deleting a document is for good: an editor holding it open is told and can't save, and no
+//! later connection can load it or write it back, even with a token that is still valid.
+//!
+//! These tests boot the real router on an ephemeral port and speak the wire protocol over a
+//! real socket with real HS256 tokens.
+
+use std::future::IntoFuture;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{Duration as ChronoDuration, Utc};
+use docs_collab_server::storage::StorageError;
+use docs_collab_server::{
+    build_router, AppState, Body, DocumentRegistry, Frame, JwtAuthenticator, MemoryStorage, Storage,
+};
+use futures_util::{SinkExt, StreamExt};
+use jsonwebtoken::{encode, EncodingKey, Header};
+use serde::Serialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
+
+const SECRET: &str = "document-delete-test-secret";
+const MANAGEMENT_KEY: &str = "document-delete-management-key";
+const SCOPE: &str = "org.rel.*";
+const DOC: &str = "org.rel.cccccccc-0000-0000-0000-000000000000-v0";
+const REPLY: Duration = Duration::from_secs(3);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Mirrors `domain/src/jwt/claims.rs` so the token shape matches production.
+#[derive(Serialize)]
+struct Claims {
+    exp: usize,
+    iat: usize,
+    ndf: usize,
+    iss: String,
+    sub: String,
+    aud: String,
+    #[serde(rename = "allowedDocumentNames")]
+    allowed_document_names: Vec<String>,
+}
+
+fn mint() -> String {
+    let now = Utc::now().timestamp() as usize;
+    let claims = Claims {
+        exp: (Utc::now() + ChronoDuration::hours(1)).timestamp() as usize,
+        iat: now,
+        ndf: now,
+        iss: "https://refactorcoach.com".into(),
+        sub: DOC.into(),
+        aud: "tiptap_app_id_value".into(),
+        allowed_document_names: vec![SCOPE.into()],
+    };
+    encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .expect("mint test token")
+}
+
+/// In-process server with the storage behind it. Holds the shutdown sender so the
+/// per-connection actors stay up.
+struct TestServer {
+    addr: std::net::SocketAddr,
+    storage: Arc<dyn Storage>,
+    _shutdown: watch::Sender<bool>,
+}
+
+async fn start_server() -> TestServer {
+    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let state = AppState {
+        registry: DocumentRegistry::new(storage.clone()),
+        storage: storage.clone(),
+        authenticator: Arc::new(JwtAuthenticator::new(SECRET)),
+        management_auth_key: Arc::from(MANAGEMENT_KEY),
+        shutdown: shutdown_rx,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(axum::serve(listener, build_router(state)).into_future());
+    TestServer {
+        addr,
+        storage,
+        _shutdown: shutdown_tx,
+    }
+}
+
+async fn connect(server: &TestServer) -> Socket {
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", server.addr))
+        .await
+        .expect("connect to in-process server");
+    ws
+}
+
+async fn send(ws: &mut Socket, body: Body) {
+    let bytes = Frame {
+        name: DOC.into(),
+        body,
+    }
+    .encode();
+    ws.send(Message::Binary(bytes)).await.expect("send frame");
+}
+
+/// The next frame whose body `pick` accepts, skipping the rest, or `None` once the socket stays
+/// quiet for `REPLY`.
+async fn next_matching(ws: &mut Socket, pick: impl Fn(&Body) -> bool) -> Option<Body> {
+    loop {
+        let msg = match timeout(REPLY, ws.next()).await {
+            Ok(Some(Ok(msg))) => msg,
+            Ok(Some(Err(e))) => panic!("socket error: {e}"),
+            Ok(None) | Err(_) => return None,
+        };
+        if let Message::Binary(bytes) = msg {
+            let body = Frame::decode(&bytes).expect("decode server frame").body;
+            if pick(&body) {
+                return Some(body);
+            }
+        }
+    }
+}
+
+fn denied(body: &Body) -> bool {
+    matches!(body, Body::PermissionDenied(_))
+}
+
+/// An update writing `text` into the shared document's `default` field.
+fn update(text: &str) -> Body {
+    let doc = Doc::new();
+    let field = doc.get_or_insert_text("default");
+    field.insert(&mut doc.transact_mut(), 0, text);
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    Body::Update(state)
+}
+
+/// Opens `DOC` with a valid token and writes `text` into it, waiting for the server's ack.
+async fn open_and_write(server: &TestServer, text: &str) -> Socket {
+    let mut ws = connect(server).await;
+    send(&mut ws, Body::AuthToken(mint())).await;
+    let authed = next_matching(&mut ws, |b| matches!(b, Body::Authenticated(_))).await;
+    assert!(authed.is_some(), "the token authenticates");
+    send(&mut ws, update(text)).await;
+    let acked = next_matching(&mut ws, |b| matches!(b, Body::SyncStatus(_))).await;
+    assert!(acked.is_some(), "the write is acknowledged");
+    ws
+}
+
+/// Sends the management DELETE for `DOC`; returns the status line.
+async fn delete(server: &TestServer) -> String {
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    stream
+        .write_all(
+            format!(
+                "DELETE /api/documents/{DOC} HTTP/1.1\r\nHost: test\r\nAuthorization: {MANAGEMENT_KEY}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("send request");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.expect("read reply");
+    reply.lines().next().unwrap_or_default().to_string()
+}
+
+/// The text stored for `DOC`, if storage still serves it.
+async fn stored_text(server: &TestServer) -> Result<Option<String>, StorageError> {
+    let bytes = server.storage.fetch(DOC).await?;
+    Ok(bytes.map(|bytes| {
+        let doc = Doc::new();
+        let field = doc.get_or_insert_text("default");
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(&bytes).expect("decode stored state"))
+            .expect("apply stored state");
+        let text = field.get_string(&doc.transact());
+        text
+    }))
+}
+
+/// An editor holding the document open is told it was deleted, and nothing it writes after
+/// is saved.
+#[tokio::test]
+async fn an_open_editor_is_told_and_cannot_save_after_a_delete() {
+    let server = start_server().await;
+    let mut editor = open_and_write(&server, "notes").await;
+
+    assert!(delete(&server).await.contains("204"), "the delete succeeds");
+    let told = next_matching(&mut editor, denied).await;
+    assert!(told.is_some(), "the open editor is told");
+
+    send(&mut editor, update("written after the delete")).await;
+    let refused = next_matching(&mut editor, denied).await;
+    assert!(refused.is_some(), "a later write is refused");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        matches!(stored_text(&server).await, Err(StorageError::Deleted)),
+        "nothing is saved back"
+    );
+}
+
+/// A new connection with a still-valid token can't load the deleted document, so it can't
+/// sync a local copy back into it.
+#[tokio::test]
+async fn a_deleted_document_cannot_be_opened_again() {
+    let server = start_server().await;
+    drop(open_and_write(&server, "notes").await);
+    assert!(delete(&server).await.contains("204"), "the delete succeeds");
+
+    let mut late = connect(&server).await;
+    send(&mut late, Body::AuthToken(mint())).await;
+    send(&mut late, update("a local copy")).await;
+    let refused = next_matching(&mut late, denied).await;
+
+    assert!(
+        matches!(refused, Some(Body::PermissionDenied(ref reason)) if reason == "document deleted"),
+        "{refused:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        matches!(stored_text(&server).await, Err(StorageError::Deleted)),
+        "the local copy is not saved"
+    );
+}

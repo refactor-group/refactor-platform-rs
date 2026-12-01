@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "mock")]
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_composition::brand;
 use crate::{coaching_sessions, organizations, users, Id};
 use base64::engine::general_purpose::STANDARD;
@@ -1254,15 +1256,18 @@ impl DeleteFixture {
         let reads = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([vec![self.session.clone()]])
             .append_query_results([Vec::<entity::coaching_session_images::Model>::new()]);
-        // Then the SEQUENCE bump; the DELETE, a lock per conversation and the outbox INSERT.
+        // Then the SEQUENCE bump and the DELETE, each RETURNING the row; the cancellation
+        // record, a lock per conversation and the outbox INSERT.
         let db = loads(reads)
-            .append_query_results([vec![self.bumped()]])
+            .append_query_results([vec![self.bumped()], vec![self.bumped()]])
             .append_exec_results([done(), done(), done(), done()])
             .into_connection();
 
         crate::coaching_session::delete(
             &db,
             &create_config_with_mock("http://localhost:1"),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             self.session.id,
             self.coach.id,
         )
