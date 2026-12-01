@@ -586,7 +586,8 @@ fn people_of(relationship: &coaching_relationships::Model) -> People {
     }
 }
 
-/// Rejects a goal outside the session's coaching relationship as one that doesn't exist.
+/// Rejects a goal outside the session's coaching relationship, and a missing one alike, as edits
+/// to correct: a 404 here would read as the suggestion being gone.
 async fn check_goal(
     db: &DatabaseConnection,
     session: &coaching_sessions::Model,
@@ -595,9 +596,13 @@ async fn check_goal(
     let Some(goal_id) = goal_id else {
         return Ok(());
     };
-    goal::find_in_relationship(db, goal_id, session.coaching_relationship_id)
-        .await
-        .map(|_| ())
+    match goal::find_in_relationship(db, goal_id, session.coaching_relationship_id).await {
+        Ok(_) => Ok(()),
+        Err(e) if is_not_found(&e) => {
+            Err(validation("The goal is not in this coaching relationship."))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The action `edits` describe on top of `stored`, with a trimmed body and no repeated assignee.
@@ -689,6 +694,13 @@ fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
             suggestion.id
         ))
     })
+}
+
+fn is_not_found(error: &Error) -> bool {
+    matches!(
+        error.error_kind,
+        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound))
+    )
 }
 
 fn conflict(message: &str) -> Error {
