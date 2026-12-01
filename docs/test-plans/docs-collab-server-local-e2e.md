@@ -85,7 +85,8 @@ Open http://localhost:3000 and log in.
 4. **Persistence across restart.** Type some notes, wait ~1s (debounce), confirm the
    row's `octet_length(state)` grew (re-run the psql query). Ctrl-C Terminal 1, watch
    for `docs-collab-server stopped` (graceful flush), restart it, reload the editor.
-   PASS = your text is still there.
+   PASS = your text is still there. Then type a word and close the tab at once, with
+   no other tab on the notes, and reopen them. PASS = the word is there.
 
 5. **Offline / CRDT merge.** With two windows open, stop Terminal 1, type different
    edits in each window, restart Terminal 1, let both reconnect. PASS = both edits

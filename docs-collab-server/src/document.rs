@@ -9,9 +9,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep_until, Instant};
+use tokio::time::{sleep, sleep_until, Instant};
 use tracing::warn;
 use yrs::sync::Awareness;
 use yrs::updates::decoder::Decode;
@@ -28,6 +28,17 @@ pub struct ConnectionId(pub u64);
 
 const BROADCAST_CAPACITY: usize = 256;
 
+/// How many times the save on leave is tried, since the document is dropped after.
+const LEAVE_SAVE_ATTEMPTS: usize = 3;
+const LEAVE_SAVE_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// Whether a save stores the state even when nothing changed since the last one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Save {
+    Always,
+    IfChanged,
+}
+
 /// Why a connection is refused a deleted document.
 pub const DELETED: &str = "document deleted";
 
@@ -37,6 +48,8 @@ struct PersistState {
     dirty: AtomicBool,
     last_change: Mutex<Option<Instant>>,
     notify: Notify,
+    // Held from snapshot to store, so stores land in the order their snapshots were taken.
+    saving: AsyncMutex<()>,
 }
 
 impl PersistState {
@@ -45,6 +58,7 @@ impl PersistState {
             dirty: AtomicBool::new(false),
             last_change: Mutex::new(None),
             notify: Notify::new(),
+            saving: AsyncMutex::new(()),
         }
     }
 
@@ -158,9 +172,26 @@ impl Document {
         (id, rx)
     }
 
-    /// Drop the connection from the doc's roster. No-op if already gone.
-    pub fn leave(&self, id: ConnectionId) {
-        self.conns.lock().remove(&id);
+    /// Drop the connection from the doc's roster. When it was the last one, save the edits
+    /// still waiting on the debounce, retrying a failed save, since the document is dropped
+    /// with it.
+    pub async fn leave(&self, id: ConnectionId) -> Result<(), StorageError> {
+        let last = {
+            let mut conns = self.conns.lock();
+            conns.remove(&id);
+            conns.is_empty()
+        };
+        if !last {
+            return Ok(());
+        }
+        for _ in 1..LEAVE_SAVE_ATTEMPTS {
+            match self.save(Save::IfChanged).await {
+                Ok(()) => return Ok(()),
+                Err(e) => warn!(name = %self.name, error = %e, "save on leave failed; retrying"),
+            }
+            sleep(LEAVE_SAVE_RETRY_DELAY).await;
+        }
+        self.save(Save::IfChanged).await
     }
 
     /// Stop the document for good after it was deleted: drop its pending save unwritten and
@@ -248,15 +279,24 @@ impl Document {
         }
     }
 
-    /// Force-persist the current state. Production uses debounced write-behind
-    /// plus a shutdown flush; tests call this directly to assert durability.
+    /// Store the current state whether or not it changed. Used by eviction and the shutdown
+    /// backstop; a deleted document is never saved.
     pub async fn flush(&self) -> Result<(), StorageError> {
+        self.save(Save::Always).await
+    }
+
+    async fn save(&self, when: Save) -> Result<(), StorageError> {
         if self.is_discarded() {
             return Ok(());
         }
-        let bytes = self.snapshot_state();
-        self.persist.dirty.store(false, Ordering::Release);
-        self.storage.store(&self.name, &bytes).await
+        save(
+            &self.name,
+            &self.awareness,
+            &*self.storage,
+            &self.persist,
+            when,
+        )
+        .await
     }
 
     fn reply_step2(&self, client_sv: &StateVector) -> Body {
@@ -317,12 +357,6 @@ impl Document {
                 let _ = tx.send(frame_bytes.clone());
             });
     }
-
-    fn snapshot_state(&self) -> Vec<u8> {
-        let aw = self.awareness.lock();
-        let txn = aw.doc().transact();
-        txn.encode_state_as_update_v1(&StateVector::default())
-    }
 }
 
 impl Drop for Document {
@@ -375,21 +409,38 @@ async fn persist_loop(
             sleep_until(deadline).await;
         }
 
-        if !persist.dirty.swap(false, Ordering::AcqRel) {
-            continue;
-        }
-
-        let bytes = {
-            let aw = awareness.lock();
-            let txn = aw.doc().transact();
-            txn.encode_state_as_update_v1(&StateVector::default())
-        };
-
-        let _ = storage
-            .store(&name, &bytes)
+        // A failed store re-arms the debounce, so it is retried after another window.
+        let _ = save(&name, &awareness, &*storage, &persist, Save::IfChanged)
             .await
-            .map_err(|e| warn!(name = %name, error = %e, "persist_loop store failed"));
+            .map_err(|e| {
+                warn!(name = %name, error = %e, "persist_loop store failed; retrying");
+                persist.poke();
+            });
     }
+}
+
+/// Store the whole current state. Changes are judged under the save lock, so a save that
+/// waits out one in flight sees what it stored. A failed store leaves the document dirty.
+async fn save(
+    name: &str,
+    awareness: &Mutex<Awareness>,
+    storage: &dyn Storage,
+    persist: &PersistState,
+    when: Save,
+) -> Result<(), StorageError> {
+    let _saving = persist.saving.lock().await;
+    if !persist.dirty.swap(false, Ordering::AcqRel) && when == Save::IfChanged {
+        return Ok(());
+    }
+    let bytes = {
+        let aw = awareness.lock();
+        let txn = aw.doc().transact();
+        txn.encode_state_as_update_v1(&StateVector::default())
+    };
+    storage
+        .store(name, &bytes)
+        .await
+        .inspect_err(|_| persist.dirty.store(true, Ordering::Release))
 }
 
 #[cfg(test)]

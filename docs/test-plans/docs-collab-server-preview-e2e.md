@@ -38,7 +38,9 @@ Key facts the checks rely on:
   documents. A document is provisioned on demand the first time a session's notes
   are opened.
 - **Persistence** is debounced write-behind: `PERSIST_DEBOUNCE_MS` (default 500)
-  coalesces a burst into one store; a graceful shutdown flushes in-flight writes.
+  coalesces a burst into one store. The last editor leaving a document saves what is
+  still waiting on the debounce, and a graceful shutdown waits for every connection
+  to do so.
 
 ## Prerequisites
 
@@ -191,7 +193,7 @@ persisted state.
     PASS = the stop returns in well under a second (not the ~10s SIGKILL grace
     period), and the logs show `SIGTERM received; initiating graceful shutdown`
     followed by `docs-collab-server stopped` (the latter is logged only after
-    `flush_all()` completes). Confirm the container is `Up` and listening after
+    every connection has saved and `flush_all()` completes). Confirm the container is `Up` and listening after
     `docker start`, and that document data is intact.
 
 ## Automated coverage (run before manual testing)
@@ -206,10 +208,14 @@ cargo test -p docs-collab-server
   rejected). Backs Phase 4 step 13.
 - `tests/document_sync.rs`: two-client convergence and
   `persistence_survives_evict_and_reload`. Backs Phases 2 and 3.
+- `tests/document_delete.rs`: `the_last_editor_leaving_saves_its_edits` and
+  `shutdown_waits_for_each_editor_to_save`. Backs Phases 3 and 7.
 - `src/registry_tests.rs`: `flush_all_flushes_every_live_document`, evict and
   concurrent-load invariants. Backs Phases 3 and 7.
 - `src/document_tests.rs`: `sync_step1_reflects_current_state`, debounce
-  coalescing, observer lifetime. Backs Phases 5 and 3.
+  coalescing, observer lifetime, and retried or in-flight saves
+  (`leaving_retries_a_failed_save`, `a_failed_debounced_save_is_retried`,
+  `leaving_waits_for_a_save_in_flight`). Backs Phases 5 and 3.
 - `tests/authz_e2e.rs`, `tests/e2e_provider.rs`, `tests/storage_pg.rs`: end-to-end
   WS and Postgres-backed checks. Marked `#[ignore]` pending an in-process server
   harness / a live Postgres; run explicitly when that harness exists.

@@ -7,6 +7,7 @@
 //! authenticates, matching the reference Hocuspocus server.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
+use futures::future::join_all;
 use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
 use thiserror::Error;
@@ -24,7 +26,8 @@ use tokio::sync::watch;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamMap;
-use tracing::{debug, info, warn};
+use tokio_util::task::TaskTracker;
+use tracing::{debug, error, info, warn};
 
 use crate::auth::{Authenticator, JwtAuthenticator};
 use crate::config::Config;
@@ -41,6 +44,9 @@ pub const PREAUTH_QUEUE_MAX_BYTES: usize = 256 * 1024;
 /// Distinct documents one connection may have awaiting a token at once. The
 /// provider multiplexes a small fixed set, so this only bites an abuser.
 pub const PREAUTH_QUEUE_MAX_DOCS: usize = 8;
+/// How long shutdown waits for connections to save what they leave, inside Docker's 10 s
+/// grace period. The final pass saves whatever a stuck connection still holds.
+pub const SHUTDOWN_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the readiness check waits on storage, pool queue included.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -57,6 +63,27 @@ pub struct AppState {
     /// Receiver flipped to `true` by `serve` on shutdown signal. Per-connection
     /// actors `select!` on it so an idle WS loop wakes promptly on Ctrl-C.
     pub shutdown: watch::Receiver<bool>,
+    /// Every connection actor, so shutdown can wait for each to save what it leaves.
+    connections: TaskTracker,
+}
+
+impl AppState {
+    pub fn new(
+        registry: Arc<DocumentRegistry>,
+        storage: Arc<dyn Storage>,
+        authenticator: Arc<dyn Authenticator>,
+        management_auth_key: Arc<str>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            registry,
+            storage,
+            authenticator,
+            management_auth_key,
+            shutdown,
+            connections: TaskTracker::new(),
+        }
+    }
 }
 
 /// Fatal startup or runtime error from `serve`. Connection-level errors are
@@ -80,8 +107,8 @@ pub enum ServeError {
 /// Boot the server from a fully-resolved `Config`. Refuses to start if either
 /// shared secret is absent (an empty fallback would silently accept every token
 /// and every management call). Installs Ctrl-C as the graceful-shutdown signal
-/// and runs a final `flush_all` so debounced writes still in-flight at shutdown
-/// land in storage before exit.
+/// and, at shutdown, waits for each connection to save what it leaves, then runs
+/// `flush_all` as a backstop.
 pub async fn serve(config: Config) -> Result<(), ServeError> {
     let jwt_key = config
         .jwt_signing_key()
@@ -109,15 +136,13 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let state = AppState {
-        registry: registry.clone(),
+    let state = AppState::new(
+        registry,
         storage,
         authenticator,
-        management_auth_key: Arc::from(mgmt_key),
-        shutdown: shutdown_rx,
-    };
-
-    let router = build_router(state);
+        Arc::from(mgmt_key),
+        shutdown_rx,
+    );
     let addr = config.bind_addr().to_string();
     let listener = TcpListener::bind(&addr)
         .await
@@ -127,21 +152,41 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         })?;
     info!(addr = %addr, "docs-collab-server listening");
 
+    serve_until(listener, state, shutdown_tx, await_shutdown_signal()).await
+}
+
+/// Serve `state` on `listener` until `stop` resolves, then tell every connection through
+/// `shutdown` (the sender of `state.shutdown`), wait for each to save what it leaves, and
+/// save anything still loaded.
+pub async fn serve_until(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: watch::Sender<bool>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
+    let registry = state.registry.clone();
+    let connections = state.connections.clone();
     let shutdown_signal = async move {
-        await_shutdown_signal().await;
+        stop.await;
         // Wake per-connection actors. Errors here mean every receiver has
         // already dropped, which is harmless.
-        let _ = shutdown_tx.send(true);
+        let _ = shutdown.send(true);
     };
 
-    axum::serve(listener, router)
+    axum::serve(listener, build_router(state))
         .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(ServeError::Serve)?;
 
-    // The listener has stopped accepting and connections have been signaled.
-    // `Document::Drop` aborts the persist task WITHOUT flushing, so without this
-    // pass any update still inside its debounce window would be lost on exit.
+    // Upgraded connections outlive the server; each saves its documents as it leaves.
+    connections.close();
+    if tokio::time::timeout(SHUTDOWN_SAVE_TIMEOUT, connections.wait())
+        .await
+        .is_err()
+    {
+        warn!("connections still open at shutdown; saving what they hold");
+    }
+    // Backstop for any document still loaded.
     if let Err(e) = registry.flush_all().await {
         warn!(error = %e, "shutdown flush_all reported an error");
     }
@@ -219,7 +264,8 @@ async fn ready_handler(State(state): State<AppState>) -> StatusCode {
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| run_connection(socket, state))
+    let connections = state.connections.clone();
+    ws.on_upgrade(move |socket| connections.track_future(run_connection(socket, state)))
 }
 
 /// Per-document authentication state on one connection. A document becomes
@@ -329,9 +375,12 @@ async fn run_connection(socket: WebSocket, mut state: AppState) {
         }
     }
 
-    for (_, (doc, id)) in conn.joined.drain() {
-        doc.leave(id);
-    }
+    join_all(conn.joined.drain().map(|(name, (doc, id))| async move {
+        if let Err(e) = doc.leave(id).await {
+            error!(name = %name, error = %e, "save on leave failed; unsaved edits are lost");
+        }
+    }))
+    .await;
 }
 
 /// Encode and write one frame. `Err(())` means the sink stopped accepting.

@@ -40,13 +40,13 @@ impl Storage for UnreachableStorage {
 /// Status line of `GET path` against a server backed by `storage`.
 async fn status_line(storage: Arc<dyn Storage>, path: &str) -> String {
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let state = AppState {
-        registry: DocumentRegistry::new(storage.clone()),
+    let state = AppState::new(
+        DocumentRegistry::new(storage.clone()),
         storage,
-        authenticator: Arc::new(JwtAuthenticator::new(b"unused-in-these-tests")),
-        management_auth_key: Arc::from("unused-in-these-tests"),
-        shutdown: shutdown_rx,
-    };
+        Arc::new(JwtAuthenticator::new(b"unused-in-these-tests")),
+        Arc::from("unused-in-these-tests"),
+        shutdown_rx,
+    );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");

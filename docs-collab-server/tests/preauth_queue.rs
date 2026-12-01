@@ -90,13 +90,13 @@ struct TestServer {
 async fn start_server() -> TestServer {
     let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let state = AppState {
-        registry: DocumentRegistry::new(storage.clone()),
+    let state = AppState::new(
+        DocumentRegistry::new(storage.clone()),
         storage,
-        authenticator: Arc::new(JwtAuthenticator::new(SECRET)),
-        management_auth_key: Arc::from("unused-in-these-tests"),
-        shutdown: shutdown_rx,
-    };
+        Arc::new(JwtAuthenticator::new(SECRET)),
+        Arc::from("unused-in-these-tests"),
+        shutdown_rx,
+    );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");
