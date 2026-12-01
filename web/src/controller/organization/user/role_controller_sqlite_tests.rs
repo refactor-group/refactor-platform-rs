@@ -349,7 +349,7 @@ async fn an_admin_cannot_attach_a_user_they_cannot_see() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (o1, outsider) = (app.fixture.o1, app.fixture.user(Caller::Outsider));
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let (status, _) = app
             .expect(
@@ -362,7 +362,7 @@ async fn an_admin_cannot_attach_a_user_they_cannot_see() {
 
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!holds_role(app.db(), outsider, o1).await);
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }

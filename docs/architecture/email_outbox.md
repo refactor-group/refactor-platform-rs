@@ -86,7 +86,8 @@ password-reset emails, the raw sign-in link, which is stored nowhere else
 (`magic_link_tokens` holds only its hash). A body is kept only while its row is pending:
 it is cleared the moment the row finishes (sent, rejected, superseded by a newer email, or
 failed by the sweep once past its deadline, which is the token's expiry), which the CHECK
-enforces. Finished rows are deleted after 7 days, and bodies are never logged. So a stored
+enforces. Sent rows are deleted after 7 days and failed rows after 90, and bodies are never
+logged. So a stored
 link is always one whose email has not been sent yet, and it stops working once its token
 expires or a newer link for the same user and purpose ends it, even while a replaced row
 still in flight holds it.
@@ -133,7 +134,7 @@ priority or a send time: every other email leaves it unset and is bounded by the
 cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff
-30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days. The sweep polls
+30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days for sent rows and 90 for failed ones. The sweep polls
 every second instead of waking on commit: one indexed query on an empty partial index is
 cheaper than threading a wake handle through every sender, and `LISTEN`/`NOTIFY` does not
 work through the transaction-mode connection pool. A row whose stored email no longer
@@ -147,6 +148,27 @@ chooses the provider; today that is Resend, whose `Mailer` maps the email onto i
 fields. In production the server refuses to start when no provider is configured or it
 fails to build. Elsewhere the sweep warns once at startup and fails each due row with
 "email is not configured", so pending bodies never pile up.
+
+## Alerts
+
+A request that writes an email answers before it is sent, so an email that can never be sent
+reaches nobody unless the sweep's log is watched. The sweep logs each such row once, at
+ERROR, as `[email-outbox] <kind> email <id> <outcome>`, where the outcome is `was rejected`,
+`expired after`, `cannot meet its deadline` or `stored email could not be read`. Retries log
+at WARN and need no alert; rows replaced by a newer email, and rows drained on a stack with
+no provider, are failed without an ERROR line. One exception: a row replaced while a failed
+send of it is being retried logs `cannot meet its deadline` at its next claim, so the alert
+can fire for an email the user already asked for again. The failed row keeps its kind, recipient,
+subject and the provider's reason in `last_error` for 90 days, so an alert can be traced to
+the user it missed.
+
+The status dashboard counts these lines by kind and outcome, and an alert fires on any:
+
+```logql
+sum by (kind, outcome) (count_over_time({service="rust-app"} |= "[email-outbox]"
+  | regexp `\[email-outbox\] (?P<kind>\S+) email \S+ (?P<outcome>was rejected|expired after|cannot meet its deadline|stored email could not be read)`
+  | outcome != "" [5m]))
+```
 
 ## Code layout
 

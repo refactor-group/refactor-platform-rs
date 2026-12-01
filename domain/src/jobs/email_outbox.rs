@@ -44,8 +44,11 @@ const CONCURRENCY: usize = 5;
 /// How often finished rows are purged.
 const PURGE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// How long a finished row is kept.
-const RETENTION: TimeDelta = TimeDelta::days(7);
+/// How long a sent row is kept.
+const SENT_RETENTION: TimeDelta = TimeDelta::days(7);
+
+/// How long a failed row is kept, long enough to look into after an alert.
+const FAILED_RETENTION: TimeDelta = TimeDelta::days(90);
 
 /// What a row drained without a mailer is failed with.
 const NOT_CONFIGURED: &str = "email is not configured";
@@ -287,7 +290,7 @@ async fn record(db: &DatabaseConnection, claimed: &Claimed, transition: Transiti
     }
 }
 
-/// Deletes outbox rows finished more than [`RETENTION`] ago.
+/// Deletes sent outbox rows after [`SENT_RETENTION`] and failed ones after [`FAILED_RETENTION`].
 #[derive(Default)]
 pub struct Purge;
 
@@ -302,7 +305,8 @@ impl Job for Purge {
     }
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, Error> {
-        email_outbox::purge(&*ctx.db, Utc::now().naive_utc() - RETENTION)
+        let now = Utc::now().naive_utc();
+        email_outbox::purge(&*ctx.db, now - SENT_RETENTION, now - FAILED_RETENTION)
             .await
             .map(Outcome::processed)
             .map_err(Into::into)

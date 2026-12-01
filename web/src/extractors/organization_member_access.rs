@@ -9,10 +9,9 @@ use domain::error::{DomainErrorKind, EntityErrorKind, Error as DomainError, Inte
 use domain::{organization as OrganizationApi, Id};
 
 use crate::{
-    extractors::{authenticated_user::AuthenticatedUser, RejectionType},
+    extractors::{authenticated_user::AuthenticatedUser, lookup_rejection, RejectionType},
     AppState,
 };
-use log::*;
 
 /// Checks that the authenticated user is associated with the organization specified by `organization_id`
 /// Passes if:
@@ -63,17 +62,10 @@ where
                     Err((
                         StatusCode::NOT_FOUND,
                         format!("Organization {organization_id} not found"),
-                    ))
+                    )
+                        .into())
                 }
-                _ => {
-                    error!(
-                        "find_by_id({organization_id:?}) failed while verifying organization existence: {domain_err:?}"
-                    );
-                    Err((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to verify organization existence".to_string(),
-                    ))
-                }
+                _ => Err(lookup_rejection(domain_err)),
             };
         }
 
@@ -92,7 +84,8 @@ where
             return Err((
                 StatusCode::FORBIDDEN,
                 "You are not authorized to access the organization".to_string(),
-            ));
+            )
+                .into());
         }
 
         Ok(OrganizationMemberAccess(organization_id))

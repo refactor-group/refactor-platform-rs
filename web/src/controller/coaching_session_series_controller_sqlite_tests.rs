@@ -11,12 +11,11 @@
 use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
-use chrono::{TimeDelta, Utc};
 use domain::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles,
 };
 use domain::test_utils::sqlite::read_back::{
-    relationship_series, relationship_sessions, series_state, take_outbox_addressees,
+    relationship_series, relationship_sessions, series_state,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
@@ -24,7 +23,8 @@ use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
     assert_removed_coach_resend_refused, assert_removed_coachee_not_a_member,
-    assert_resend_mails_both, assert_signed_out_refused, ids, ids_in, TestApp, NON_PARTICIPANTS,
+    assert_resend_mails_both, assert_signed_out_refused, ids, ids_in, start_in, TestApp,
+    NON_PARTICIPANTS,
 };
 
 /// SR1's invite resend path.
@@ -42,13 +42,6 @@ const COACHEE_AND_NON_PARTICIPANTS: [Caller; 6] = [
     Caller::Outsider,
 ];
 
-/// `days` from now, as the routes take a start.
-fn start_in(days: i64) -> String {
-    (Utc::now() + TimeDelta::days(days))
-        .format("%Y-%m-%dT%H:%M:%S")
-        .to_string()
-}
-
 /// A two-session weekly series create body for `relationship_id`.
 fn create_body(relationship_id: Id) -> Value {
     json!({
@@ -56,15 +49,6 @@ fn create_body(relationship_id: Id) -> Value {
         "start_at": start_in(10),
         "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
         "duration_minutes": 60,
-    })
-}
-
-/// A PUT body moving the series to a new weekly rule.
-fn reschedule_body() -> Value {
-    json!({
-        "start_at": start_in(12),
-        "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
-        "duration_minutes": 45,
     })
 }
 
@@ -84,7 +68,7 @@ async fn assert_create_refused(
     let series = relationship_series(app.db(), relationship).await;
     let sessions = relationship_sessions(app.db(), relationship).await;
     let documents = app.expect_tiptap("POST", 0).await;
-    let emails = app.expect_emails(0).await;
+    app.take_emailed().await;
 
     for &caller in callers {
         let reply = app
@@ -111,7 +95,7 @@ async fn assert_create_refused(
         );
     }
     documents.assert_async().await;
-    emails.assert_async().await;
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// Asserts each caller's `method` on a series at `suffix` is answered `expected`, leaving
@@ -130,7 +114,7 @@ async fn assert_series_write_refused(
     let before = series_state(app.db(), series).await;
     let documents_created = app.expect_tiptap("POST", 0).await;
     let documents_deleted = app.expect_tiptap("DELETE", 0).await;
-    let emails = app.expect_emails(0).await;
+    app.take_emailed().await;
 
     for &caller in callers {
         let reply = app
@@ -145,7 +129,7 @@ async fn assert_series_write_refused(
     }
     documents_created.assert_async().await;
     documents_deleted.assert_async().await;
-    emails.assert_async().await;
+    assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
 
 /// SR1 and its first session.
@@ -317,16 +301,22 @@ async fn non_participants_cannot_read_a_series() {
     .await;
 }
 
-/// SER-09
+/// SER-08
 #[tokio::test]
-async fn only_the_coach_reschedules_a_series() {
+async fn a_whole_series_put_is_not_allowed() {
     within_time_limit(assert_series_write_refused(
-        &COACHEE_AND_NON_PARTICIPANTS,
+        &[Caller::Coach],
         sr1,
         Method::PUT,
         "",
-        |_| Some(reschedule_body()),
-        StatusCode::FORBIDDEN,
+        |_| {
+            Some(json!({
+                "start_at": start_in(12),
+                "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
+                "duration_minutes": 45,
+            }))
+        },
+        StatusCode::METHOD_NOT_ALLOWED,
     ))
     .await;
 }
@@ -390,7 +380,7 @@ async fn a_coach_resends_a_series_invite() {
         let mut app = TestApp::new().await;
         let sr1 = app.fixture.sr1;
         let (_, before, _) = series_state(app.db(), sr1).await.expect("SR1 is seeded");
-        take_outbox_addressees(app.db()).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -404,7 +394,7 @@ async fn a_coach_resends_a_series_invite() {
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
         let (_, after, _) = series_state(app.db(), sr1).await.expect("SR1 is kept");
         assert_eq!(after, before + 1);
-        assert_eq!(take_outbox_addressees(app.db()).await.len(), 2);
+        assert_eq!(app.take_emailed().await.len(), 2);
     })
     .await;
 }
@@ -446,20 +436,6 @@ async fn a_series_with_a_coachee_who_left_is_refused() {
     .await;
 }
 
-/// SER-18
-#[tokio::test]
-async fn rescheduling_a_series_whose_coachee_left_is_refused() {
-    within_time_limit(assert_series_write_refused(
-        &[Caller::Coach],
-        sr3,
-        Method::PUT,
-        "",
-        |_| Some(reschedule_body()),
-        StatusCode::CONFLICT,
-    ))
-    .await;
-}
-
 /// SER-20
 #[tokio::test]
 async fn resending_a_series_to_a_coachee_who_left_is_refused() {
@@ -481,7 +457,7 @@ async fn an_unknown_series_is_not_found() {
         let mut app = TestApp::new().await;
         let unknown = Id::new_v4();
         let session = app.fixture.sr1_sessions[0];
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         for (method, suffix, body) in [
             (Method::GET, "", None),
@@ -496,7 +472,7 @@ async fn an_unknown_series_is_not_found() {
             let (status, _) = app.expect(Caller::Coach, method.clone(), &path, body).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
         }
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
     })
     .await;
 }
@@ -513,7 +489,6 @@ async fn signed_out_callers_cannot_reach_series() {
             ),
             (Method::GET, format!("/coaching_session_series/{sr1}")),
             (Method::POST, "/coaching_session_series".to_string()),
-            (Method::PUT, format!("/coaching_session_series/{sr1}")),
             (
                 Method::POST,
                 format!("/coaching_session_series/{sr1}/reschedule"),
@@ -574,7 +549,7 @@ async fn a_series_with_a_colleague_who_left_is_refused() {
         let series = relationship_series(app.db(), r1).await;
         let sessions = relationship_sessions(app.db(), r1).await;
         let documents = app.expect_tiptap("POST", 0).await;
-        let emails = app.expect_emails(0).await;
+        app.take_emailed().await;
 
         let reply = app
             .send(
@@ -593,7 +568,132 @@ async fn a_series_with_a_colleague_who_left_is_refused() {
         assert_eq!(relationship_series(app.db(), r1).await, series);
         assert_eq!(relationship_sessions(app.db(), r1).await, sessions);
         documents.assert_async().await;
-        emails.assert_async().await;
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
+    })
+    .await;
+}
+
+/// A three-session weekly series created in R1 by its coach: the series and its sessions in
+/// date order.
+async fn weekly_series(app: &mut TestApp) -> (Id, [Id; 3]) {
+    let created = app
+        .send(
+            Caller::Coach,
+            Method::POST,
+            "/coaching_session_series",
+            Some(json!({
+                "coaching_relationship_id": app.fixture.r1,
+                "start_at": start_in(10),
+                "recurrence": { "frequency": "weekly", "interval": 1, "count": 3 },
+            })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let series = *ids_in(&created.body["data"]["series"])
+        .first()
+        .expect("one series");
+    let sessions = [0, 1, 2].map(|at| {
+        *ids_in(&created.body["data"]["sessions"][at])
+            .first()
+            .expect("a session")
+    });
+    (series, sessions)
+}
+
+/// The 410 details `caller` gets for GET `path`.
+async fn gone(app: &mut TestApp, caller: Caller, path: &str, error: &str) -> Value {
+    let reply = app.send(caller, Method::GET, path, None).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::GONE,
+        "{caller:?} {path}: {}",
+        reply.body
+    );
+    assert_eq!(reply.body["error"], error, "{path}");
+    reply.body["details"].clone()
+}
+
+/// SER-30: a cancelled series answers 410 to its participants, and so does each session the
+/// cancel removed, naming the series as the cause.
+#[tokio::test]
+async fn a_cancelled_series_and_its_sessions_are_gone_for_participants() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (series, [first, ..]) = weekly_series(&mut app).await;
+        let path = format!("/coaching_session_series/{series}");
+        let cancelled = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+        assert!(cancelled.status.is_success(), "{}", cancelled.body);
+
+        for caller in [Caller::Coach, Caller::Coachee] {
+            let details = gone(&mut app, caller, &path, "coaching_session_series_cancelled").await;
+            assert_eq!(details["coaching_session_series_id"], json!(series));
+
+            let session = format!("/coaching_sessions/{first}");
+            let details = gone(&mut app, caller, &session, "coaching_session_cancelled").await;
+            assert_eq!(details["reason"], "series_cancelled");
+            assert_eq!(details["coaching_session_series_id"], json!(series));
+        }
+    })
+    .await;
+}
+
+/// SER-31: anyone else gets what they get for a live series.
+#[tokio::test]
+async fn a_cancelled_series_answers_others_as_a_live_one_does() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (cancelled, _) = weekly_series(&mut app).await;
+        let path = format!("/coaching_session_series/{cancelled}");
+        let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+        assert!(reply.status.is_success(), "{}", reply.body);
+        let live = format!("/coaching_session_series/{}", app.fixture.sr1);
+
+        for caller in NON_PARTICIPANTS {
+            let (as_live, _) = app.expect(caller, Method::GET, &live, None).await;
+            let (as_cancelled, _) = app.expect(caller, Method::GET, &path, None).await;
+            assert_eq!(as_cancelled, as_live, "{caller:?}");
+        }
+    })
+    .await;
+}
+
+/// SER-32: a session a "reschedule from here" left no slot answers 410 as removed by the
+/// reschedule, naming the series that carries on; the moved sessions keep their ids.
+#[tokio::test]
+async fn a_session_dropped_by_a_reschedule_is_gone_as_rescheduled_away() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (series, [first, second, third]) = weekly_series(&mut app).await;
+
+        let rescheduled = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                &format!("/coaching_session_series/{series}/reschedule"),
+                Some(json!({
+                    "coaching_session_id": first,
+                    "start_at": start_in(11),
+                    "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
+                })),
+            )
+            .await;
+        assert_eq!(rescheduled.status, StatusCode::OK, "{}", rescheduled.body);
+        assert_eq!(
+            ids_in(&rescheduled.body["data"]["sessions"]),
+            BTreeSet::from([first, second]),
+            "the moved sessions keep their ids"
+        );
+
+        let path = format!("/coaching_sessions/{third}");
+        let details = gone(
+            &mut app,
+            Caller::Coachee,
+            &path,
+            "coaching_session_cancelled",
+        )
+        .await;
+        assert_eq!(details["reason"], "rescheduled_away");
+        assert_eq!(details["coaching_session_series_id"], json!(series));
     })
     .await;
 }

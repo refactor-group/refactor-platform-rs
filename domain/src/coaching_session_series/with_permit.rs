@@ -1,63 +1,48 @@
 //! Creating, rescheduling, cancelling and re-inviting recurring series. Each function takes the
 //! caller's [`SchedulingPermit`], so code outside this crate can't change a series without first
 //! proving the caller may. Each refuses (403) a permit for a different relationship than the
-//! series', then acts as the permit's user.
+//! series', then acts as the permit's user. Each write tells the participants' open pages once
+//! it commits.
 
-use chrono::NaiveDateTime;
 use sea_orm::DatabaseConnection;
 use service::config::Config;
 
-use super::{FollowingReschedule, Model, Recurrence, Rescheduled};
+use super::{FollowingReschedule, Model, Rescheduled, Timing};
+use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
+use crate::coaching_session::publish_sessions_changed;
 use crate::coaching_sessions;
-use crate::duration::Duration;
 use crate::error::Error;
+use crate::events::EventPublisher;
+use crate::Id;
 
 /// Creates a recurring series and all its sessions in `permit`'s relationship, and emails both
 /// participants the series invite.
 pub async fn create_with_sessions(
     db: &DatabaseConnection,
     config: &Config,
+    event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
-    start_at: NaiveDateTime,
-    recurrence: Recurrence,
-    requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
-    super::create_with_sessions(
+    let (series, sessions) = super::create_with_sessions(
         db,
         config,
         permit.relationship().id,
         permit.user_id(),
-        start_at,
-        recurrence,
-        requested_duration,
+        timing,
     )
-    .await
-}
-
-/// Changes when the whole `series` recurs: replaces its future sessions with ones on the new
-/// schedule and emails both participants the updated invite.
-pub async fn reschedule(
-    db: &DatabaseConnection,
-    config: &Config,
-    permit: &SchedulingPermit,
-    series: &Model,
-    new_start_at: NaiveDateTime,
-    new_recurrence: Recurrence,
-    new_requested_duration: Option<Duration>,
-) -> Result<Rescheduled, Error> {
-    ensure_permits(permit, series.coaching_relationship_id)?;
-    super::reschedule(
+    .await?;
+    publish_sessions_changed(
         db,
-        config,
-        series.id,
-        permit.user_id(),
-        new_start_at,
-        new_recurrence,
-        new_requested_duration,
+        event_publisher,
+        permit.relationship(),
+        sessions.iter().map(|session| session.id).collect(),
+        vec![series.id],
     )
-    .await
+    .await;
+    Ok((series, sessions))
 }
 
 /// Moves one session of `series` and every session after it ("this and following"), splitting
@@ -65,12 +50,49 @@ pub async fn reschedule(
 pub async fn reschedule_following(
     db: &DatabaseConnection,
     config: &Config,
+    event_publisher: &EventPublisher,
+    recorder: &dyn Recorder,
     permit: &SchedulingPermit,
     series: &Model,
     request: FollowingReschedule,
 ) -> Result<Rescheduled, Error> {
     ensure_permits(permit, series.coaching_relationship_id)?;
-    super::reschedule_following(db, config, series.id, permit.user_id(), request).await
+    let rescheduled =
+        super::reschedule_following(db, config, recorder, series.id, permit.user_id(), request)
+            .await?;
+    publish_rescheduled(db, event_publisher, permit, series, &rescheduled).await;
+    Ok(rescheduled)
+}
+
+/// Tells the participants which sessions and series a reschedule of `series` touched, the
+/// series a split creates included; one that changed nothing tells no one.
+async fn publish_rescheduled(
+    db: &DatabaseConnection,
+    event_publisher: &EventPublisher,
+    permit: &SchedulingPermit,
+    series: &Model,
+    rescheduled: &Rescheduled,
+) {
+    if !rescheduled.changed {
+        return;
+    }
+    let session_ids: Vec<Id> = rescheduled
+        .sessions
+        .iter()
+        .map(|session| session.id)
+        .chain(rescheduled.removed_ids.iter().copied())
+        .collect();
+    let series_ids = std::iter::once(series.id)
+        .chain((rescheduled.series.id != series.id).then_some(rescheduled.series.id))
+        .collect();
+    publish_sessions_changed(
+        db,
+        event_publisher,
+        permit.relationship(),
+        session_ids,
+        series_ids,
+    )
+    .await;
 }
 
 /// Cancels `series`: deletes it and its future sessions, keeps past ones, and emails both
@@ -78,11 +100,30 @@ pub async fn reschedule_following(
 pub async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
+    event_publisher: &EventPublisher,
+    recorder: &dyn Recorder,
     permit: &SchedulingPermit,
     series: &Model,
 ) -> Result<(), Error> {
     ensure_permits(permit, series.coaching_relationship_id)?;
-    super::delete_with_future_sessions(db, config, series, permit.user_id()).await
+    let touched = super::delete_with_future_sessions(
+        db,
+        config,
+        recorder,
+        permit.relationship().organization_id,
+        series,
+        permit.user_id(),
+    )
+    .await?;
+    publish_sessions_changed(
+        db,
+        event_publisher,
+        permit.relationship(),
+        touched,
+        vec![series.id],
+    )
+    .await;
+    Ok(())
 }
 
 /// Re-sends `series`' calendar invite to both participants.

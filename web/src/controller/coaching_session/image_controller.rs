@@ -39,7 +39,9 @@ use crate::{AppState, Error};
         (status = 403, description = "Caller is not a participant in the coaching session"),
         (status = 413, description = "Bytes exceed the configured image size cap"),
         (status = 415, description = "Sniffed type is not an allowed image type"),
-        (status = 503, description = "Object storage is not configured"),
+        (status = 500, description = "Internal Server Error"),
+        (status = 503, description = "Object storage is not configured, or the database is unreachable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -117,7 +119,8 @@ pub async fn create(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Caller is not a participant in the image's coaching session"),
         (status = 404, description = "No such image, or the local backend has no object for it"),
-        (status = 503, description = "Object storage is not configured"),
+        (status = 500, description = "Internal Server Error"),
+        (status = 503, description = "Object storage is not configured, or the database is unreachable"),
     ),
     security(("cookie_auth" = []))
 )]

@@ -33,6 +33,7 @@ use service::config::ApiVersion;
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Requester administers no organization"),
         (status = 429, description = "Too many lookups from this requester"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -87,6 +88,7 @@ pub async fn index(
         (status = 400, description = "Invalid user_id"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
@@ -119,6 +121,7 @@ pub async fn read(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 422, description = "Invalid working hours. JSON `{status_code, error: \"validation_error\", message}`"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),
     security(

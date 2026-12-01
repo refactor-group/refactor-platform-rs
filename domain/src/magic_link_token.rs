@@ -1,5 +1,6 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
+use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
@@ -143,12 +144,7 @@ pub async fn complete_setup(
         Some(Value::String(Some(generate_hash(password)))),
     );
 
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
 
     let user = validate_token(&txn, &raw_token, TokenPurpose::Setup).await?;
     entity_api::magic_link_token::delete_all_for_user(&txn, user.id, TokenPurpose::Setup).await?;
@@ -157,12 +153,7 @@ pub async fn complete_setup(
     let updated_user =
         mutate::update::<users::ActiveModel, users::Column>(&txn, active_model, params).await?;
 
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    txn.commit().await.map_err(EntityApiError::from)?;
 
     info!("User {} completed magic link setup", updated_user.id);
     Ok(updated_user)

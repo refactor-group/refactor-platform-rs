@@ -50,7 +50,8 @@ pub async fn create(
     body: String,
     user_id: Id,
 ) -> Result<Model, Error> {
-    let topic = TopicApi::create(db, coaching_session_id, body, user_id).await?;
+    let created = TopicApi::create(db, coaching_session_id, body, user_id).await;
+    let topic = crate::coaching_session::unless_cancelled(db, coaching_session_id, created).await?;
     publish_topics_changed(db, event_publisher, &[coaching_session_id]).await;
     Ok(topic)
 }

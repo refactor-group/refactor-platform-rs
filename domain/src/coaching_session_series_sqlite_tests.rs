@@ -15,6 +15,8 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 
 use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
+use crate::events::EventPublisher;
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
@@ -492,56 +494,16 @@ async fn a_created_series_records_the_acting_user_on_every_session() {
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(3),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(3),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
 
         assert_eq!(schedulers(&db, series.id).await, vec![coach_id; 3]);
-    })
-    .await;
-}
-
-/// The coach created the series; someone else rescheduling it is recorded on every session
-/// the reschedule materializes, and the past sessions keep the coach.
-#[tokio::test]
-async fn a_rescheduled_series_records_the_acting_user_on_the_sessions_it_creates() {
-    within_time_limit(async {
-        let db = database().await;
-        let (relationship_id, coach_id) = scheduling_relationship(&db).await;
-        let (series, _) = create_with_sessions(
-            &db,
-            &Config::default(),
-            relationship_id,
-            coach_id,
-            days_ahead(7),
-            weekly(2),
-            None,
-        )
-        .await
-        .expect("the series is created");
-        // Upcoming sessions take Postgres advisory locks; past ones are kept.
-        move_series_into_the_past(&db, series.id).await;
-        let acting_user = seed_user(&db).await;
-
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            acting_user,
-            days_ahead(14),
-            weekly(3),
-            None,
-        )
-        .await
-        .expect("the series is rescheduled");
-
-        assert_eq!(rescheduled.sessions.len(), 3);
-        let mut expected = vec![coach_id; 2];
-        expected.extend([acting_user; 3]);
-        assert_eq!(schedulers(&db, series.id).await, expected);
     })
     .await;
 }
@@ -579,9 +541,11 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
             &Config::default(),
             relationship_id,
             coach_id,
-            days_ahead(7),
-            weekly(3),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(3),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -613,10 +577,16 @@ async fn a_permit_for_another_relationship_cannot_delete_the_series() {
             .await
             .expect("the series reads");
 
-        let err =
-            with_permit::delete_with_future_sessions(&db, &Config::default(), &permit, &series)
-                .await
-                .expect_err("another relationship's series is refused");
+        let err = with_permit::delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &EventPublisher::new(),
+            &MemoryRecorder::default(),
+            &permit,
+            &series,
+        )
+        .await
+        .expect_err("another relationship's series is refused");
 
         assert!(matches!(
             err.error_kind,
@@ -681,9 +651,11 @@ async fn a_colleague_series_follows_the_zone_of_the_colleague_who_created_it() {
             &Config::default(),
             relationship_id,
             new_york,
-            before_new_york_springs_forward(),
-            weekly(4),
-            None,
+            Timing {
+                start_at: before_new_york_springs_forward(),
+                recurrence: weekly(4),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
@@ -711,32 +683,24 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
     within_time_limit(async {
         let db = database().await;
         let (relationship_id, tokyo, new_york) = colleagues_tokyo_and_new_york(&db).await;
-        let (series, _) = create_with_sessions(
+        let (series, sessions) = create_with_sessions(
             &db,
             &Config::default(),
             relationship_id,
             tokyo,
-            days_ahead(7),
-            weekly(2),
-            None,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
         assert_eq!(stored_rule(&series).timezone, "Asia/Tokyo");
-        // Upcoming sessions take Postgres advisory locks; past ones are kept.
-        move_series_into_the_past(&db, series.id).await;
 
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            new_york,
-            days_ahead(14),
-            weekly(2),
-            None,
-        )
-        .await
-        .expect("the series is rescheduled");
+        let rescheduled = move_following(&db, &composing(), &series, &sessions, 0, new_york)
+            .await
+            .expect("the series is rescheduled");
 
         assert_eq!(
             stored_rule(&rescheduled.series).timezone,
@@ -758,84 +722,25 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
             .coachee_id;
         set_timezone(&db, coach_id, "Asia/Tokyo").await;
         set_timezone(&db, coachee_id, "America/New_York").await;
-        let (series, _) = create_with_sessions(
-            &db,
-            &Config::default(),
-            relationship_id,
-            coach_id,
-            days_ahead(7),
-            weekly(2),
-            None,
-        )
-        .await
-        .expect("the series is created");
-        move_series_into_the_past(&db, series.id).await;
-
-        let rescheduled = reschedule(
-            &db,
-            &Config::default(),
-            series.id,
-            coachee_id,
-            days_ahead(14),
-            weekly(2),
-            None,
-        )
-        .await
-        .expect("the series is rescheduled");
-
-        assert_eq!(stored_rule(&rescheduled.series).timezone, "Asia/Tokyo");
-    })
-    .await;
-}
-
-/// An unchanged colleague series saved by the other colleague, in another zone, is a no-op:
-/// nothing re-materialized, nothing sent.
-#[tokio::test]
-async fn an_unchanged_colleague_series_saved_from_another_zone_changes_nothing() {
-    within_time_limit(async {
-        let mut server = mockito::Server::new_async().await;
-        let sends = server
-            .mock("POST", "/emails")
-            .with_status(200)
-            .expect(0)
-            .create_async()
-            .await;
-        let config = Config::from_args([
-            "test",
-            "--resend-api-key=test_api_key",
-            "--frontend-base-url=https://app.example.com",
-            &format!("--resend-base-url={}", server.url()),
-        ]);
-        let db = database().await;
-        let (relationship_id, tokyo, new_york) = colleagues_tokyo_and_new_york(&db).await;
-        let start = days_ahead(7);
         let (series, sessions) = create_with_sessions(
             &db,
             &Config::default(),
             relationship_id,
-            tokyo,
-            start,
-            weekly(2),
-            None,
+            coach_id,
+            Timing {
+                start_at: days_ahead(7),
+                recurrence: weekly(2),
+                requested_duration: None,
+            },
         )
         .await
         .expect("the series is created");
 
-        let saved = reschedule(&db, &config, series.id, new_york, start, weekly(2), None)
+        let rescheduled = move_following(&db, &composing(), &series, &sessions, 0, coachee_id)
             .await
-            .expect("the save succeeds");
+            .expect("the series is rescheduled");
 
-        assert!(!saved.changed);
-        assert_eq!(stored_rule(&saved.series).timezone, "Asia/Tokyo");
-        let ids = |sessions: &[coaching_sessions::Model]| -> Vec<Id> {
-            sessions.iter().map(|session| session.id).collect()
-        };
-        let stored = entity_api::coaching_session::find_by_series_id(&db, series.id)
-            .await
-            .expect("the sessions read");
-        assert_eq!(ids(&stored), ids(&sessions));
-        sends.assert_async().await;
-        assert!(emails(&db).await.is_empty(), "nothing is written");
+        assert_eq!(stored_rule(&rescheduled.series).timezone, "Asia/Tokyo");
     })
     .await;
 }
@@ -857,9 +762,11 @@ async fn series_with_pending_moves(
         &Config::default(),
         relationship_id,
         creator,
-        days_ahead(7),
-        weekly(3),
-        None,
+        Timing {
+            start_at: days_ahead(7),
+            recurrence: weekly(3),
+            requested_duration: None,
+        },
     )
     .await
     .expect("the series is created");
@@ -893,6 +800,7 @@ async fn move_following(
     reschedule_following(
         db,
         config,
+        &MemoryRecorder::default(),
         series.id,
         actor,
         FollowingReschedule {
@@ -1062,6 +970,180 @@ async fn a_following_reschedule_names_the_whole_series_only_when_nothing_upcomin
                 to_coachee.subject
             );
         }
+    })
+    .await;
+}
+
+/// A weekly series of `count` sessions from a week out, scheduled in a fresh relationship by its
+/// coach; the coach, the series and its sessions.
+async fn upcoming_series(
+    db: &DatabaseConnection,
+    count: u32,
+) -> (Id, Model, Vec<coaching_sessions::Model>) {
+    let (relationship_id, coach_id) = scheduling_relationship(db).await;
+    let (series, sessions) = create_with_sessions(
+        db,
+        &Config::default(),
+        relationship_id,
+        coach_id,
+        Timing {
+            start_at: days_ahead(7),
+            recurrence: weekly(count),
+            requested_duration: None,
+        },
+    )
+    .await
+    .expect("the series is created");
+    (coach_id, series, sessions)
+}
+
+/// The cancellation reason recorded for each of `sessions`, `None` where there is none.
+async fn reasons(
+    db: &DatabaseConnection,
+    sessions: &[coaching_sessions::Model],
+) -> Vec<Option<Reason>> {
+    stream::iter(sessions)
+        .then(|session| async move {
+            entity::cancelled_coaching_sessions::Entity::find_by_id(session.id)
+                .one(db)
+                .await
+                .expect("the record reads")
+                .map(|record| record.reason)
+        })
+        .collect()
+        .await
+}
+
+/// A series cancel records the series and each upcoming session it removes, and the audit log
+/// names who cancelled it.
+#[tokio::test]
+async fn a_cancelled_series_records_itself_and_the_sessions_it_removed() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        let recorder = MemoryRecorder::default();
+
+        delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &recorder,
+            Id::new_v4(),
+            &series,
+            coach_id,
+        )
+        .await
+        .expect("the series is cancelled");
+
+        assert_eq!(
+            reasons(&db, &sessions).await,
+            vec![Some(Reason::SeriesCancelled); 2]
+        );
+        let recorded = entity::cancelled_coaching_session_series::Entity::find_by_id(series.id)
+            .one(&db)
+            .await
+            .expect("the record reads");
+        assert!(recorded.is_some(), "the series is recorded");
+        let [event] = recorder.events().try_into().expect("one event");
+        assert_eq!(
+            (event.action, event.subject_id),
+            (crate::audit_events::Action::SeriesCancelled, series.id)
+        );
+    })
+    .await;
+}
+
+/// Sessions a series cancel leaves behind, already past, stay as rows and get no record.
+#[tokio::test]
+async fn a_series_cancel_records_none_of_the_past_sessions_it_keeps() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        move_series_into_the_past(&db, series.id).await;
+
+        delete_with_future_sessions(
+            &db,
+            &Config::default(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            &series,
+            coach_id,
+        )
+        .await
+        .expect("the series is cancelled");
+
+        assert_eq!(reasons(&db, &sessions).await, vec![None, None]);
+    })
+    .await;
+}
+
+/// A "this and following" reschedule that leaves a session no slot records it as rescheduled
+/// away, and the audit log names who did it.
+#[tokio::test]
+async fn a_session_a_reschedule_drops_is_recorded_as_rescheduled_away() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+        let recorder = MemoryRecorder::default();
+
+        reschedule_following(
+            &db,
+            &Config::default(),
+            &recorder,
+            series.id,
+            coach_id,
+            FollowingReschedule {
+                coaching_session_id: sessions[0].id,
+                start_at: sessions[0].date + TimeDelta::hours(1),
+                duration: None,
+                recurrence: Some(weekly(1)),
+            },
+        )
+        .await
+        .expect("the series is rescheduled");
+
+        assert_eq!(
+            reasons(&db, &sessions).await,
+            vec![None, Some(Reason::RescheduledAway)]
+        );
+        let [event] = recorder.events().try_into().expect("one event");
+        assert_eq!(
+            (
+                event.action,
+                event.subject_id,
+                event.details["reason"].clone()
+            ),
+            (
+                crate::audit_events::Action::SessionCancelled,
+                sessions[1].id,
+                serde_json::json!("rescheduled_away")
+            )
+        );
+    })
+    .await;
+}
+
+/// A second cancel of a series the first already removed records no audit event of its own.
+#[tokio::test]
+async fn a_repeated_series_cancel_is_audited_once() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, _) = upcoming_series(&db, 1).await;
+        let recorder = MemoryRecorder::default();
+
+        for _ in 0..2 {
+            delete_with_future_sessions(
+                &db,
+                &Config::default(),
+                &recorder,
+                Id::new_v4(),
+                &series,
+                coach_id,
+            )
+            .await
+            .expect("the cancel succeeds");
+        }
+
+        assert_eq!(recorder.events().len(), 1);
     })
     .await;
 }

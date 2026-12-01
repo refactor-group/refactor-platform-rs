@@ -1,14 +1,14 @@
 use axum::{
     async_trait,
     extract::{FromRef, FromRequestParts},
-    http::{request::Parts, StatusCode},
+    http::request::Parts,
 };
 use domain::{coaching_session, coaching_session_image, coaching_session_images};
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser, lookup_rejection, parse_path_id_from_parts,
-        RejectionType,
+        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection,
+        parse_path_id_from_parts, RejectionType,
     },
     AppState,
 };
@@ -53,7 +53,7 @@ where
             .map_err(lookup_rejection)?;
 
         if !coaching_relationship.is_participant_and_member(&authenticated_user) {
-            return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+            return Err(forbidden());
         }
 
         Ok(CoachingSessionImageAccess(image))
@@ -70,6 +70,7 @@ mod tests {
 
     use super::*;
     use crate::extractors::relationship_access_test_support::{self as support, Caller};
+    use axum::http::StatusCode;
 
     async fn protected_route(_access: CoachingSessionImageAccess) -> &'static str {
         "extracted_success"
@@ -80,7 +81,7 @@ mod tests {
         let w = support::fixture();
         let db = Arc::new(
             w.signed_in(Caller::Coach)
-                .append_query_errors([DbErr::Custom("connection lost".to_string())])
+                .append_query_errors([DbErr::Custom("statement failed".to_string())])
                 .into_connection(),
         );
         let routes = Router::new().route("/images/:image_id", get(protected_route));
@@ -95,6 +96,6 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

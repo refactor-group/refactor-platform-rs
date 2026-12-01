@@ -1,8 +1,11 @@
 pub(crate) mod recurrence;
 pub mod with_permit;
 
+use std::collections::HashMap;
 use std::future::Future;
 
+use crate::audit_event::{self, Recorder};
+use crate::cancelled_coaching_sessions::{self, Reason};
 use crate::coaching_relationship::ensure_required_participants_are_members;
 use crate::coaching_relationships;
 use crate::coaching_session_hydration::{
@@ -21,8 +24,9 @@ use crate::meeting_provider::{MeetingProperties, Provider};
 use crate::oauth_connections;
 use crate::organization::ensure_not_archived;
 use crate::search::visibility_for;
-use crate::{users, Id};
+use crate::{users, Actor, Id};
 use chrono::{DurationRound, NaiveDateTime, TimeDelta, Utc};
+use entity_api::cancelled_coaching_session;
 use entity_api::error::EntityApiErrorKind;
 use entity_api::{
     coaching_relationship, coaching_session, coaching_session_notice,
@@ -102,6 +106,175 @@ pub async fn find_by_id_with_coaching_relationship(
     id: Id,
 ) -> Result<(Model, coaching_relationships::Model), Error> {
     Ok(coaching_session::find_by_id_with_coaching_relationship(db, id).await?)
+}
+
+/// A session or series as a lookup found it: still scheduled, or the record of its
+/// cancellation, whose 410 a participant asking for it gets. Either way its relationship
+/// decides who may be told.
+pub enum Found<Live, Cancelled> {
+    Live(Live),
+    Cancelled(Cancelled),
+}
+
+/// A record of a cancellation, answered with a 410.
+pub trait Gone {
+    /// The 410 for a request naming what this record stands for.
+    fn gone(&self) -> Error;
+}
+
+impl<T: Gone> Gone for &T {
+    fn gone(&self) -> Error {
+        (*self).gone()
+    }
+}
+
+impl<Live, Cancelled: Gone> Found<Live, Cancelled> {
+    pub fn as_ref(&self) -> Found<&Live, &Cancelled> {
+        match self {
+            Found::Live(live) => Found::Live(live),
+            Found::Cancelled(record) => Found::Cancelled(record),
+        }
+    }
+
+    /// The live resource, or the 410 for its cancellation.
+    pub fn live(self) -> Result<Live, Error> {
+        match self {
+            Found::Live(live) => Ok(live),
+            Found::Cancelled(record) => Err(record.gone()),
+        }
+    }
+}
+
+/// `live`, or when it was not found, the record `cancelled` finds of its cancellation. A
+/// `NotFound` when there is neither.
+pub(crate) async fn live_or_cancelled<Live, Cancelled, F>(
+    live: Result<Live, entity_api::error::Error>,
+    cancelled: impl FnOnce() -> F,
+) -> Result<Found<Live, Cancelled>, Error>
+where
+    F: Future<Output = Result<Option<Cancelled>, entity_api::error::Error>>,
+{
+    match live {
+        Ok(live) => Ok(Found::Live(live)),
+        Err(err) if matches!(err.error_kind, EntityApiErrorKind::RecordNotFound) => cancelled()
+            .await?
+            .map(Found::Cancelled)
+            .ok_or_else(|| err.into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// A session as [`find_live_or_cancelled`] found it.
+pub type FoundSession = Found<Model, cancelled_coaching_sessions::Model>;
+
+/// Session `id` with its relationship, live or deleted. An id never scheduled, or one whose
+/// relationship is gone with its records, is a `NotFound`.
+pub async fn find_live_or_cancelled(
+    db: &DatabaseConnection,
+    id: Id,
+) -> Result<(FoundSession, coaching_relationships::Model), Error> {
+    let found = live_or_cancelled(
+        coaching_session::find_by_id_with_coaching_relationship(db, id).await,
+        || cancelled_coaching_session::find_by_id_with_coaching_relationship(db, id),
+    )
+    .await?;
+    Ok(match found {
+        Found::Live((session, relationship)) => (Found::Live(session), relationship),
+        Found::Cancelled((record, relationship)) => (Found::Cancelled(record), relationship),
+    })
+}
+
+/// The sessions among `ids`, live or deleted, each with its relationship, in two queries at
+/// most. Ids never scheduled are left out.
+pub async fn find_many_live_or_cancelled(
+    db: &DatabaseConnection,
+    ids: &[Id],
+) -> Result<HashMap<Id, (FoundSession, coaching_relationships::Model)>, Error> {
+    let live: HashMap<Id, _> = coaching_session::find_by_ids_with_coaching_relationship(db, ids)
+        .await?
+        .into_iter()
+        .map(|(session, relationship)| (session.id, (Found::Live(session), relationship)))
+        .collect();
+    let missing: Vec<Id> = ids
+        .iter()
+        .filter(|id| !live.contains_key(id))
+        .copied()
+        .collect();
+    let cancelled =
+        cancelled_coaching_session::find_by_ids_with_coaching_relationship(db, &missing)
+            .await?
+            .into_iter()
+            .map(|(record, relationship)| {
+                (
+                    record.coaching_session_id,
+                    (Found::Cancelled(record), relationship),
+                )
+            });
+    Ok(live.into_iter().chain(cancelled).collect())
+}
+
+/// `result` of a write naming session `id`, with a foreign-key failure from the session being
+/// deleted under it answered as that session's 410.
+pub(crate) async fn unless_cancelled<T>(
+    db: &DatabaseConnection,
+    id: Id,
+    result: Result<T, entity_api::error::Error>,
+) -> Result<T, Error> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(err) => Err(cancelled_under(db, id, err).await),
+    }
+}
+
+/// [`unless_cancelled`] for a write in `txn`, which is handed back on success. A failed `txn`
+/// is dropped first, so the lookup can read through the pool.
+pub(crate) async fn unless_cancelled_in<T>(
+    db: &DatabaseConnection,
+    id: Id,
+    result: Result<T, entity_api::error::Error>,
+    txn: DatabaseTransaction,
+) -> Result<(T, DatabaseTransaction), Error> {
+    match result {
+        Ok(value) => Ok((value, txn)),
+        Err(err) => {
+            drop(txn);
+            Err(cancelled_under(db, id, err).await)
+        }
+    }
+}
+
+/// `err` from a write naming session `id`, or that session's 410 when the write broke a foreign
+/// key because the session was deleted under it.
+pub(crate) async fn cancelled_under(
+    db: &DatabaseConnection,
+    id: Id,
+    err: entity_api::error::Error,
+) -> Error {
+    if !err.is_foreign_key_violation() {
+        return err.into();
+    }
+    match cancelled_coaching_session::find_by_id(db, id).await {
+        Ok(Some(record)) => record.gone(),
+        _ => err.into(),
+    }
+}
+
+impl Gone for cancelled_coaching_sessions::Model {
+    fn gone(&self) -> Error {
+        let message = match self.reason {
+            Reason::RescheduledAway => "This session was removed when its series was rescheduled.",
+            Reason::Cancelled | Reason::SeriesCancelled => "This session was cancelled.",
+        };
+        Error::gone(
+            "coaching_session_cancelled",
+            message,
+            serde_json::json!({
+                "reason": self.reason,
+                "cancelled_at": self.cancelled_at,
+                "coaching_session_series_id": self.coaching_session_series_id,
+            }),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -429,6 +602,33 @@ async fn publish_events(event_publisher: &EventPublisher, events: Vec<DomainEven
     }
 }
 
+/// Tells `relationship`'s members which sessions and series a committed write touched.
+/// Best effort: the write stands, so a failed member lookup is logged, not returned.
+pub(crate) async fn publish_sessions_changed(
+    db: &DatabaseConnection,
+    event_publisher: &EventPublisher,
+    relationship: &coaching_relationships::Model,
+    coaching_session_ids: Vec<Id>,
+    coaching_session_series_ids: Vec<Id>,
+) {
+    let coaching_relationship_id = relationship.id;
+    match coaching_relationship::notify_member_ids(db, relationship).await {
+        Ok(notify_user_ids) => {
+            event_publisher
+                .publish(DomainEvent::CoachingSessionsChanged {
+                    coaching_relationship_id,
+                    coaching_session_ids,
+                    coaching_session_series_ids,
+                    notify_user_ids,
+                })
+                .await
+        }
+        Err(err) => error!(
+            "CoachingSessionsChanged: failed to resolve members of relationship {coaching_relationship_id}: {err:?}"
+        ),
+    }
+}
+
 pub async fn find_by<P>(db: &DatabaseConnection, params: P) -> Result<Vec<Model>, Error>
 where
     P: IntoQueryFilterMap + QuerySort<coaching_sessions::Column>,
@@ -582,7 +782,7 @@ async fn publish_coaching_session_title_updated(
 
 /// Updates only the session title (the participant-gated title endpoint) and emits a coarse
 /// `CoachingSessionTitleUpdated` to both participants. Scheduling-field edits go through
-/// [`update`], which intentionally emits no event.
+/// [`with_permit::update`], which emits `CoachingSessionsChanged` instead.
 pub async fn update_title(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -600,6 +800,8 @@ pub async fn update_title(
 pub(crate) async fn delete(
     db: &DatabaseConnection,
     config: &Config,
+    recorder: &dyn Recorder,
+    organization_id: Id,
     id: Id,
     actor_id: Id,
 ) -> Result<(), Error> {
@@ -632,6 +834,17 @@ pub(crate) async fn delete(
             err.into()
         }
     })?;
+    recorder
+        .record(
+            &txn,
+            audit_event::session_cancelled(
+                Actor::new(actor_id),
+                organization_id,
+                &coaching_session,
+                Reason::Cancelled,
+            ),
+        )
+        .await?;
     if let Some(notice) = &notice {
         notice
             .enqueue_cancellation(&txn, &cancelled, Cancellation::By(actor_id))
@@ -1181,6 +1394,7 @@ fn generate_document_name(
 mod tests {
     use super::*;
     use crate::error::EntityErrorKind;
+    use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
         both_participants_are_members, members, membership_statements, recording_publisher,
         user_with_email, Mailbox,
@@ -1193,6 +1407,23 @@ mod tests {
     use mockito::{Matcher, Mock, Server, ServerGuard};
     use sea_orm::{DatabaseBackend, MockDatabase, Statement, Transaction};
     use service::config::Config;
+
+    /// Deletes session `id` as a new actor of a new organization.
+    async fn delete_as_anyone(
+        db: &DatabaseConnection,
+        config: &Config,
+        id: Id,
+    ) -> Result<(), Error> {
+        delete(
+            db,
+            config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            id,
+            Id::new_v4(),
+        )
+        .await
+    }
 
     fn test_organization() -> organizations::Model {
         let now = chrono::Utc::now();
@@ -2799,7 +3030,7 @@ mod tests {
         };
 
         // find_by_id, the image-key read, BEGIN, the SEQUENCE bump
-        // (UPDATE ... RETURNING), DELETE, COMMIT.
+        // (UPDATE ... RETURNING), DELETE ... RETURNING, its cancellation record, COMMIT.
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![session.clone()]])
             .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
@@ -2807,7 +3038,7 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            .append_query_results(vec![vec![bumped.clone()]])
+            .append_query_results(vec![vec![bumped.clone()], vec![bumped.clone()]])
             .append_exec_results(vec![sea_orm::MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -2818,7 +3049,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(&db, &config, session.id, Id::new_v4()).await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         tiptap_mock.assert_async().await;
         Ok(())
@@ -2858,7 +3089,7 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            .append_query_results(vec![vec![bumped]])
+            .append_query_results(vec![vec![bumped.clone()], vec![bumped]])
             .append_exec_results(vec![sea_orm::MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -2869,7 +3100,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(&db, &config, session.id, Id::new_v4()).await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         let sql: Vec<String> = db
             .into_transaction_log()
@@ -2922,7 +3153,7 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            .append_query_results(vec![vec![bumped]])
+            .append_query_results(vec![vec![bumped.clone()], vec![bumped]])
             .append_exec_results(vec![sea_orm::MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -2933,7 +3164,7 @@ mod tests {
             }])
             .into_connection();
 
-        delete(&db, &config, session.id, Id::new_v4()).await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         let sql: Vec<String> = db
             .into_transaction_log()
@@ -2984,7 +3215,7 @@ mod tests {
             .append_exec_errors([crate::test_utils::sqlite::foreign_key_violation().await])
             .into_connection();
 
-        delete(&db, &config, session.id, Id::new_v4())
+        delete_as_anyone(&db, &config, session.id)
             .await
             .expect_err("the foreign key refuses the delete");
 
@@ -3016,14 +3247,15 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([vec![session.clone()]])
             .append_query_results([Vec::<coaching_session_images::Model>::new()])
-            .append_query_results([vec![bumped]])
+            // the SEQUENCE bump, then the delete, each RETURNING the session
+            .append_query_results([vec![bumped.clone()], vec![bumped]])
             .append_exec_results([sea_orm::MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
             .into_connection();
 
-        delete(&db, &config, session.id, Id::new_v4()).await?;
+        delete_as_anyone(&db, &config, session.id).await?;
 
         tiptap.assert_async().await;
         let sql: Vec<String> = db

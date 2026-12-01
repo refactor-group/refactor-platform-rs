@@ -1,7 +1,7 @@
 use axum::{
     async_trait,
     extract::{FromRef, FromRequestParts},
-    http::request::Parts,
+    http::{request::Parts, StatusCode},
 };
 use domain::transcript_suggestion;
 
@@ -18,7 +18,8 @@ use crate::{
 ///
 /// Composes `CoachingSessionAccess`, then loads the suggestion and confirms it belongs to the
 /// path session. A refusal or missing record is 404 so a suggestion in an inaccessible session
-/// is never revealed. On success, yields the suggestion.
+/// is never revealed; a participant asking under a cancelled session gets its 410. On success,
+/// yields the suggestion.
 pub(crate) struct TranscriptSuggestionAccess {
     pub suggestion: transcript_suggestion::Model,
 }
@@ -38,11 +39,13 @@ where
             CoachingSessionAccess::from_request_parts(parts, state)
                 .await
                 .map_err(|rejection| {
-                    // A refusal hides the session; a server error passes through.
-                    if rejection.0.is_server_error() {
-                        rejection
-                    } else {
-                        not_found()
+                    // A refusal hides the session. A server error passes through, and so does a
+                    // cancelled session's 410, which only its participants are given.
+                    match rejection.status() {
+                        status if status.is_server_error() || status == StatusCode::GONE => {
+                            rejection
+                        }
+                        _ => not_found(),
                     }
                 })?;
 
@@ -67,7 +70,7 @@ where
 mod tests {
     use std::sync::Arc;
 
-    use axum::{http::StatusCode, response::Response, routing::get, Router};
+    use axum::{response::Response, routing::get, Router};
     use sea_orm::{DbErr, MockDatabase};
 
     use super::*;
@@ -104,11 +107,11 @@ mod tests {
         let w = support::fixture();
         let db = w
             .signed_in(Caller::Coach)
-            .append_query_errors([DbErr::Custom("connection lost".to_string())]);
+            .append_query_errors([DbErr::Custom("statement failed".to_string())]);
 
         let response = coach_reads_a_suggestion(db, &w).await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]
@@ -117,10 +120,10 @@ mod tests {
         let db = w
             .signed_in(Caller::Coach)
             .append_query_results([vec![(w.session.clone(), w.relationship.clone())]])
-            .append_query_errors([DbErr::Custom("connection lost".to_string())]);
+            .append_query_errors([DbErr::Custom("statement failed".to_string())]);
 
         let response = coach_reads_a_suggestion(db, &w).await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

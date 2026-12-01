@@ -108,6 +108,7 @@ pub(crate) struct ValidateResponse {
     responses(
         (status = 200, description = "Request accepted (returned whether or not the email exists)"),
         (status = 429, description = "Per-email rate limit exceeded"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     )
 )]
@@ -170,6 +171,7 @@ pub(crate) async fn request(
     responses(
         (status = 200, description = "Token valid; returns sanitized user data", body = ValidateResponse),
         (status = 400, description = "Token invalid, expired, or wrong purpose"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     )
 )]
@@ -208,6 +210,7 @@ pub(crate) async fn validate(
         (status = 200, description = "Password updated; user can now log in with the new password", body = domain::users::Model),
         (status = 400, description = "Token invalid, expired, or wrong purpose"),
         (status = 422, description = "Password confirmation does not match"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     )
 )]

@@ -47,7 +47,8 @@ curl -sS -i -X POST "$BASE/password-reset/request" \
 | Valid email | `200` |
 | Empty / no `@` / >254 chars | `400` |
 | Per-email limit tripped | `429` (JSON) |
-| DB failure | `503` |
+| Database unreachable | `503` |
+| Database statement fails | `500` |
 
 ### `POST /api/password-reset/validate` — `{"token":"<43-char>"}`
 

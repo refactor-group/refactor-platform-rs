@@ -132,12 +132,6 @@ impl Error {
                 warn!("EntityErrorKind::Forbidden: Responding with 403 Forbidden. Error: {self:?}");
                 (StatusCode::FORBIDDEN, "FORBIDDEN").into_response()
             }
-            EntityErrorKind::DbTransaction => {
-                warn!(
-                    "EntityErrorKind::DbTransaction: Responding with 500 Internal Server Error. Error: {self:?}"
-                );
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL SERVER ERROR").into_response()
-            }
             EntityErrorKind::Invalid => {
                 warn!(
                     "EntityErrorKind::Invalid: Responding with 422 Unprocessable Entity. Error: {self:?}"
@@ -263,6 +257,20 @@ impl Error {
                     "message": "This organization is archived and cannot accept new changes.",
                 });
                 (StatusCode::CONFLICT, Json(body)).into_response()
+            }
+            EntityErrorKind::Gone {
+                error,
+                ref message,
+                ref details,
+            } => {
+                warn!("EntityErrorKind::Gone: Responding with 410 Gone. Error: {self:?}");
+                let body = serde_json::json!({
+                    "status_code": 410,
+                    "error": error,
+                    "message": message,
+                    "details": details,
+                });
+                (StatusCode::GONE, Json(body)).into_response()
             }
             EntityErrorKind::TokenExpired => {
                 warn!("EntityErrorKind::TokenExpired: Responding with 410 Gone. Error: {self:?}");

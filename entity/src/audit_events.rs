@@ -46,6 +46,8 @@ pub enum Action {
     MemberAdded,
     MemberRemoved,
     MemberRoleChanged,
+    SessionCancelled,
+    SeriesCancelled,
 }
 
 impl Action {
@@ -58,6 +60,8 @@ impl Action {
             Action::MemberAdded => "member_added",
             Action::MemberRemoved => "member_removed",
             Action::MemberRoleChanged => "member_role_changed",
+            Action::SessionCancelled => "session_cancelled",
+            Action::SeriesCancelled => "series_cancelled",
         }
     }
 
@@ -68,6 +72,8 @@ impl Action {
             | Action::RelationshipDeleted
             | Action::RelationshipKindChanged => "coaching_relationship",
             Action::MemberAdded | Action::MemberRemoved | Action::MemberRoleChanged => "user",
+            Action::SessionCancelled => "coaching_session",
+            Action::SeriesCancelled => "coaching_session_series",
         }
     }
 }

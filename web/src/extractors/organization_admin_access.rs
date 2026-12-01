@@ -5,10 +5,12 @@ use axum::{
 };
 use domain::error::{DomainErrorKind, EntityErrorKind, Error as DomainError, InternalErrorKind};
 use domain::{organization as OrganizationApi, organizations, users};
-use log::*;
 
 use crate::{
-    extractors::{authenticated_user::AuthenticatedUser, parse_path_id_from_parts, RejectionType},
+    extractors::{
+        authenticated_user::AuthenticatedUser, lookup_rejection, parse_path_id_from_parts,
+        RejectionType,
+    },
     AppState,
 };
 
@@ -49,7 +51,8 @@ where
             return Err((
                 StatusCode::FORBIDDEN,
                 "You are not an administrator of the organization".to_string(),
-            ));
+            )
+                .into());
         }
 
         let organization = OrganizationApi::find_by_id(state.db_conn_ref(), organization_id)
@@ -62,16 +65,9 @@ where
                     )) => (
                         StatusCode::NOT_FOUND,
                         format!("Organization {organization_id} not found"),
-                    ),
-                    _ => {
-                        error!(
-                            "find_by_id({organization_id:?}) failed while verifying organization existence: {domain_err:?}"
-                        );
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to verify organization existence".to_string(),
-                        )
-                    }
+                    )
+                        .into(),
+                    _ => lookup_rejection(domain_err),
                 }
             })?;
 
@@ -79,5 +75,37 @@ where
             organization,
             authenticated_user,
         })
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "mock")]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{routing::get, Router};
+    use sea_orm::{ConnAcquireErr, DbErr};
+
+    use super::*;
+    use crate::extractors::relationship_access_test_support::{self as support, Caller};
+
+    async fn administer(_access: OrganizationAdminAccess) -> &'static str {
+        "administered"
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_connection_pool_is_service_unavailable() {
+        let w = support::fixture();
+        let db = Arc::new(
+            w.signed_in(Caller::SuperAdmin)
+                .append_query_errors([DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)])
+                .into_connection(),
+        );
+        let routes = Router::new().route("/organizations/:organization_id", get(administer));
+        let uri = format!("/organizations/{}", w.organization_id);
+
+        let response = support::send(routes, &db, &w.super_admin.email, "GET", &uri, None).await;
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

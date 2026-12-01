@@ -250,25 +250,21 @@ written to the email outbox; without a frontend base URL none composes (see RS2)
 
 ## Reschedule: series (Phase 5b)
 
-> 🔴 **Blocked for any series that has content.** A session carrying a note, action, or agreement
-> cannot be deleted, because those tables reference `coaching_sessions.id` with
-> `ON DELETE NO ACTION`. Series reschedule and cancel both bulk-delete future sessions, so both
-> return **503** once real coaching has happened in the series. Tracked as
-> `refactor-platform-fe#446`; **pre-existing on `main`, not introduced by this work**, and awaiting
-> a cascade-or-block product decision.
->
-> Practical effect on this plan: every series case below can only be exercised on a **content-free**
-> series. Note that this inverts RS5's premise, which worries that a reschedule destroys notes; the
-> foreign key currently makes such a series impossible to reschedule at all.
+> A reschedule moves sessions in place, so their notes, actions and agreements stay with them. It
+> deletes only leftover sessions the new rule has no slot for, and answers **409**
+> (`sessions_have_content`) when one of those holds an action, agreement, live topic or notes document. Series cancel still
+> deletes future sessions (`refactor-platform-fe#446`).
 
-Rescheduling a series (`PUT /coaching_session_series/:id`) re-sends the recurring invite to both
+Rescheduling a whole series (`POST /coaching_session_series/:id/reschedule` from its first upcoming
+session; the whole-series `PUT` is gone) moves every upcoming session in place, keeping its id, and
+re-sends the recurring invite to both
 participants with the **same UID** (`<series_id>@myrefactor.com`) and a **bumped `SEQUENCE`**, so the
-recurring calendar event is replaced in place. The email is composed in the backend and written to
+recurring calendar event is replaced in place. When past sessions stay behind, the series splits
+instead (HR5). The email is composed in the backend and written to
 the email outbox in the reschedule's transaction; the outbox sweep sends it about a second later.
 
 Like a single-session edit, the series reschedule **does** short-circuit when nothing changed: a request
-whose rule matches the stored one re-materializes nothing, burns no `SEQUENCE`, and sends no invite
-(see RS5).
+that moves nothing writes nothing, burns no `SEQUENCE`, and sends no invite (see RS5).
 
 ### HR3: Move a series to a new day/time (happy path)
 1. Create a weekly series (H3) and import its `.ics` (note `SEQUENCE:0` and the `RRULE`).
@@ -284,18 +280,13 @@ whose rule matches the stored one re-materializes nothing, burns no `SEQUENCE`, 
 2. **Expect:** the new `.ics` carries the updated `RRULE` (e.g. `FREQ=WEEKLY;INTERVAL=2`) with the same UID
    and a bumped `SEQUENCE`; the calendar event's repeat pattern changes in place.
 
-### HR5: Series reschedule leaves past occurrences behind (known limitation, please confirm)
+### HR5: Series reschedule leaves past occurrences behind
 1. Create a weekly series with at least one occurrence **already in the past**.
-2. Reschedule the series.
-3. **Expect in the app:** past sessions are still listed. A reschedule only re-materializes future sessions.
-4. **Expect in the calendar:** the past occurrences **disappear**, because the replacement recurring event
-   starts at the new start date. This is a known, accepted limitation of using one UID for the whole series.
-   Please confirm this is acceptable behavior for now, or flag it. Per-occurrence handling is Phase 8.
-
-### RS3: Reschedule that produces no future sessions (sad path)
-1. Reschedule a series such that the new rule yields zero future occurrences.
-2. **Expect:** no email is sent (there is nothing to invite anyone to), and the reschedule itself still
-   succeeds. No crash, no empty invite.
+2. Reschedule the series from its first upcoming session.
+3. **Expect in the app:** past sessions are still listed on the original series. The moved sessions keep
+   their ids and move to a new series split off from it.
+4. **Expect in the calendar:** the past occurrences stay. The original recurring event ends before the
+   first moved session, and a new recurring event holds the moved ones.
 
 ### RS4: Series reschedule with no frontend URL configured (sad path)
 1. Run the backend **without** `--frontend-base-url` (outside production, which refuses to start
@@ -304,8 +295,8 @@ whose rule matches the stored one re-materializes nothing, burns no `SEQUENCE`, 
    the skipped email is logged.
 
 ### RS5: Re-submitting an unchanged series rule changes nothing (sad path)
-This is the destructive case: a series reschedule deletes and recreates future sessions, so an
-unnecessary one would throw away notes and goal links to rebuild an identical schedule.
+An unnecessary reschedule would burn a `SEQUENCE` and email both participants about a schedule that
+did not change.
 
 1. Create a weekly series and note the **session IDs** (or just their titles/notes) and the series
    `ical_sequence`.
@@ -611,14 +602,14 @@ UPDATE refactor_platform.coaching_sessions
 ### HL3: Series reschedule clears the standalone events it replaces
 1. Run HL1 so at least one occurrence has a standalone event on the calendar and
    `ical_sequence > 0`.
-2. Reschedule the **whole series**.
+2. Reschedule the series from its **first upcoming session**.
 3. **Expect two attachments** on the reschedule email: `invite.ics` (the series `REQUEST`)
    and `invite-2.ics` (a `CANCEL` naming the replaced session's own `UID`, at
    `SEQUENCE` one higher than that session carried).
 4. Import both: the stray standalone event is removed rather than lingering at a time the
    meeting is no longer at. This is the case worth checking most carefully. Without it,
    the calendar keeps an event nothing will ever clean up.
-5. The re-materialized sessions now carry `ical_recurrence_id`, so **the series has healed**:
+5. The moved sessions now carry `ical_recurrence_id`, so **the series has healed**:
    from here on it behaves exactly like one created today.
 
 ### HL4: Series cancel clears them too

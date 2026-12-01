@@ -1,4 +1,5 @@
 use super::error::{EntityApiErrorKind, Error};
+use crate::cancelled_coaching_session_series;
 pub use entity::coaching_session_series::Model;
 use entity::coaching_session_series::{ActiveModel, Column, Entity};
 use entity::Id;
@@ -111,9 +112,18 @@ pub async fn increment_ical_sequence(db: &impl ConnectionTrait, id: Id) -> Resul
         })
 }
 
-pub async fn delete(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-    Entity::delete_by_id(id).exec(db).await?;
-    Ok(())
+/// Deletes a series and records it as cancelled. Returns whether there was one to delete.
+pub async fn delete(db: &impl ConnectionTrait, id: Id) -> Result<bool, Error> {
+    let deleted = Entity::delete_many()
+        .filter(Column::Id.eq(id))
+        .exec_with_returning(db)
+        .await?;
+    match deleted.first() {
+        Some(series) => cancelled_coaching_session_series::record(db, series)
+            .await
+            .map(|_| true),
+        None => Ok(false),
+    }
 }
 
 #[cfg(test)]

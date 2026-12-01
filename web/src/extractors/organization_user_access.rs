@@ -8,10 +8,9 @@ use axum::{
 use domain::{user as UserApi, users};
 
 use crate::{
-    extractors::{parse_path_id, RejectionType},
+    extractors::{lookup_rejection, not_found, parse_path_id, RejectionType},
     AppState,
 };
-use log::*;
 
 /// Authorizes that the target user named by the `{user_id}` path segment is a
 /// member of the `{organization_id}` named in the same path, yielding the loaded
@@ -46,23 +45,14 @@ where
 
         // Membership is the authorization: the target must hold a role in the
         // path organization. The same query yields the model the handler needs.
-        let members =
-            UserApi::find_by_organization(state.db_conn_ref(), organization_id)
-                .await
-                .map_err(|err| {
-                    error!(
-                        "find_by_organization({organization_id:?}) failed while verifying target user membership: {err:?}"
-                    );
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to verify organization membership".to_string(),
-                    )
-                })?;
+        let members = UserApi::find_by_organization(state.db_conn_ref(), organization_id)
+            .await
+            .map_err(|err| lookup_rejection(err.into()))?;
 
         members
             .into_iter()
             .find(|user| user.id == user_id)
             .map(OrganizationUserAccess)
-            .ok_or((StatusCode::NOT_FOUND, "NOT FOUND".to_string()))
+            .ok_or_else(not_found)
     }
 }

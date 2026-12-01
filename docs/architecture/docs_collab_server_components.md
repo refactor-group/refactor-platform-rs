@@ -124,8 +124,11 @@ flowchart TB
    every frame.
 3. **Document management (app backend → docs-collab-server).** On session create/delete,
    `domain::coaching_session` uses `gateway::tiptap::TiptapDocument` to
-   `POST`/`DELETE /api/documents/:name`; `rest.rs` seeds or removes the row in
-   `collab_documents`.
+   `POST`/`DELETE /api/documents/:name`; `rest.rs` seeds the row in `collab_documents`,
+   or on delete empties it and sets `deleted_at`. The emptied row stays: a deleted
+   document can't be loaded, and a save to it is ignored, so an editor holding a valid
+   token can't sync its local copy back. A live copy is dropped unsaved and its
+   connections get `PermissionDenied("document deleted")`.
 
 ## Two shared-secret invariants (dashed edges)
 

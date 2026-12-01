@@ -7,9 +7,12 @@
 
 pub mod with_permit;
 
+use crate::audit_event::{self, Recorder};
+use crate::cancelled_coaching_sessions::Reason;
 use crate::coaching_relationship::{self, ensure_required_participants_are_members};
 use crate::coaching_relationships;
 use crate::coaching_session;
+use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
 use crate::coaching_sessions;
 use crate::duration::Duration;
@@ -22,17 +25,19 @@ use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::gateway::ical;
 use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
-use crate::Id;
+use crate::{Actor, Id};
 use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
-use entity_api::{coaching_session_pending_invite, coaching_session_series};
+use entity_api::{
+    cancelled_coaching_session_series as cancelled_series, coaching_session_pending_invite,
+    coaching_session_series,
+};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use futures::TryFutureExt;
 use log::{debug, warn};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
-use std::collections::BTreeSet;
 
 pub use coaching_session::{Frequency, Recurrence, RecurrenceError};
 pub use entity_api::coaching_session_series::find_by_id;
@@ -99,10 +104,13 @@ pub(crate) async fn create_with_sessions(
     config: &Config,
     coaching_relationship_id: Id,
     acting_user_id: Id,
-    start_at: NaiveDateTime,
-    recurrence: Recurrence,
-    requested_duration: Option<Duration>,
+    timing: Timing,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
+    let Timing {
+        start_at,
+        recurrence,
+        requested_duration,
+    } = timing;
     let relationship =
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
@@ -168,6 +176,41 @@ async fn publication_zone(db: &DatabaseConnection, owner_id: Id) -> Result<Tz, E
     Ok(emails::publication_zone(&owner))
 }
 
+/// A series as [`find_live_or_cancelled`] found it.
+pub type FoundSeries = Found<Model, cancelled_series::Model>;
+
+/// Series `id` with its relationship, live or cancelled. An id never scheduled, or one whose
+/// relationship is gone with its records, is a `NotFound`.
+pub async fn find_live_or_cancelled(
+    db: &DatabaseConnection,
+    id: Id,
+) -> Result<(FoundSeries, coaching_relationships::Model), Error> {
+    let found = live_or_cancelled(coaching_session_series::find_by_id(db, id).await, || {
+        cancelled_series::find_by_id(db, id)
+    })
+    .await?;
+    let relationship_id = match &found {
+        Found::Live(series) => series.coaching_relationship_id,
+        Found::Cancelled(record) => record.coaching_relationship_id,
+    };
+    let relationship = coaching_relationship::find_by_id(db, relationship_id).await?;
+    Ok((found, relationship))
+}
+
+impl Gone for cancelled_series::Model {
+    fn gone(&self) -> Error {
+        Error::gone(
+            "coaching_session_series_cancelled",
+            "This series was cancelled.",
+            serde_json::json!({
+                "reason": Reason::Cancelled,
+                "cancelled_at": self.cancelled_at,
+                "coaching_session_series_id": self.coaching_session_series_id,
+            }),
+        )
+    }
+}
+
 /// List every series owned by the given coaching relationship.
 pub async fn find_by_relationship(
     db: &DatabaseConnection,
@@ -181,181 +224,18 @@ pub async fn find_by_relationship(
 pub struct Rescheduled {
     pub series: Model,
     pub sessions: Vec<coaching_sessions::Model>,
-    /// False when the requested rule already matched the stored one, so nothing was
-    /// re-materialized and no invites are owed.
+    /// False when the request changed nothing, so nothing was written and no invites are owed.
     pub changed: bool,
+    /// Sessions the reschedule deleted, which `sessions` no longer lists.
+    pub removed_ids: Vec<Id>,
 }
 
-/// Replace the rule on an existing series and re-materialize its future
-/// sessions. Future sessions are deleted unconditionally: goal links, topics,
-/// recordings, and transcriptions cascade via the FK, but notes, actions and
-/// agreements do not, so a future session holding any of them fails the delete.
-/// Tiptap documents are cleaned up best-effort after the DB transaction commits.
-///
-/// A request whose start, recurrence and duration match the stored rule's short-circuits,
-/// whoever saves it: re-materializing would destroy live session rows and their notes to
-/// recreate an identical schedule, and would re-send invites under a burned SEQUENCE. Any
-/// other is refused when the coachee is no longer in the organization.
-///
-/// The short-circuit keeps the stored zone for coaching too: a coach who changed timezone
-/// and saves an unchanged series does not republish it in the new zone.
-/// [`reschedule_following`] does the same for an unchanged "this and following" save.
-pub(crate) async fn reschedule(
-    db: &DatabaseConnection,
-    config: &Config,
-    series_id: Id,
-    acting_user_id: Id,
-    new_start_at: NaiveDateTime,
-    new_recurrence: Recurrence,
-    new_requested_duration: Option<Duration>,
-) -> Result<Rescheduled, Error> {
-    // Validate new inputs before any DB write. A reschedule only ever touches
-    // future sessions (past sessions are left untouched), so a past
-    // `new_start_at` would re-materialize the past on top of surviving history
-    // — reject it up front rather than corrupt the timeline.
-    let now_naive = chrono::Utc::now().naive_utc();
-    if new_start_at < now_naive {
-        return Err(RecurrenceError::StartAtInPast.into());
-    }
-
-    let existing = coaching_session_series::find_by_id(db, series_id).await?;
-    let relationship =
-        coaching_relationship::find_by_id(db, existing.coaching_relationship_id).await?;
-
-    // A reschedule re-publishes the series, so it adopts its schedule owner's zone as it is now.
-    let owner_id = relationship.schedule_owner_id(acting_user_id);
-    let zone = publication_zone(db, owner_id).await?;
-    let new_dates = coaching_session::expand_recurrence(new_start_at, &new_recurrence, zone)?;
-
-    // Resolve the duration for the re-materialized sessions. A reschedule moves
-    // the meetings; it must not silently restretch them. So when the caller
-    // omits a duration, reuse the value persisted on the existing series rule
-    // rather than re-deriving the coach's *current* default (which may have
-    // changed since the series was created). An explicit request still wins.
-    // An unreadable stored rule is treated as "differs", which re-materializes rather
-    // than wrongly reporting no change.
-    let existing_rule: Option<SeriesRule> = serde_json::from_value(existing.rule.clone()).ok();
-    let resolved_duration = match (new_requested_duration, &existing_rule) {
-        (Some(duration), _) => duration,
-        (None, Some(rule)) => Duration::from_minutes_unchecked(rule.duration_minutes),
-        // Only reachable when the stored rule is unreadable; re-parse so the caller
-        // sees the actual deserialization error rather than an invented one.
-        (None, None) => serde_json::from_value::<SeriesRule>(existing.rule.clone())
-            .map(|rule| Duration::from_minutes_unchecked(rule.duration_minutes))?,
-    };
-
-    let new_rule = SeriesRule {
-        start_at: new_start_at,
-        recurrence: new_recurrence,
-        duration_minutes: resolved_duration.minutes(),
-        timezone: zone.name().to_string(),
-    };
-
-    let future_sessions =
-        entity_api::coaching_session::find_future_sessions_by_series_id(db, series_id, now_naive)
-            .await?;
-
-    // Compared as parsed rules, not as JSON: field order, an omitted-vs-null optional, or
-    // a field that gained a serde default would all read as "changed" on a blob compare.
-    // The zone is left out: it is whoever saves, so either colleague saving an unchanged
-    // schedule must not re-materialize it.
-    if existing_rule
-        .as_ref()
-        .is_some_and(|rule| rule.schedules_as(&new_rule))
-    {
-        debug!("Reschedule of series {series_id} matches the stored rule; nothing to do");
-        return Ok(Rescheduled {
-            series: existing,
-            sessions: future_sessions,
-            changed: false,
-        });
-    }
-
-    let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
-    ensure_required_participants_are_members(&relationship, &member_ids)?;
-
-    let new_rule = serde_json::to_value(&new_rule)?;
-
-    // Snapshot Tiptap docs to clean up *after* the DB txn commits.
-    let doc_names_to_cleanup: Vec<String> = future_sessions
-        .iter()
-        .filter_map(|s| s.collab_document_name.clone())
-        .collect();
-    let future_ids: Vec<Id> = future_sessions.iter().map(|s| s.id).collect();
-
-    // Read before the delete: the image rows' FK cascades, and `storage_key` is the only
-    // pointer to the bytes.
-    let image_keys = coaching_session_image::storage_keys_for_sessions(db, &future_ids).await?;
-    // Loaded outside the transaction: a failed read there would abort it.
-    let notice =
-        emails::SeriesNotice::rescheduled(db, config, &relationship, member_ids, None).await;
-
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-
-    entity_api::coaching_session::acquire_advisory_locks(&txn, future_ids.iter().copied()).await?;
-    // The series row next, as the other series writes take it, so "Before" is what it holds.
-    let previous = coaching_session_series::find_by_id_for_update(&txn, series_id).await?;
-
-    // Re-read under the locks. The snapshot above was taken before them, so an individual
-    // reschedule committing in between would have bumped an `ical_sequence` it does not
-    // show. Cancelling a standalone event off that stale number reuses a `SEQUENCE` the
-    // client has already applied, and it drops the cancellation as a duplicate without
-    // erroring anywhere.
-    let replaced_sessions =
-        entity_api::coaching_session::find_future_sessions_by_series_id(&txn, series_id, now_naive)
-            .await?;
-    ensure_unchanged_since(&future_ids, &replaced_sessions)?;
-
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids).await?;
-
-    let updated_series = coaching_session_series::update_rule(&txn, series_id, new_rule).await?;
-
-    let mut new_sessions = coaching_session::bulk_create_recurring(
-        &txn,
-        updated_series.coaching_relationship_id,
-        owner_id,
-        acting_user_id,
-        updated_series.id,
-        new_dates,
-        Some(resolved_duration),
-    )
-    .await?;
-    // RETURNING promises no order, and the email dates the first and last.
-    new_sessions.sort_by_key(|session| session.date);
-    coaching_session::stamp_inserted_notice(&txn, &relationship, &new_sessions).await?;
-    // The session locks and the series row are held, so the outbox's conversation lock comes
-    // last.
-    if let Some(notice) = &notice {
-        notice
-            .enqueue_rescheduled(
-                &txn,
-                &emails::SeriesRescheduling {
-                    series: &updated_series,
-                    shape: emails::SeriesInviteShape::Master,
-                    moved: &new_sessions,
-                    replaced: &replaced_sessions,
-                    previous: emails::PreviousSchedule::WholeSeries {
-                        start: replaced_sessions.first().map(|session| session.date),
-                        cadence: rule_of(&previous)
-                            .ok()
-                            .map(|rule| rule.recurrence.summary()),
-                    },
-                    by: acting_user_id,
-                },
-            )
-            .await?;
-    }
-
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-
-    cleanup_orphaned_docs(config, series_id, "reschedule", &doc_names_to_cleanup).await;
-    coaching_session_image::destroy_objects(config, &image_keys).await;
-
-    Ok(Rescheduled {
-        series: updated_series,
-        sessions: new_sessions,
-        changed: true,
-    })
+/// When a series recurs: its first start, its cadence, and each session's length, where
+/// `None` takes the schedule owner's default.
+pub struct Timing {
+    pub start_at: NaiveDateTime,
+    pub recurrence: Recurrence,
+    pub requested_duration: Option<Duration>,
 }
 
 /// A "this and following" reschedule: one session of a series and every session after it.
@@ -472,10 +352,7 @@ impl FollowingPlan {
             .any(|session| session.date >= now && !affected.contains(&session.id));
         match self.split_from.is_some() || earlier_remain {
             true => emails::PreviousSchedule::FromSession { start, cadence },
-            false => emails::PreviousSchedule::WholeSeries {
-                start: Some(start),
-                cadence: Some(cadence),
-            },
+            false => emails::PreviousSchedule::WholeSeries { start, cadence },
         }
     }
 
@@ -695,6 +572,7 @@ fn rule_of(series: &Model) -> Result<SeriesRule, Error> {
 pub(crate) async fn reschedule_following(
     db: &DatabaseConnection,
     config: &Config,
+    recorder: &dyn Recorder,
     series_id: Id,
     acting_user_id: Id,
     request: FollowingReschedule,
@@ -721,7 +599,7 @@ pub(crate) async fn reschedule_following(
                 config,
                 &relationship,
                 member_ids.clone(),
-                Some(request.coaching_session_id),
+                request.coaching_session_id,
             )
             .await
         }
@@ -742,6 +620,7 @@ pub(crate) async fn reschedule_following(
             series: existing,
             sessions: by_date(plan.moves.into_iter().map(|landing| landing.session)),
             changed: false,
+            removed_ids: Vec::new(),
         });
     }
 
@@ -829,7 +708,12 @@ pub(crate) async fn reschedule_following(
     )
     .await?;
     coaching_session::stamp_inserted_notice(&txn, &relationship, &created).await?;
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &leftover_ids).await?;
+    let removed = entity_api::coaching_session::bulk_delete_by_ids(
+        &txn,
+        &leftover_ids,
+        Reason::RescheduledAway,
+    )
+    .await?;
 
     let previous_overrides = plan.previous_overrides(&existing_rule);
     let (reissued, _) = emails::retire_previous_overrides(&existing, &previous_overrides, &target)?;
@@ -845,6 +729,23 @@ pub(crate) async fn reschedule_following(
     let moved: Vec<coaching_sessions::Model> = moved.into_iter().map(as_published).collect();
     let created: Vec<coaching_sessions::Model> = created.into_iter().map(as_published).collect();
     let listed = by_date(moved.iter().chain(&created).cloned());
+    recorder
+        .record_all(
+            &txn,
+            // Only the rows this removed: one cancelled meanwhile keeps its own record.
+            removed
+                .iter()
+                .map(|leftover| {
+                    audit_event::session_cancelled(
+                        Actor::new(acting_user_id),
+                        relationship.organization_id,
+                        leftover,
+                        Reason::RescheduledAway,
+                    )
+                })
+                .collect(),
+        )
+        .await?;
 
     // Every row and session lock is held, so the outbox's conversation lock comes last.
     if let Some(notice) = &notice {
@@ -895,6 +796,7 @@ pub(crate) async fn reschedule_following(
         series: target,
         sessions: listed,
         changed: true,
+        removed_ids: leftover_ids,
     })
 }
 
@@ -940,22 +842,27 @@ async fn settle_told(
 }
 
 /// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
-/// participants in the same transaction. Past sessions survive as
-/// orphan one-offs: the FK's `ON DELETE SET NULL` clears
-/// `coaching_session_series_id` for every row that the explicit future
-/// delete didn't touch, so their notes / meeting URLs / collab docs stay
-/// intact.
+/// participants in the same transaction. Past sessions survive as orphan one-offs: the FK's
+/// `ON DELETE SET NULL` clears `coaching_session_series_id` for every row that the explicit
+/// future delete didn't touch, so their notes / meeting URLs / collab docs stay intact.
+/// Returns the ids of every session it deleted or detached.
 pub(crate) async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
+    recorder: &dyn Recorder,
+    organization_id: Id,
     series: &Model,
     actor_id: Id,
-) -> Result<(), Error> {
+) -> Result<Vec<Id>, Error> {
     let series_id = series.id;
     let now_naive = chrono::Utc::now().naive_utc();
-    let future_sessions =
-        entity_api::coaching_session::find_future_sessions_by_series_id(db, series_id, now_naive)
-            .await?;
+    // Every session is read: past ones survive, detached, and are reported with the deleted.
+    let sessions = entity_api::coaching_session::find_by_series_id(db, series_id).await?;
+    let session_ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
+    let future_sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|session| session.date >= now_naive)
+        .collect();
 
     let doc_names_to_cleanup: Vec<String> = future_sessions
         .iter()
@@ -990,7 +897,8 @@ pub(crate) async fn delete_with_future_sessions(
             .filter(|session| future_ids.contains(&session.id))
             .collect();
 
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids).await?;
+    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids, Reason::SeriesCancelled)
+        .await?;
 
     // Bump the SEQUENCE inside the delete transaction so the cancellation outranks any
     // reschedule that commits alongside it. Reading the series before the transaction and
@@ -1002,7 +910,15 @@ pub(crate) async fn delete_with_future_sessions(
         .await
         .ok();
 
-    coaching_session_series::delete(&txn, series_id).await?;
+    // A concurrent cancel that already removed the series is not this actor's.
+    if coaching_session_series::delete(&txn, series_id).await? {
+        recorder
+            .record(
+                &txn,
+                audit_event::series_cancelled(Actor::new(actor_id), organization_id, series),
+            )
+            .await?;
+    }
 
     // The session locks and the series row are held, so the outbox's conversation lock
     // comes last.
@@ -1017,7 +933,7 @@ pub(crate) async fn delete_with_future_sessions(
     cleanup_orphaned_docs(config, series_id, "delete", &doc_names_to_cleanup).await;
     coaching_session_image::destroy_objects(config, &image_keys).await;
 
-    Ok(())
+    Ok(session_ids)
 }
 
 /// Writes a series' invite to both participants to the outbox as it stands today, under a
@@ -1125,20 +1041,6 @@ fn ensure_planned_as_drafted(draft: &FollowingPlan, plan: &FollowingPlan) -> Res
     match draft.changes_nothing() && !plan.changes_nothing() {
         true => Err(series_changed()),
         false => Ok(()),
-    }
-}
-
-/// Refuses a reschedule whose snapshot of upcoming sessions, `snapshot`, no longer matches
-/// `locked`, what the series holds under its locks: deleting the snapshot's ids would remove
-/// sessions another write moved out of the series, and its cleanup their documents and images.
-fn ensure_unchanged_since(
-    snapshot: &[Id],
-    locked: &[coaching_sessions::Model],
-) -> Result<(), Error> {
-    let locked: BTreeSet<Id> = locked.iter().map(|session| session.id).collect();
-    match snapshot.iter().copied().collect::<BTreeSet<_>>() == locked {
-        true => Ok(()),
-        false => Err(series_changed()),
     }
 }
 
@@ -1284,11 +1186,30 @@ mod tests {
     use super::*;
     use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
+    use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
         both_participants_are_members, members, membership_statements, user_with_email, Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
+
+    /// Deletes `series` as `actor_id`, of a new organization.
+    async fn delete_as(
+        db: &DatabaseConnection,
+        config: &Config,
+        series: &Model,
+        actor_id: Id,
+    ) -> Result<Vec<Id>, Error> {
+        delete_with_future_sessions(
+            db,
+            config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            series,
+            actor_id,
+        )
+        .await
+    }
 
     fn weekly_rule_count(n: u32) -> Recurrence {
         Recurrence {
@@ -1376,34 +1297,6 @@ mod tests {
         }
     }
 
-    /// `n` weekly sessions of `series` from `first`, each addressed as an occurrence.
-    fn occurrences(series: &Model, first: NaiveDateTime, n: i64) -> Vec<coaching_sessions::Model> {
-        let now = chrono::Utc::now();
-        (0..n)
-            .map(|week| {
-                let date = first + chrono::Duration::weeks(week);
-                coaching_sessions::Model {
-                    id: Id::new_v4(),
-                    coaching_relationship_id: series.coaching_relationship_id,
-                    coaching_session_series_id: Some(series.id),
-                    ical_sequence: 0,
-                    ical_recurrence_id: Some(date),
-                    collab_document_name: None,
-                    date,
-                    duration_minutes: 60,
-                    title: None,
-                    meeting_url: None,
-                    provider: None,
-                    created_at: now.into(),
-                    updated_at: now.into(),
-                    hydrated_at: None,
-                    scheduled_by_user_id: Id::nil(),
-                    meeting_url_created_by_user_id: None,
-                }
-            })
-            .collect()
-    }
-
     /// Every statement `db` ran, in order.
     fn statements(db: sea_orm::DatabaseConnection) -> Vec<Statement> {
         db.into_transaction_log()
@@ -1460,67 +1353,6 @@ mod tests {
         write
     }
 
-    /// M5-09: with the coach removed, a series reschedule writes only the coachee's email, once,
-    /// after its session locks and the series row, and calls no provider.
-    #[tokio::test]
-    async fn m5_09_series_reschedule_emails_only_current_members() -> Result<(), Error> {
-        let mailbox = Mailbox::new().await;
-        let p = LapsedCoach::new(Id::new_v4());
-        let now = chrono::Utc::now();
-        let series = Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: p.relationship.id,
-            rule: serde_json::to_value(SeriesRule {
-                start_at: start(),
-                recurrence: weekly_rule_count(2),
-                duration_minutes: 60,
-                timezone: "UTC".into(),
-            })?,
-            ical_sequence: 1,
-            created_by_user_id: p.coach.id,
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-        let future = occurrences(&series, start(), 2);
-        let new_start = start() + chrono::Duration::hours(1);
-        let updated = Model {
-            ical_sequence: 2,
-            ..series.clone()
-        };
-        let rematerialized = occurrences(&series, new_start, 3);
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![series.clone()]])
-            .append_query_results(vec![vec![p.relationship.clone()]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            .append_query_results(vec![future.clone()])
-            .append_query_results(vec![p.members()])
-            .append_query_results(vec![Vec::<coaching_session_images::Model>::new()]);
-        let db = invite_loads(db, p.relationship.organization_id, &p.coach, &p.coachee)
-            // the series, locked, then the locked re-read
-            .append_query_results(vec![vec![series.clone()]])
-            .append_query_results(vec![future])
-            .append_query_results(vec![vec![updated]])
-            .append_query_results(vec![rematerialized])
-            .append_exec_results((0..10).map(|_| exec_ok()))
-            .into_connection();
-
-        reschedule(
-            &db,
-            &mailbox.config(),
-            series.id,
-            p.coach.id,
-            new_start,
-            weekly_rule_count(3),
-            None,
-        )
-        .await?;
-
-        assert!(mailbox.recipients().is_empty(), "no provider is called");
-        assert_one_write_last(&statements(db), p.coachee.id, p.coach.id);
-        Ok(())
-    }
-
     /// M5-10: with the coach removed, a "this and following" reschedule writes only the
     /// coachee's email, once, after its session locks and the series row, then restamps her
     /// notice and settles each move in the same transaction, and calls no provider.
@@ -1573,6 +1405,7 @@ mod tests {
         reschedule_following(
             &db,
             &mailbox.config(),
+            &MemoryRecorder::default(),
             series.id,
             p.coach.id,
             FollowingReschedule {
@@ -1754,9 +1587,11 @@ mod tests {
             &mailbox.config(),
             relationship_id,
             coach_id,
-            start(),
-            rule,
-            None,
+            Timing {
+                start_at: start(),
+                recurrence: rule,
+                requested_duration: None,
+            },
         )
         .await?;
 
@@ -1832,349 +1667,14 @@ mod tests {
             &test_config(),
             relationship_id,
             coach_id,
-            start(),
-            bad_rule,
-            Some(Duration::default()),
+            Timing {
+                start_at: start(),
+                recurrence: bad_rule,
+                requested_duration: Some(Duration::default()),
+            },
         )
         .await;
         assert!(result.is_err());
-    }
-
-    /// Happy-path reschedule over unhydrated future sessions, with the duration
-    /// omitted: validates inputs, reuses the duration persisted on the existing
-    /// series rule (no coach lookup), deletes the old future rows, rewrites the
-    /// rule, and bulk-inserts the new schedule — all in one transaction. Tiptap
-    /// is never contacted because no future session has a collab doc.
-    #[tokio::test]
-    async fn reschedule_replaces_future_unhydrated_sessions() -> Result<(), Error> {
-        let relationship_id = Id::new_v4();
-        let coach_id = Id::new_v4();
-        let series_id = Id::new_v4();
-        let now = chrono::Utc::now();
-
-        // The series as it currently exists: its rule carries the duration the
-        // None-path reschedule must reuse instead of re-deriving a default.
-        let existing_series = Model {
-            id: series_id,
-            coaching_relationship_id: relationship_id,
-            rule: serde_json::to_value(SeriesRule {
-                start_at: start(),
-                recurrence: weekly_rule_count(3),
-                duration_minutes: 60,
-                timezone: "UTC".into(),
-            })?,
-            ical_sequence: 0,
-            created_by_user_id: Id::new_v4(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-
-        let make_session = |date: NaiveDateTime, doc: Option<String>| coaching_sessions::Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: relationship_id,
-            coaching_session_series_id: Some(series_id),
-            ical_sequence: 0,
-            ical_recurrence_id: None,
-            collab_document_name: doc,
-            date,
-            duration_minutes: 60,
-            title: None,
-            meeting_url: None,
-            provider: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: None,
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
-        };
-
-        // Two future sessions, neither hydrated, neither carrying a Tiptap doc.
-        let future_sessions = vec![
-            make_session(start() + chrono::Duration::days(7), None),
-            make_session(start() + chrono::Duration::days(14), None),
-        ];
-
-        // The series row as returned by update_rule's UPDATE ... RETURNING.
-        let updated_series = Model {
-            id: series_id,
-            coaching_relationship_id: relationship_id,
-            rule: serde_json::json!({}),
-            ical_sequence: 0,
-            created_by_user_id: Id::new_v4(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-
-        // New schedule: 3 weekly occurrences starting at start().
-        let new_sessions = vec![
-            make_session(start(), None),
-            make_session(start() + chrono::Duration::days(7), None),
-            make_session(start() + chrono::Duration::days(14), None),
-        ];
-
-        let relationship = member_relationship(relationship_id);
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            // 0. the series, whose stored rule supplies the omitted duration
-            .append_query_results(vec![vec![existing_series.clone()]])
-            // 1. its relationship, then the coach's publication zone
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            // 2. find_future_sessions_by_series_id → 2 future rows
-            .append_query_results(vec![future_sessions.clone()])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            // 2b. storage_keys_for_sessions → no images to strand
-            .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
-            // 3. BEGIN
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            // 4. acquire_advisory_lock × 2 (one exec per session)
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            // 5. the series, locked, then the future sessions re-read under the locks
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![future_sessions.clone()])
-            // 6. bulk_delete_by_ids → DELETE
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 2,
-            }])
-            // 7. update_rule → a single UPDATE ... RETURNING
-            .append_query_results(vec![vec![updated_series.clone()]])
-            // 8. bulk_create_recurring → INSERT ... RETURNING
-            .append_query_results(vec![new_sessions.clone()])
-            // 9. COMMIT
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            .into_connection();
-
-        let rescheduled = reschedule(
-            &db,
-            &test_config(),
-            series_id,
-            coach_id,
-            start(),
-            weekly_rule_count(3),
-            None,
-        )
-        .await?;
-
-        assert!(rescheduled.changed);
-        assert_eq!(rescheduled.series.id, series_id);
-        assert_eq!(rescheduled.sessions.len(), 3);
-        assert!(rescheduled
-            .sessions
-            .iter()
-            .all(|s| s.coaching_session_series_id == Some(series_id)));
-        // M5-04: the invite reuses the reschedule's membership check.
-        let log = db.into_transaction_log();
-        assert_eq!(membership_statements(&log), 1, "{log:?}");
-        Ok(())
-    }
-
-    /// A reschedule whose rule matches the stored one must not re-materialize.
-    /// Doing so would delete live session rows (taking their notes and goal links
-    /// with them) only to recreate an identical schedule, and would burn a
-    /// SEQUENCE re-inviting both people to a meeting that never moved.
-    /// Proven by the transaction log: no BEGIN, no DELETE, no UPDATE.
-    #[tokio::test]
-    async fn reschedule_with_an_unchanged_rule_is_a_no_op() -> Result<(), Error> {
-        let series_id = Id::new_v4();
-        let now = chrono::Utc::now();
-        // One `start()` value, reused: the helper is `now() + 7d`, so two calls differ.
-        let start_at = start();
-        let stored_rule = serde_json::to_value(SeriesRule {
-            start_at,
-            recurrence: weekly_rule_count(3),
-            duration_minutes: 60,
-            timezone: "UTC".into(),
-        })?;
-        let existing_series = Model {
-            id: series_id,
-            coaching_relationship_id: Id::new_v4(),
-            rule: stored_rule,
-            ical_sequence: 4,
-            created_by_user_id: Id::new_v4(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-
-        let future_session = coaching_sessions::Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: existing_series.coaching_relationship_id,
-            coaching_session_series_id: Some(series_id),
-            ical_sequence: 0,
-            ical_recurrence_id: None,
-            collab_document_name: None,
-            date: start_at + chrono::Duration::days(7),
-            duration_minutes: 60,
-            title: None,
-            meeting_url: None,
-            provider: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: None,
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
-        };
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![vec![member_relationship(
-                existing_series.coaching_relationship_id,
-            )]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            .append_query_results(vec![vec![future_session.clone()]])
-            .into_connection();
-
-        let rescheduled = reschedule(
-            &db,
-            &test_config(),
-            series_id,
-            Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
-        )
-        .await?;
-
-        assert!(!rescheduled.changed, "an identical rule changed nothing");
-        assert_eq!(rescheduled.series.ical_sequence, 4, "SEQUENCE not burned");
-        assert_eq!(
-            rescheduled.sessions,
-            vec![future_session],
-            "the surviving sessions are returned, not recreated ones"
-        );
-
-        let sql: Vec<String> = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect();
-        assert!(
-            !sql.iter()
-                .any(|s| s.contains("DELETE") || s.contains("UPDATE") || s.contains("INSERT")),
-            "a no-op reschedule must not write: {sql:?}"
-        );
-        Ok(())
-    }
-
-    /// The stored rule is compared as a parsed `SeriesRule`, not as a JSON blob. Here it
-    /// carries an extra key that serde ignores, so the rules mean the same thing while
-    /// their JSON differs. A blob comparison would call this a change and destroy every
-    /// future session to rebuild an identical schedule.
-    #[tokio::test]
-    async fn reschedule_compares_rules_by_meaning_not_by_json() -> Result<(), Error> {
-        let series_id = Id::new_v4();
-        let now = chrono::Utc::now();
-        let start_at = start();
-        let mut stored_rule = serde_json::to_value(SeriesRule {
-            start_at,
-            recurrence: weekly_rule_count(3),
-            duration_minutes: 60,
-            timezone: "UTC".into(),
-        })?;
-        // A field written by some other version of this struct.
-        stored_rule["legacy_field"] = serde_json::json!("ignored");
-
-        let existing_series = Model {
-            id: series_id,
-            coaching_relationship_id: Id::new_v4(),
-            rule: stored_rule,
-            ical_sequence: 9,
-            created_by_user_id: Id::new_v4(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-
-        let future_session = coaching_sessions::Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: existing_series.coaching_relationship_id,
-            coaching_session_series_id: Some(series_id),
-            ical_sequence: 0,
-            ical_recurrence_id: None,
-            collab_document_name: None,
-            date: start_at + chrono::Duration::days(7),
-            duration_minutes: 60,
-            title: None,
-            meeting_url: None,
-            provider: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: None,
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
-        };
-
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![vec![member_relationship(
-                existing_series.coaching_relationship_id,
-            )]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            .append_query_results(vec![vec![future_session]])
-            .into_connection();
-
-        let rescheduled = reschedule(
-            &db,
-            &test_config(),
-            series_id,
-            Id::new_v4(),
-            start_at,
-            weekly_rule_count(3),
-            None,
-        )
-        .await?;
-
-        assert!(
-            !rescheduled.changed,
-            "an ignored extra key does not change what the rule means"
-        );
-        assert_eq!(rescheduled.series.ical_sequence, 9, "SEQUENCE not burned");
-        Ok(())
-    }
-
-    /// A reschedule with a `start_at` in the past is rejected before any DB
-    /// access — re-materializing the past on top of surviving past sessions
-    /// would corrupt the series timeline.
-    #[tokio::test]
-    async fn reschedule_rejects_past_start_at() {
-        let db = MockDatabase::new(DatabaseBackend::Postgres).into_connection();
-        let past = NaiveDate::from_ymd_opt(2000, 1, 1)
-            .unwrap()
-            .and_hms_opt(10, 0, 0)
-            .unwrap();
-
-        let result = reschedule(
-            &db,
-            &test_config(),
-            Id::new_v4(),
-            Id::new_v4(),
-            past,
-            weekly_rule_count(3),
-            None,
-        )
-        .await;
-
-        let err = result.expect_err("a past start_at must be rejected");
-        assert!(
-            matches!(
-                err.error_kind,
-                crate::error::DomainErrorKind::Validation(ref m) if m.contains("past")
-            ),
-            "expected a past-start validation error, got {err:?}"
-        );
     }
 
     /// Series delete: future sessions are loaded, locked, bulk-deleted, and
@@ -2232,12 +1732,18 @@ mod tests {
             }])
             // re-read of the future sessions, now under the locks
             .append_query_results(vec![future_sessions.clone()])
-            // bulk_delete_by_ids → DELETE
+            // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
+            .append_query_results(vec![future_sessions.clone()])
+            // increment_ical_sequence → UPDATE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // coaching_session_series::delete → DELETE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // the sessions' cancellation records → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 2,
             }])
-            // coaching_session_series::delete → DELETE
+            // the series' cancellation record → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -2249,125 +1755,13 @@ mod tests {
             }])
             .into_connection();
 
-        delete_with_future_sessions(
+        delete_as(
             &db,
             &test_config(),
             &series_row(series_id, relationship_id),
             Id::new_v4(),
         )
         .await?;
-        Ok(())
-    }
-
-    /// The pre-transaction read happens before the advisory locks, so an individual
-    /// reschedule committing in between bumps an `ical_sequence` that snapshot cannot see.
-    /// A cancellation built off the stale number reuses a `SEQUENCE` the client already
-    /// applied and is silently dropped, so the rows have to be read again under the locks.
-    #[tokio::test]
-    async fn reschedule_rereads_the_replaced_sessions_under_the_locks() -> Result<(), Error> {
-        let relationship_id = Id::new_v4();
-        let series_id = Id::new_v4();
-        let now = chrono::Utc::now();
-        let session_id = Id::new_v4();
-
-        let existing_series = Model {
-            id: series_id,
-            coaching_relationship_id: relationship_id,
-            rule: serde_json::to_value(SeriesRule {
-                start_at: start(),
-                recurrence: weekly_rule_count(1),
-                duration_minutes: 60,
-                timezone: "UTC".into(),
-            })?,
-            ical_sequence: 0,
-            created_by_user_id: Id::new_v4(),
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
-
-        let session = |ical_sequence: i32| coaching_sessions::Model {
-            id: session_id,
-            coaching_relationship_id: relationship_id,
-            coaching_session_series_id: Some(series_id),
-            ical_sequence,
-            ical_recurrence_id: None,
-            collab_document_name: None,
-            date: start() + chrono::Duration::days(7),
-            duration_minutes: 60,
-            title: None,
-            meeting_url: None,
-            provider: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: None,
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
-        };
-
-        let relationship = member_relationship(relationship_id);
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![vec![relationship.clone()]])
-            .append_query_results(vec![vec![coach_row("UTC")]])
-            // The pre-lock snapshot still shows SEQUENCE 1.
-            .append_query_results(vec![vec![session(1)]])
-            // the coachee's membership
-            .append_query_results(vec![both_participants_are_members(&relationship)])
-            // storage_keys_for_sessions → no images to strand
-            .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            // The series, locked; under the locks it reads 4: an individual reschedule got in
-            // between.
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![vec![session(4)]])
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            .append_query_results(vec![vec![existing_series.clone()]])
-            .append_query_results(vec![vec![session(0)]])
-            .append_exec_results(vec![MockExecResult {
-                last_insert_id: 0,
-                rows_affected: 1,
-            }])
-            .into_connection();
-
-        reschedule(
-            &db,
-            &test_config(),
-            series_id,
-            Id::new_v4(),
-            start(),
-            weekly_rule_count(1),
-            Some(Duration::from_minutes_unchecked(60)),
-        )
-        .await?;
-
-        // Two selects against coaching_sessions: one before the locks, one after. Without
-        // the second, the cancellation would be built from a SEQUENCE that is already spent.
-        let selects = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .filter(|statement| {
-                statement.sql.contains("SELECT")
-                    && statement
-                        .sql
-                        .contains(r#"FROM "refactor_platform"."coaching_sessions""#)
-            })
-            .count();
-        assert_eq!(
-            selects, 2,
-            "the replaced sessions must be read again once the locks are held"
-        );
-
         Ok(())
     }
 
@@ -2414,12 +1808,18 @@ mod tests {
             }])
             // re-read of the future sessions, now under the locks
             .append_query_results(vec![vec![future_session.clone()]])
-            // bulk_delete_by_ids → DELETE
+            // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
+            .append_query_results(vec![vec![future_session.clone()]])
+            // increment_ical_sequence → UPDATE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // coaching_session_series::delete → DELETE ... RETURNING the series
+            .append_query_results(vec![vec![series_row(series_id, relationship_id)]])
+            // the sessions' cancellation records → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // coaching_session_series::delete → DELETE
+            // the series' cancellation record → INSERT
             .append_exec_results(vec![MockExecResult {
                 last_insert_id: 0,
                 rows_affected: 1,
@@ -2433,7 +1833,7 @@ mod tests {
 
         // Tiptap is unreachable, so cleanup fails internally — but the call
         // returns Ok, proving the failure is swallowed rather than propagated.
-        delete_with_future_sessions(
+        delete_as(
             &db,
             &test_config(),
             &series_row(series_id, relationship_id),
@@ -2465,26 +1865,11 @@ mod tests {
             start() - chrono::Duration::days(1),
         )?;
 
-        match plan.previous(&rule, &sessions, start() - chrono::Duration::days(1)) {
-            emails::PreviousSchedule::WholeSeries { start, .. } => assert_eq!(start, Some(slot)),
-            emails::PreviousSchedule::FromSession { start, .. } => assert_eq!(start, slot),
-        }
+        let (emails::PreviousSchedule::WholeSeries { start, .. }
+        | emails::PreviousSchedule::FromSession { start, .. }) =
+            plan.previous(&rule, &sessions, start() - chrono::Duration::days(1));
+        assert_eq!(start, slot);
         Ok(())
-    }
-
-    /// A whole reschedule whose upcoming sessions changed between its snapshot and its locks is
-    /// refused, and one that matches goes ahead.
-    #[test]
-    fn a_reschedule_is_refused_when_its_series_changed_under_it() {
-        let (_, _, sessions) = following_fixture(2);
-        let ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
-
-        assert!(ensure_unchanged_since(&ids, &sessions).is_ok());
-        let refused = ensure_unchanged_since(&ids, &sessions[..1]).expect_err("a session left");
-        assert!(
-            format!("{refused:?}").contains("series_changed"),
-            "{refused:?}"
-        );
     }
 
     /// A weekly series `id` in relationship `relationship_id`, never sent.
@@ -2533,19 +1918,32 @@ mod tests {
             archived_at: None,
             archived_by: None,
         };
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results([snapshot])
-            .append_query_results([Vec::<coaching_session_images::Model>::new()])
-            .append_query_results([[relationship]])
-            .append_query_results([[coach.clone()], [coachee]])
-            .append_query_results([[organization]])
-            .append_query_results([locked])
-            .append_query_results([[bumped]])
-            .append_exec_results((0..10).map(|_| exec_ok()))
-            .into_connection();
+        // With nothing upcoming the delete loads no email, reads no images and deletes no
+        // session, so only the snapshot, the re-read and the series statements run.
+        let upcoming = !snapshot.is_empty();
+        let db =
+            MockDatabase::new(DatabaseBackend::Postgres).append_query_results([snapshot.clone()]);
+        let db = if upcoming {
+            db.append_query_results([Vec::<coaching_session_images::Model>::new()])
+                .append_query_results([[relationship]])
+                .append_query_results([[coach.clone()], [coachee]])
+                .append_query_results([[organization]])
+        } else {
+            db
+        }
+        .append_query_results([locked]);
+        // the deleted sessions, then the SEQUENCE bump and the series delete, each RETURNING
+        let db = if upcoming {
+            db.append_query_results([snapshot])
+        } else {
+            db
+        }
+        .append_query_results([[bumped.clone()], [bumped]])
+        .append_exec_results((0..10).map(|_| exec_ok()))
+        .into_connection();
         let mailbox = Mailbox::new().await;
 
-        delete_with_future_sessions(&db, &mailbox.config(), series, coach.id)
+        delete_as(&db, &mailbox.config(), series, coach.id)
             .await
             .expect("the delete succeeds");
 
@@ -2737,6 +2135,7 @@ mod tests {
         let err = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2778,6 +2177,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -2849,6 +2249,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &mailbox.config(),
+            &MemoryRecorder::default(),
             series.id,
             london_colleague,
             FollowingReschedule {
@@ -2896,6 +2297,7 @@ mod tests {
         let err = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -3005,6 +2407,7 @@ mod tests {
         let rescheduled = reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             Id::new_v4(),
             FollowingReschedule {
@@ -3141,6 +2544,7 @@ mod tests {
         reschedule_following(
             &db,
             &test_config(),
+            &MemoryRecorder::default(),
             series.id,
             acting_user,
             FollowingReschedule {

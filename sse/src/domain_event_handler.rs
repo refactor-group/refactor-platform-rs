@@ -1,7 +1,7 @@
 use crate::message::{Event as SseEvent, EventType, Message as SseMessage, MessageScope};
 use crate::Manager;
 use async_trait::async_trait;
-use events::{DomainEvent, EventHandler};
+use events::{DomainEvent, EventHandler, Id};
 use log::*;
 use std::sync::Arc;
 
@@ -259,6 +259,24 @@ impl EventHandler for SseDomainEventHandler {
                     organization_id: organization_id.to_string(),
                     from: from.clone(),
                     to: to.clone(),
+                };
+
+                self.send_to_users(&sse_event, notify_user_ids);
+            }
+
+            DomainEvent::CoachingSessionsChanged {
+                coaching_relationship_id,
+                coaching_session_ids,
+                coaching_session_series_ids,
+                notify_user_ids,
+            } => {
+                let sse_event = SseEvent::CoachingSessionsChanged {
+                    coaching_relationship_id: coaching_relationship_id.to_string(),
+                    coaching_session_ids: coaching_session_ids.iter().map(Id::to_string).collect(),
+                    coaching_session_series_ids: coaching_session_series_ids
+                        .iter()
+                        .map(Id::to_string)
+                        .collect(),
                 };
 
                 self.send_to_users(&sse_event, notify_user_ids);

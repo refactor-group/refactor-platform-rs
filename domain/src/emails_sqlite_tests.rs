@@ -2,20 +2,21 @@
 //! what the composed ones leave in the outbox.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_session_series as series_entity;
 use entity_api::coaching_session_pending_reschedule::{self, Schedule};
-use mockito::{Matcher, Mock, Server, ServerGuard};
+use mockito::{Matcher, Server, ServerGuard};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
 use crate::action::Reassignment;
 use crate::coaching_session::{Frequency, Recurrence};
+use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
 use crate::test_utils::sqlite::read_back::{
@@ -49,47 +50,6 @@ async fn outbox_kinds(db: &DatabaseConnection) -> Vec<(String, String)> {
         .into_iter()
         .map(|(row, email)| (email.to[0].email.clone(), row.kind))
         .collect()
-}
-
-/// Each Resend request's addressee and template.
-#[derive(Clone, Default)]
-struct Sent(Arc<Mutex<Vec<(String, String)>>>);
-
-impl Sent {
-    async fn capture(&self, server: &mut ServerGuard) -> Mock {
-        let seen = self.0.clone();
-        server
-            .mock("POST", "/emails")
-            .match_request(move |request| {
-                let body = request
-                    .body()
-                    .ok()
-                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
-                    .unwrap_or_default();
-                let to = body["to"][0].as_str().unwrap_or_default();
-                let address = to
-                    .rsplit_once('<')
-                    .and_then(|(_, rest)| rest.strip_suffix('>'))
-                    .unwrap_or(to);
-                let template = body["template"]["id"].as_str().unwrap_or_default();
-                seen.lock()
-                    .expect("the capture lock")
-                    .push((address.to_string(), template.to_string()));
-                true
-            })
-            .with_status(200)
-            .with_body(r#"{"id":"email_test"}"#)
-            .create_async()
-            .await
-    }
-
-    fn addressees(&self) -> BTreeSet<String> {
-        self.all().into_iter().map(|(to, _)| to).collect()
-    }
-
-    fn all(&self) -> Vec<(String, String)> {
-        self.0.lock().expect("the capture lock").clone()
-    }
 }
 
 /// A coach and coachee in one organization with an upcoming standalone session. Neither
@@ -414,6 +374,8 @@ async fn deleting_a_series_writes_both_cancellations_with_the_delete() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -519,6 +481,8 @@ async fn deleting_a_series_with_nothing_upcoming_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -542,6 +506,8 @@ async fn a_refused_series_delete_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -578,6 +544,8 @@ async fn a_series_delete_whose_commit_fails_writes_no_cancellation() {
         crate::coaching_session_series::delete_with_future_sessions(
             &db,
             &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
             &series,
             seeded.coach.id,
         )
@@ -619,7 +587,7 @@ async fn a_series_reschedule_cancels_an_orphan_for_a_coach_holding_no_role() {
         let (series, sessions) = seeded.series(&db).await;
         legacy_member(&db, &sessions[1]).await;
 
-        reschedule_series(&db, &seeded, &series)
+        reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect("the series is rescheduled");
 
@@ -637,24 +605,6 @@ async fn a_series_reschedule_cancels_an_orphan_for_a_coach_holding_no_role() {
     .await;
 }
 
-/// Reschedules `series` as `seeded`'s coach to two weekly sessions starting a day later.
-async fn reschedule_series(
-    db: &DatabaseConnection,
-    seeded: &Seeded,
-    series: &series_entity::Model,
-) -> Result<crate::coaching_session_series::Rescheduled, Error> {
-    crate::coaching_session_series::reschedule(
-        db,
-        &composing(),
-        series.id,
-        seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
-    )
-    .await
-}
-
 /// Moves `sessions`, from the first on, an hour later as `seeded`'s coach.
 async fn reschedule_series_following(
     db: &DatabaseConnection,
@@ -665,6 +615,7 @@ async fn reschedule_series_following(
     crate::coaching_session_series::reschedule_following(
         db,
         &composing(),
+        &MemoryRecorder::default(),
         series.id,
         seeded.coach.id,
         crate::coaching_session_series::FollowingReschedule {
@@ -678,8 +629,8 @@ async fn reschedule_series_following(
 }
 
 /// Rescheduling a series writes both participants' emails with the reschedule, coachee first,
-/// each telling its reader who rescheduled it and when it started before, the earliest session
-/// it replaced, and carrying the invite at the bumped `SEQUENCE` then a legacy member's
+/// each telling its reader who rescheduled it and when its first moved session started before,
+/// and carrying the invite at the bumped `SEQUENCE` then a legacy member's
 /// `CANCEL` outranking its standalone invite.
 #[tokio::test]
 async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
@@ -688,7 +639,7 @@ async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
         let (series, sessions) = seeded.series(&db).await;
         let orphan = legacy_member(&db, &sessions[1]).await;
 
-        let rescheduled = reschedule_series(&db, &seeded, &series)
+        let rescheduled = reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect("the series is rescheduled");
 
@@ -758,7 +709,7 @@ async fn rescheduling_a_series_writes_both_emails_with_the_reschedule() {
 async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::Both).await;
-        let (series, _) = seeded.series(&db).await;
+        let (series, sessions) = seeded.series(&db).await;
         for statement in [
             "CREATE TABLE refactor_platform.commit_guard_parent (id TEXT PRIMARY KEY)",
             "CREATE TABLE refactor_platform.commit_guard (parent_id TEXT \
@@ -772,7 +723,7 @@ async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
                 .expect("the commit guard is created");
         }
 
-        reschedule_series(&db, &seeded, &series)
+        reschedule_series_following(&db, &seeded, &series, &sessions)
             .await
             .expect_err("the commit fails");
 
@@ -965,7 +916,6 @@ async fn a_resend_without_an_email_provider_bumps_and_writes_nothing() {
 enum MembersOnly {
     SessionScheduled,
     SeriesScheduled,
-    SeriesRescheduled,
     SeriesFollowing,
 }
 
@@ -990,9 +940,6 @@ async fn send_members_only(
         MembersOnly::SessionScheduled => return schedule_session(seeded, db).await,
         MembersOnly::SeriesScheduled => {
             return schedule_series(seeded, db, &series, &sessions).await
-        }
-        MembersOnly::SeriesRescheduled => {
-            let _ = reschedule_series(db, seeded, &series).await;
         }
         MembersOnly::SeriesFollowing => {
             let _ = reschedule_series_following(db, seeded, &series, &sessions).await;
@@ -1038,7 +985,6 @@ async fn members_only_emails_reach_only_participants_holding_a_role() {
         for email in [
             MembersOnly::SessionScheduled,
             MembersOnly::SeriesScheduled,
-            MembersOnly::SeriesRescheduled,
             MembersOnly::SeriesFollowing,
         ] {
             for members in [
@@ -1051,10 +997,8 @@ async fn members_only_emails_reach_only_participants_holding_a_role() {
                     continue;
                 }
                 let (db, seeded) = seeded_with(members).await;
-                let refused = matches!(
-                    email,
-                    MembersOnly::SeriesRescheduled | MembersOnly::SeriesFollowing
-                ) && matches!(members, Members::CoachOnly | Members::Neither);
+                let refused = email == MembersOnly::SeriesFollowing
+                    && matches!(members, Members::CoachOnly | Members::Neither);
                 let expected = match members {
                     _ if refused => BTreeSet::new(),
                     Members::Both => seeded.both(),
@@ -1079,8 +1023,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
         let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
         let _tiptap = server
             .mock("POST", Matcher::Regex("^/api/documents/".to_string()))
             .with_status(200)
@@ -1103,11 +1045,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
         .await
         .expect("the session is created");
 
-        assert_eq!(
-            sent.addressees(),
-            BTreeSet::new(),
-            "nothing is sent directly"
-        );
         assert_eq!(
             outbox_kinds(&db).await,
             [(
@@ -1141,9 +1078,11 @@ async fn create_series(
         config,
         seeded.relationship.id,
         seeded.coach.id,
-        next_week() + TimeDelta::days(1),
-        weekly_twice(),
-        None,
+        Timing {
+            start_at: next_week() + TimeDelta::days(1),
+            recurrence: weekly_twice(),
+            requested_duration: None,
+        },
     )
     .await
 }
@@ -1153,19 +1092,12 @@ async fn create_series(
 async fn series_create_with_the_coach_holding_no_role_reaches_only_the_coachee() {
     within_time_limit(async {
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
-        let mut server = Server::new_async().await;
-        let sent = Sent::default();
-        let _mock = sent.capture(&mut server).await;
+        let server = Server::new_async().await;
 
         create_series(&db, &sending(&server), &seeded)
             .await
             .expect("the series is created");
 
-        assert_eq!(
-            sent.addressees(),
-            BTreeSet::new(),
-            "nothing is sent directly"
-        );
         assert_eq!(
             outbox_kinds(&db).await,
             [(seeded.coachee.email.clone(), "series_scheduled".to_string())]
@@ -1553,10 +1485,15 @@ async fn write_rescheduled(
     let member_ids = notify_member_ids(db, &seeded.relationship)
         .await
         .expect("membership reads");
-    let notice =
-        SeriesNotice::rescheduled(db, &composing(), &seeded.relationship, member_ids, None)
-            .await
-            .expect("the emails load");
+    let notice = SeriesNotice::rescheduled(
+        db,
+        &composing(),
+        &seeded.relationship,
+        member_ids,
+        replaced[0].id,
+    )
+    .await
+    .expect("the emails load");
     let txn = db.begin().await.expect("the transaction begins");
     notice
         .enqueue_rescheduled(
@@ -1567,8 +1504,8 @@ async fn write_rescheduled(
                 moved,
                 replaced,
                 previous: PreviousSchedule::WholeSeries {
-                    start: None,
-                    cadence: None,
+                    start: replaced[0].date,
+                    cadence: "Weekly".to_string(),
                 },
                 by: seeded.coach.id,
             },
@@ -1633,9 +1570,16 @@ async fn deleting_a_session_writes_both_cancellations_with_the_delete() {
             .await
             .expect("the organization reads");
 
-        crate::coaching_session::delete(&db, &config, seeded.session.id, seeded.coach.id)
-            .await
-            .expect("the delete succeeds");
+        crate::coaching_session::delete(
+            &db,
+            &config,
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            seeded.session.id,
+            seeded.coach.id,
+        )
+        .await
+        .expect("the delete succeeds");
 
         let rows = outbox(&db).await;
         let conversation = Subject::CoachingRelationship(seeded.relationship.id).key();
@@ -1894,9 +1838,16 @@ async fn a_refused_delete_writes_no_cancellation() {
         let seeded = seed(&db).await;
         seed_action(&db, seeded.session.id, seeded.coach.id, "Follow up").await;
 
-        crate::coaching_session::delete(&db, &composing(), seeded.session.id, seeded.coach.id)
-            .await
-            .expect_err("a session with an action is refused");
+        crate::coaching_session::delete(
+            &db,
+            &composing(),
+            &MemoryRecorder::default(),
+            Id::new_v4(),
+            seeded.session.id,
+            seeded.coach.id,
+        )
+        .await
+        .expect_err("a session with an action is refused");
 
         assert!(outbox(&db).await.is_empty());
     })

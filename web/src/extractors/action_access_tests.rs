@@ -115,12 +115,12 @@ async fn a_failed_action_lookup_is_a_server_error() {
     assert_refused(
         "failed action lookup",
         w.signed_in(Caller::Coach)
-            .append_query_errors([DbErr::Custom("connection lost".to_string())]),
+            .append_query_errors([DbErr::Custom("statement failed".to_string())]),
         &w.coach.email,
         "GET",
         &format!("/actions/{}", w.action.id),
         None,
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
 }

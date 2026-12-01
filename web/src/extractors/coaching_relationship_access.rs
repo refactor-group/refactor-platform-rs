@@ -13,7 +13,10 @@ use domain::{
 use serde::Deserialize;
 
 use crate::{
-    extractors::{authenticated_user::AuthenticatedUser, lookup_rejection, RejectionType},
+    extractors::{
+        authenticated_user::AuthenticatedUser, forbidden, lookup_rejection, not_found,
+        RejectionType,
+    },
     AppState,
 };
 use log::*;
@@ -79,12 +82,12 @@ where
         // the route carries no organization segment; every current one does.
         if let Some(path_organization_id) = path_params.get("organization_id") {
             if path_organization_id.parse::<Id>() != Ok(relationship.organization_id) {
-                return Err((StatusCode::NOT_FOUND, "NOT FOUND".to_string()));
+                return Err(not_found());
             }
         }
 
         if !relationship.is_participant_and_member(&authenticated_user) {
-            return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+            return Err(forbidden());
         }
 
         Ok(CoachingRelationshipAccess(relationship))
@@ -137,7 +140,7 @@ pub(crate) async fn authorize_relationship(
     let relationship = find_relationship(state, coaching_relationship_id).await?;
 
     if !relationship.is_participant_and_member(user) {
-        return Err((StatusCode::FORBIDDEN, "FORBIDDEN".to_string()));
+        return Err(forbidden());
     }
 
     Ok(relationship)
@@ -152,8 +155,7 @@ pub(crate) async fn authorize_scheduling(
 ) -> Result<SchedulingPermit, RejectionType> {
     let relationship = find_relationship(state, coaching_relationship_id).await?;
 
-    SchedulingPermit::verify(relationship, user)
-        .ok_or_else(|| (StatusCode::FORBIDDEN, "FORBIDDEN".to_string()))
+    SchedulingPermit::verify(relationship, user).ok_or_else(forbidden)
 }
 
 /// Loads the relationship; an unknown one is a 404.
@@ -174,7 +176,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::{extract::State, response::Response, routing::get, Router};
-    use sea_orm::{DbErr, MockDatabase};
+    use sea_orm::{ConnAcquireErr, DbErr, MockDatabase};
 
     use super::*;
     use crate::extractors::relationship_access_test_support::{self as support, Caller};
@@ -214,7 +216,7 @@ mod tests {
 
     fn failing_lookup(w: &support::Fixture) -> MockDatabase {
         w.signed_in(Caller::Coach)
-            .append_query_errors([DbErr::Custom("connection lost".to_string())])
+            .append_query_errors([DbErr::Custom("statement failed".to_string())])
     }
 
     #[tokio::test]
@@ -227,7 +229,7 @@ mod tests {
 
         let response = coach_gets(failing_lookup(&w), &w, &uri).await;
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]
@@ -253,6 +255,19 @@ mod tests {
         let uri = format!("/coaching_relationships/{}", w.relationship.id);
 
         let response = coach_gets(failing_lookup(&w), &w, &uri).await;
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_connection_pool_is_service_unavailable() {
+        let w = support::fixture();
+        let db = w
+            .signed_in(Caller::Coach)
+            .append_query_errors([DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)]);
+        let uri = format!("/coaching_relationships/{}", w.relationship.id);
+
+        let response = coach_gets(db, &w, &uri).await;
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }

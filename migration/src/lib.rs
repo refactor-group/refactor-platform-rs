@@ -76,6 +76,8 @@ mod m20261119_000000_set_role_search_path;
 mod m20261120_000000_create_email_outbox;
 mod m20261128_000000_add_deadline_to_email_outbox;
 mod m20261129_000000_add_transcript_segment_search_column;
+mod m20261201_000000_create_cancelled_coaching_sessions;
+mod m20261201_000001_add_deleted_at_to_collab_documents;
 
 pub struct Migrator;
 
@@ -161,6 +163,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261120_000000_create_email_outbox::Migration),
             Box::new(m20261128_000000_add_deadline_to_email_outbox::Migration),
             Box::new(m20261129_000000_add_transcript_segment_search_column::Migration),
+            Box::new(m20261201_000000_create_cancelled_coaching_sessions::Migration),
+            Box::new(m20261201_000001_add_deleted_at_to_collab_documents::Migration),
         ]
     }
 }

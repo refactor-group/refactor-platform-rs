@@ -30,7 +30,9 @@ use service::config::ApiVersion;
     responses(
         (status = 200, description = "Labeled transcript segments ordered by start time", body = [domain::transcript_export::LabeledSegment]),
         (status = 401, description = "Unauthorized"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

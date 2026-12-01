@@ -7,14 +7,13 @@ use crate::extractors::{
     coaching_relationship_access::{authorize_scheduling, CoachingRelationshipQueryAccess},
     compare_api_version::CompareApiVersion,
 };
-use crate::params::coaching_session_series::{
-    CreateParams, RescheduleFollowingParams, RescheduleParams,
-};
+use crate::params::coaching_session_series::{CreateParams, RescheduleFollowingParams};
 use crate::{AppState, Error};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use domain::audit_event::DatabaseRecorder;
 use domain::{
     coaching_session as CoachingSessionApi, coaching_session_series as CoachingSessionSeriesApi,
 };
@@ -45,6 +44,7 @@ pub struct SeriesWithSessions {
         (status = 404, description = "Coaching relationship not found"),
         (status = 409, description = "A participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 422, description = "Invalid recurrence rule"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(("cookie_auth" = []))
@@ -70,10 +70,13 @@ pub async fn create(
     let (series, sessions) = CoachingSessionSeriesApi::with_permit::create_with_sessions(
         db,
         &app_state.config,
+        app_state.event_publisher.as_ref(),
         &permit,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
+        CoachingSessionSeriesApi::Timing {
+            start_at: params.start_at,
+            recurrence: params.recurrence,
+            requested_duration,
+        },
     )
     .await?;
 
@@ -96,7 +99,8 @@ pub async fn create(
         (status = 200, description = "Series", body = SeriesWithSessions),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden — not a participant of the relationship"),
-        (status = 404, description = "Not found")
+        (status = 404, description = "Not found"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -142,59 +146,6 @@ pub async fn index(
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), series)))
 }
 
-/// `PUT /coaching_session_series/:id` — reschedule. Replaces the rule and
-/// re-materializes future sessions; past sessions stay put.
-#[utoipa::path(
-    put,
-    path = "/coaching_session_series/{id}",
-    params(
-        ApiVersion,
-        ("id" = Uuid, Path, description = "Series ID")
-    ),
-    request_body = RescheduleParams,
-    responses(
-        (status = 200, description = "Rescheduled", body = SeriesWithSessions),
-        (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions"),
-        (status = 409, description = "A participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`), or the series' upcoming sessions changed during the request; `details.reason` is `series_changed` (retry)"),
-        (status = 422, description = "Invalid recurrence rule")
-    ),
-    security(("cookie_auth" = []))
-)]
-pub async fn update(
-    CompareApiVersion(_v): CompareApiVersion,
-    State(app_state): State<AppState>,
-    CoachingSessionSeriesSchedulingAccess(series, permit): CoachingSessionSeriesSchedulingAccess,
-    Json(params): Json<RescheduleParams>,
-) -> Result<impl IntoResponse, Error> {
-    debug!(
-        "PUT reschedule coaching_session_series id={} params={params:?}",
-        series.id
-    );
-
-    let db = app_state.db_conn_ref();
-    let requested_duration = CoachingSessionApi::parse_duration_minutes(params.duration_minutes)?;
-
-    let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule(
-        db,
-        &app_state.config,
-        &permit,
-        &series,
-        params.start_at,
-        params.recurrence,
-        requested_duration,
-    )
-    .await?;
-
-    Ok(Json(ApiResponse::new(
-        StatusCode::OK.into(),
-        SeriesWithSessions {
-            series: rescheduled.series,
-            sessions: rescheduled.sessions,
-        },
-    )))
-}
-
 /// Reschedule one session of a series and every session after it.
 ///
 /// `POST /coaching_session_series/:id/reschedule`. The sessions move in place and keep their
@@ -216,7 +167,8 @@ pub async fn update(
         (status = 403, description = "Forbidden: not permitted to schedule the relationship's sessions (plain text)"),
         (status = 404, description = "Not found (plain text)"),
         (status = 409, description = "Leftover sessions have content. JSON `{status_code, error: \"conflict\", message, details: {reason: \"sessions_have_content\", coaching_session_ids}}`, or a participant is no longer a member of the organization: `details: {reason: \"participant_not_a_member\", user_id, organization_id}`, or the series changed during the request: `details: {reason: \"series_changed\"}` (retry)"),
-        (status = 422, description = "Invalid session, start, duration or recurrence rule. JSON `{status_code, error: \"validation_error\", message}`, or plain text for a malformed body")
+        (status = 422, description = "Invalid session, start, duration or recurrence rule. JSON `{status_code, error: \"validation_error\", message}`, or plain text for a malformed body"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -234,6 +186,8 @@ pub async fn reschedule_following(
     let rescheduled = CoachingSessionSeriesApi::with_permit::reschedule_following(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
+        &DatabaseRecorder,
         &permit,
         &series,
         CoachingSessionSeriesApi::FollowingReschedule {
@@ -266,7 +220,8 @@ pub async fn reschedule_following(
     responses(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions")
+        (status = 403, description = "Forbidden: not permitted to schedule the relationship's sessions"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -278,6 +233,8 @@ pub async fn delete(
     CoachingSessionSeriesApi::with_permit::delete_with_future_sessions(
         app_state.db_conn_ref(),
         &app_state.config,
+        app_state.event_publisher.as_ref(),
+        &DatabaseRecorder,
         &permit,
         &series,
     )
@@ -300,10 +257,11 @@ pub async fn delete(
         (status = 204, description = "Invite queued for delivery"),
         (status = 400, description = "Missing or unsupported API version header"),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden — not permitted to schedule the relationship's sessions"),
+        (status = 403, description = "Forbidden: not permitted to schedule the relationship's sessions"),
         (status = 404, description = "Not found"),
         (status = 409, description = "Not resendable; `details.reason` is `no_upcoming_sessions`, `legacy_series`, or `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 500, description = "Email is not configured on this server")
+        (status = 500, description = "Email is not configured on this server, or another server error"),
+        (status = 410, description = "The series was cancelled, for a participant: `error` is `coaching_session_series_cancelled`, `details` carry `reason` (always `cancelled`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
 )]

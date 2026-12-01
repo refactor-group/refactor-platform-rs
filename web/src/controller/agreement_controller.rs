@@ -32,7 +32,9 @@ use log::*;
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching session not found"),
         (status = 405, description = "Method not allowed"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 500, description = "Internal Server Error"),
+        (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -80,6 +82,7 @@ pub async fn create(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -109,6 +112,7 @@ pub async fn read(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(
@@ -152,7 +156,9 @@ pub async fn update(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 405, description = "Method not allowed"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 500, description = "Internal Server Error"),
+        (status = 503, description = "Service temporarily unavailable"),
+        (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(
         ("cookie_auth" = [])
@@ -194,6 +200,7 @@ pub async fn index(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Agreement not found"),
         (status = 405, description = "Method not allowed"),
+        (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
     security(

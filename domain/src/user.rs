@@ -14,7 +14,7 @@ use crate::{
     coaching_relationship::{create_for_invitee, InviteeRelationship},
     emails::MagicLinkEmail,
     error::Error,
-    error::{reason, DomainErrorKind, EntityErrorKind, InternalErrorKind},
+    error::{reason, DomainErrorKind},
     gateway::mailer,
     magic_link_token, magic_link_tokens, organizations, users, Actor, Id,
 };
@@ -246,12 +246,7 @@ pub async fn delete(
     actor: Actor,
     user_id: Id,
 ) -> Result<Vec<user_roles::Model>, Error> {
-    let txn = db.begin().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
 
     // Both guards below read this user's memberships and then delete every one of
     // them, so a membership committed in between would be destroyed unchecked.
@@ -320,12 +315,7 @@ pub async fn delete(
         .collect();
     recorder.record_all(&txn, events).await?;
 
-    txn.commit().await.map_err(|e| Error {
-        source: Some(Box::new(e)),
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-            EntityErrorKind::DbTransaction,
-        )),
-    })?;
+    txn.commit().await.map_err(EntityApiError::from)?;
 
     Ok(destroyed_roles)
 }

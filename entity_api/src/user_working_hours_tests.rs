@@ -1,20 +1,16 @@
-use std::borrow::Cow;
-use std::error::Error as StdError;
-use std::fmt;
 use std::sync::Arc;
 
 use chrono::{NaiveTime, Utc};
 use entity::users::Model;
 use entity::working_hours::{Field, Invalid};
 use entity::Id;
-use sea_orm::sqlx::error::{DatabaseError, ErrorKind};
 use sea_orm::{DbErr, RuntimeErr, Value};
 
 use super::{
     parse_working_hours, validate_working_hours_in_update_map, violated_working_hours_check,
     WorkingHoursPatch,
 };
-use crate::error::EntityApiErrorKind;
+use crate::error::{postgres_error, EntityApiErrorKind};
 use crate::mutate::UpdateMap;
 
 fn time(hour: u32, minute: u32) -> NaiveTime {
@@ -164,52 +160,11 @@ fn validate_working_hours_rejects_a_start_that_is_not_a_time() {
     );
 }
 
-/// A database error naming a constraint, standing in for Postgres.
-#[derive(Debug)]
-struct ConstraintError(&'static str);
-
-impl fmt::Display for ConstraintError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "violates check constraint {}", self.0)
-    }
-}
-
-impl StdError for ConstraintError {}
-
-impl DatabaseError for ConstraintError {
-    fn message(&self) -> &str {
-        "check constraint violated"
-    }
-
-    fn code(&self) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed("23514"))
-    }
-
-    fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        self
-    }
-
-    fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
-        self
-    }
-
-    fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
-        self
-    }
-
-    fn constraint(&self) -> Option<&str> {
-        Some(self.0)
-    }
-
-    fn kind(&self) -> ErrorKind {
-        ErrorKind::CheckViolation
-    }
-}
-
 fn check_violation(constraint: &'static str) -> DbErr {
-    DbErr::Query(RuntimeErr::SqlxError(Arc::new(
-        sea_orm::sqlx::Error::Database(Box::new(ConstraintError(constraint))),
-    )))
+    DbErr::Query(RuntimeErr::SqlxError(Arc::new(postgres_error(
+        "23514",
+        Some(constraint),
+    ))))
 }
 
 #[test]

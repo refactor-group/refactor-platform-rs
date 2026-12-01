@@ -25,7 +25,7 @@ where
 
         match session.user {
             Some(user) => Ok(AuthenticatedUser(user)),
-            None => Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string())),
+            None => Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()).into()),
         }
     }
 }
