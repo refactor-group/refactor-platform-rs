@@ -23,13 +23,22 @@ This backend holds private coaching notes, transcripts, and goals. In order of c
 - On a bug fix, confirm the change addresses the root cause and that a test fails without it.
 - Compare the diff against the PR's stated intent. Code that is correct but does something the description does not mention is a finding.
 
+## Checks that reach past the diff
+
+Each is an Important finding when it comes with a scenario.
+
+- **Every place that needs it.** When a change adds a guard, an error mapping, an event, or an audit record to some of the places that need it (the writes that name one entity, the routes that load it, the handlers of one webhook), list those places from the code, not from the diff, and name each one it missed.
+- **Record what the write did, not what was planned.** An audit row, event, or email built from rows read before the write, instead of from what the write reports (`RETURNING`, rows affected), contradicts the data when a concurrent change lands in between.
+- **Fail closed.** A check that refuses only on the error it expects and treats any other result as a pass lets a transient failure through. A safety check refuses on every error.
+- **Document every value.** A response field described in `utoipa` without the values it can take, or a value that is fixed for one resource without saying so, leaves the consumer guessing.
+
 ## Design: fit, reuse, and shape
 
 Past failure, judge whether the new code belongs. A `Design` finding needs no failing scenario; it needs a pointer to existing code at `file:line` that the change should have followed or reused. No pointer, no finding.
 
 1. **Fit.** Find the closest exemplar for each layer the change touches (listed in `.claude/coding-standards.md`) and compare layout, naming, error routing, and test style. A new pattern where an existing one serves is a finding; name the existing one.
 2. **Reuse.** Before accepting a new helper, type, extractor, or error variant, search the workspace for one that already does the job. Name it.
-3. **Repetition.** Logic that appears twice in the diff, or once in the diff and once elsewhere, differing only by a type, a field, or a function name. Suggest the smallest shared form: a function first, then a generic or trait, a macro last. Flag a class once and list every instance.
+3. **Repetition.** Logic that appears twice in the diff, or once in the diff and once elsewhere, differing only by a type, a field, or a function name. Suggest the smallest shared form: a function first, then a generic or trait, a macro last. Flag the pattern once and list every instance. Two shapes are easy to miss because the code around them differs. A decision made at several call sites, such as which status a caller gets or which error a failure becomes, belongs in one function they share. Cleanup repeated in error branches, such as releasing a resource and then mapping the error, belongs in a helper that owns the resource. Tests count too: the same fixed arguments at many call sites call for a local helper.
 4. **Shape.** Prefer expressions to statements. A `for` loop feeding a `mut` accumulator, a `let mut` that a combinator, `let-else`, or `matches!` would remove, or an `if let` ladder that `?` would flatten. The chain must still read like a sentence; when it does not, the loop stands and is not a finding.
 5. **Weight.** Wrappers that only forward a call, one-use bindings, needless clones and annotations, dead code, comments that restate the code. Smaller counts only when it is no harder to read.
 
@@ -55,6 +64,6 @@ Open with a count: "2 important, 1 design, 1 nit." When there is nothing to fix,
 ## Rounds
 
 - After the first pass, review only the new diff.
-- Flag a class of bug once and list every instance, so one fix round covers all of them.
+- Flag a kind of bug once and list every instance, so one fix round covers all of them.
 - Never repeat a finding that was fixed or answered.
 - After three rounds with an Important finding on one PR, ask the author once to reconsider the approach, and keep reviewing new diffs.
