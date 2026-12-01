@@ -14,7 +14,8 @@ use std::time::Duration;
 use super::*;
 use crate::protocol::Body;
 use crate::test_support::CountingStorage;
-use yrs::{Text, Transact, WriteTxn};
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, GetString, Text, Transact, Update, WriteTxn};
 
 // RETIRED (Phase 10): broadcast entries are NOT id-tagged. Echo-skip is structural
 // `Document::join` gives each connection its own broadcast::Sender and fan-out
@@ -31,6 +32,18 @@ async fn open_counted() -> (Arc<CountingStorage>, Arc<Document>) {
         .await
         .expect("open");
     (storage, doc)
+}
+
+/// The text `type_into` wrote, as storage last saved it.
+async fn stored_text(storage: &CountingStorage) -> String {
+    let bytes = storage.fetch("d").await.expect("fetch").expect("stored");
+    let doc = Doc::new();
+    let text = doc.get_or_insert_text("t");
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&bytes).expect("decode"))
+        .expect("apply");
+    let stored = text.get_string(&doc.transact());
+    stored
 }
 
 /// Moves time past one window and lets the persist task run.
@@ -175,17 +188,44 @@ async fn leaving_waits_for_a_save_in_flight() {
 #[tokio::test(start_paused = true)]
 async fn steady_editing_saves_by_the_cap() {
     let (storage, doc) = open_counted().await;
-    let (id, _rx) = doc.join();
+
+    let step = Duration::from_millis(300);
+    let per_cap = (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 1;
+    for cap in 1..=2 {
+        for _ in 0..per_cap {
+            type_into(&doc, "x");
+            tokio::time::advance(step).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(storage.stores(), cap, "a save per cap, none per edit");
+        assert_eq!(stored_text(&storage).await, "x".repeat(cap * per_cap));
+    }
+}
+
+/// A save that fails after edits arrived during it waits a window to retry, rather than
+/// coming due at once on the cap those edits started.
+#[tokio::test(start_paused = true)]
+async fn a_failed_save_waits_a_window_to_retry() {
+    let (storage, doc) = open_counted().await;
+    storage.failures.store(1, Ordering::SeqCst);
+    storage.held.store(true, Ordering::SeqCst);
 
     let step = Duration::from_millis(300);
     let steps = 2 * (MAX_SAVE_DELAY.as_millis() / step.as_millis()) as usize + 2;
     for _ in 0..steps {
-        doc.handle(id, Body::Update(vec![1, 2, 3]))
-            .await
-            .expect("handle");
+        type_into(&doc, "x");
         tokio::time::advance(step).await;
         tokio::task::yield_now().await;
     }
+    assert_eq!(storage.stores(), 1, "the capped save is held");
 
-    assert_eq!(storage.stores(), 2, "a save per cap, none per edit");
+    storage.release.notify_one();
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(storage.stores(), 1, "no retry before a window passes");
+
+    storage.held.store(false, Ordering::SeqCst);
+    settle().await;
+    assert_eq!(storage.stores(), 2, "the retry runs after a window");
 }

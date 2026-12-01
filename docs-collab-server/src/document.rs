@@ -450,7 +450,7 @@ async fn save(
         txn.encode_state_as_update_v1(&StateVector::default())
     };
     storage.store(name, &bytes).await.inspect_err(|_| {
-        persist.unsaved_since.lock().get_or_insert(Instant::now());
+        *persist.unsaved_since.lock() = Some(Instant::now());
     })
 }
 

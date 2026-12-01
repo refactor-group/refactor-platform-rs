@@ -1,11 +1,12 @@
 use std::time::Duration;
 
-use crate::error::{DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
-use crate::gateway::auth::{Authenticator, SecretAuth};
 use log::*;
 use reqwest::{Method, RequestBuilder};
 use serde_json::json;
 use service::config::Config;
+
+use crate::error::{DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
+use crate::gateway::auth::{Authenticator, SecretAuth};
 
 // Calls run while a user waits, so a hung collab server fails the call instead of the request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
