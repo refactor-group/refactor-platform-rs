@@ -1,6 +1,7 @@
 //! Deleting a document is for good: an editor holding it open is told and can't save, and no
 //! later connection can load it or write it back, even with a token that is still valid. A
-//! delete only if empty keeps a document anyone wrote in, saved or not.
+//! delete only if empty keeps a document anyone wrote in, saved or not. Leaving is not a
+//! delete: the last editor's unsaved edits are saved as it goes.
 //!
 //! These tests boot the real router on an ephemeral port and speak the wire protocol over a
 //! real socket with real HS256 tokens.
@@ -23,6 +24,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_util::task::TaskTracker;
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
 
@@ -83,6 +85,7 @@ async fn start_server() -> TestServer {
         authenticator: Arc::new(JwtAuthenticator::new(SECRET)),
         management_auth_key: Arc::from(MANAGEMENT_KEY),
         shutdown: shutdown_rx,
+        connections: TaskTracker::new(),
     };
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -310,6 +313,19 @@ async fn saved_text_keeps_a_document_from_a_delete_if_empty() {
 
     assert_eq!(emptiness(&server, DOC).await, r#"{"empty":false}"#);
     assert!(delete_if_empty(&server).await.contains("409"), "it is kept");
+    assert_eq!(
+        stored_text(&server).await.ok().flatten().as_deref(),
+        Some("notes")
+    );
+}
+
+/// Edits the last editor made just before leaving are saved, though their debounce never ran.
+#[tokio::test]
+async fn the_last_editor_leaving_saves_its_edits() {
+    let server = start_server().await;
+    drop(open_and_write(&server, "notes").await);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
     assert_eq!(
         stored_text(&server).await.ok().flatten().as_deref(),
         Some("notes")

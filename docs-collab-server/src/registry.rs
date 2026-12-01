@@ -166,10 +166,8 @@ impl DocumentRegistry {
         }
     }
 
-    /// Flush every currently-live document. Used by graceful shutdown so any
-    /// updates still inside a debounce window land in storage before exit.
-    /// `Document::Drop` aborts the persist task without flushing, so an explicit
-    /// pass here is the only thing that saves in-flight edits on stop.
+    /// Flush every currently-live document. Graceful shutdown runs it after every
+    /// connection has left, as a backstop for any document still loaded.
     ///
     /// Best-effort: errors do not short-circuit the loop. Each doc gets a flush
     /// attempt; the first error encountered is returned, the rest are logged.

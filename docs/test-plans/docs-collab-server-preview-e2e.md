@@ -38,7 +38,9 @@ Key facts the checks rely on:
   documents. A document is provisioned on demand the first time a session's notes
   are opened.
 - **Persistence** is debounced write-behind: `PERSIST_DEBOUNCE_MS` (default 500)
-  coalesces a burst into one store; a graceful shutdown flushes in-flight writes.
+  coalesces a burst into one store. The last editor leaving a document saves what is
+  still waiting on the debounce, and a graceful shutdown waits for every connection
+  to do so.
 
 ## Prerequisites
 
@@ -191,7 +193,7 @@ persisted state.
     PASS = the stop returns in well under a second (not the ~10s SIGKILL grace
     period), and the logs show `SIGTERM received; initiating graceful shutdown`
     followed by `docs-collab-server stopped` (the latter is logged only after
-    `flush_all()` completes). Confirm the container is `Up` and listening after
+    every connection has saved and `flush_all()` completes). Confirm the container is `Up` and listening after
     `docker start`, and that document data is intact.
 
 ## Automated coverage (run before manual testing)
@@ -206,6 +208,8 @@ cargo test -p docs-collab-server
   rejected). Backs Phase 4 step 13.
 - `tests/document_sync.rs`: two-client convergence and
   `persistence_survives_evict_and_reload`. Backs Phases 2 and 3.
+- `tests/document_delete.rs`: `the_last_editor_leaving_saves_its_edits`. Backs
+  Phase 3.
 - `src/registry_tests.rs`: `flush_all_flushes_every_live_document`, evict and
   concurrent-load invariants. Backs Phases 3 and 7.
 - `src/document_tests.rs`: `sync_step1_reflects_current_state`, debounce

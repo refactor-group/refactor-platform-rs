@@ -118,3 +118,26 @@ async fn debounced_writes_coalesce_a_burst() {
         "a burst within the debounce window must coalesce to a single Storage::store"
     );
 }
+
+/// A failed save keeps the edits unsaved, so the last editor leaving saves them.
+#[tokio::test]
+async fn a_failed_save_is_retried_when_the_last_editor_leaves() {
+    let storage = Arc::new(CountingStorage::new());
+    let doc = Document::open("d".into(), storage.clone())
+        .await
+        .expect("open");
+    let (id, _rx) = doc.join();
+    {
+        let aw = doc.awareness.lock();
+        let mut txn = aw.doc().transact_mut();
+        let text = txn.get_or_insert_text("t");
+        text.push(&mut txn, "x");
+    }
+
+    storage.failing.store(true, Ordering::SeqCst);
+    assert!(doc.flush().await.is_err(), "the save fails");
+    storage.failing.store(false, Ordering::SeqCst);
+    doc.leave(id).await.expect("save on leave");
+
+    assert!(storage.fetch("d").await.expect("fetch").is_some());
+}

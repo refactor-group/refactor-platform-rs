@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, Instant};
 use tracing::warn;
@@ -37,6 +37,8 @@ struct PersistState {
     dirty: AtomicBool,
     last_change: Mutex<Option<Instant>>,
     notify: Notify,
+    // Held from snapshot to store, so stores land in the order their snapshots were taken.
+    saving: AsyncMutex<()>,
 }
 
 impl PersistState {
@@ -45,6 +47,7 @@ impl PersistState {
             dirty: AtomicBool::new(false),
             last_change: Mutex::new(None),
             notify: Notify::new(),
+            saving: AsyncMutex::new(()),
         }
     }
 
@@ -158,9 +161,18 @@ impl Document {
         (id, rx)
     }
 
-    /// Drop the connection from the doc's roster. No-op if already gone.
-    pub fn leave(&self, id: ConnectionId) {
-        self.conns.lock().remove(&id);
+    /// Drop the connection from the doc's roster. When it was the last one, save the edits
+    /// still waiting on the debounce, since the document is dropped with it.
+    pub async fn leave(&self, id: ConnectionId) -> Result<(), StorageError> {
+        let last = {
+            let mut conns = self.conns.lock();
+            conns.remove(&id);
+            conns.is_empty()
+        };
+        match last && self.persist.dirty.load(Ordering::Acquire) {
+            true => self.flush().await,
+            false => Ok(()),
+        }
     }
 
     /// Stop the document for good after it was deleted: drop its pending save unwritten and
@@ -248,15 +260,13 @@ impl Document {
         }
     }
 
-    /// Force-persist the current state. Production uses debounced write-behind
-    /// plus a shutdown flush; tests call this directly to assert durability.
+    /// Force-persist the current state. Production saves on the debounce and when the last
+    /// editor leaves; tests call this directly to assert durability.
     pub async fn flush(&self) -> Result<(), StorageError> {
         if self.is_discarded() {
             return Ok(());
         }
-        let bytes = self.snapshot_state();
-        self.persist.dirty.store(false, Ordering::Release);
-        self.storage.store(&self.name, &bytes).await
+        save(&self.name, &self.awareness, &*self.storage, &self.persist).await
     }
 
     fn reply_step2(&self, client_sv: &StateVector) -> Body {
@@ -317,12 +327,6 @@ impl Document {
                 let _ = tx.send(frame_bytes.clone());
             });
     }
-
-    fn snapshot_state(&self) -> Vec<u8> {
-        let aw = self.awareness.lock();
-        let txn = aw.doc().transact();
-        txn.encode_state_as_update_v1(&StateVector::default())
-    }
 }
 
 impl Drop for Document {
@@ -375,21 +379,35 @@ async fn persist_loop(
             sleep_until(deadline).await;
         }
 
-        if !persist.dirty.swap(false, Ordering::AcqRel) {
+        if !persist.dirty.load(Ordering::Acquire) {
             continue;
         }
 
-        let bytes = {
-            let aw = awareness.lock();
-            let txn = aw.doc().transact();
-            txn.encode_state_as_update_v1(&StateVector::default())
-        };
-
-        let _ = storage
-            .store(&name, &bytes)
+        let _ = save(&name, &awareness, &*storage, &persist)
             .await
             .map_err(|e| warn!(name = %name, error = %e, "persist_loop store failed"));
     }
+}
+
+/// Store the whole current state. A failed store leaves the document dirty, so the next save
+/// retries it.
+async fn save(
+    name: &str,
+    awareness: &Mutex<Awareness>,
+    storage: &dyn Storage,
+    persist: &PersistState,
+) -> Result<(), StorageError> {
+    let _saving = persist.saving.lock().await;
+    persist.dirty.store(false, Ordering::Release);
+    let bytes = {
+        let aw = awareness.lock();
+        let txn = aw.doc().transact();
+        txn.encode_state_as_update_v1(&StateVector::default())
+    };
+    storage
+        .store(name, &bytes)
+        .await
+        .inspect_err(|_| persist.dirty.store(true, Ordering::Release))
 }
 
 #[cfg(test)]

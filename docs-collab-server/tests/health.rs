@@ -14,6 +14,7 @@ use docs_collab_server::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
 
 /// Storage whose database is unreachable.
 struct UnreachableStorage;
@@ -46,6 +47,7 @@ async fn status_line(storage: Arc<dyn Storage>, path: &str) -> String {
         authenticator: Arc::new(JwtAuthenticator::new(b"unused-in-these-tests")),
         management_auth_key: Arc::from("unused-in-these-tests"),
         shutdown: shutdown_rx,
+        connections: TaskTracker::new(),
     };
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

@@ -31,6 +31,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_util::task::TaskTracker;
 use yrs::sync::{Awareness, AwarenessUpdate};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -96,6 +97,7 @@ async fn start_server() -> TestServer {
         authenticator: Arc::new(JwtAuthenticator::new(SECRET)),
         management_auth_key: Arc::from("unused-in-these-tests"),
         shutdown: shutdown_rx,
+        connections: TaskTracker::new(),
     };
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

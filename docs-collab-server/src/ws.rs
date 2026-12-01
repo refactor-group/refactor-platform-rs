@@ -24,7 +24,8 @@ use tokio::sync::watch;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamMap;
-use tracing::{debug, info, warn};
+use tokio_util::task::TaskTracker;
+use tracing::{debug, error, info, warn};
 
 use crate::auth::{Authenticator, JwtAuthenticator};
 use crate::config::Config;
@@ -57,6 +58,8 @@ pub struct AppState {
     /// Receiver flipped to `true` by `serve` on shutdown signal. Per-connection
     /// actors `select!` on it so an idle WS loop wakes promptly on Ctrl-C.
     pub shutdown: watch::Receiver<bool>,
+    /// Every connection actor, so shutdown can wait for each to save what it leaves.
+    pub connections: TaskTracker,
 }
 
 /// Fatal startup or runtime error from `serve`. Connection-level errors are
@@ -115,7 +118,9 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         authenticator,
         management_auth_key: Arc::from(mgmt_key),
         shutdown: shutdown_rx,
+        connections: TaskTracker::new(),
     };
+    let connections = state.connections.clone();
 
     let router = build_router(state);
     let addr = config.bind_addr().to_string();
@@ -139,9 +144,10 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .await
         .map_err(ServeError::Serve)?;
 
-    // The listener has stopped accepting and connections have been signaled.
-    // `Document::Drop` aborts the persist task WITHOUT flushing, so without this
-    // pass any update still inside its debounce window would be lost on exit.
+    // Upgraded connections outlive the server; each saves its documents as it leaves.
+    connections.close();
+    connections.wait().await;
+    // Backstop for any document still loaded.
     if let Err(e) = registry.flush_all().await {
         warn!(error = %e, "shutdown flush_all reported an error");
     }
@@ -219,7 +225,8 @@ async fn ready_handler(State(state): State<AppState>) -> StatusCode {
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| run_connection(socket, state))
+    let connections = state.connections.clone();
+    ws.on_upgrade(move |socket| connections.track_future(run_connection(socket, state)))
 }
 
 /// Per-document authentication state on one connection. A document becomes
@@ -329,8 +336,10 @@ async fn run_connection(socket: WebSocket, mut state: AppState) {
         }
     }
 
-    for (_, (doc, id)) in conn.joined.drain() {
-        doc.leave(id);
+    for (name, (doc, id)) in conn.joined.drain() {
+        if let Err(e) = doc.leave(id).await {
+            error!(name = %name, error = %e, "save on leave failed; unsaved edits are lost");
+        }
     }
 }
 
