@@ -57,11 +57,7 @@ pub async fn create(
         params.goal_id, coaching_session_id
     );
 
-    let goal = GoalApi::find_by_id(app_state.db_conn_ref(), params.goal_id).await?;
-    // A goal of another relationship is answered as one that doesn't exist.
-    if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::Web(WebErrorKind::NotFound));
-    }
+    GoalApi::find_in_relationship(app_state.db_conn_ref(), params.goal_id, relationship.id).await?;
 
     let link = GoalApi::link_to_coaching_session(
         app_state.db_conn_ref(),

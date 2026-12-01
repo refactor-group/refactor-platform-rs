@@ -11,6 +11,21 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 
 pub use entity_api::goal::{find_accessible_by, find_by_id};
 
+/// Goal `goal_id` of relationship `relationship_id`. A goal of another relationship is a
+/// `NotFound`, the same as one that doesn't exist.
+pub async fn find_in_relationship(
+    db: &DatabaseConnection,
+    goal_id: Id,
+    relationship_id: Id,
+) -> Result<Model, Error> {
+    let goal = find_by_id(db, goal_id).await?;
+    if goal.coaching_relationship_id != relationship_id {
+        warn!("Goal {goal_id} is not in relationship {relationship_id}; answering not found");
+        return Err(Error::not_found());
+    }
+    Ok(goal)
+}
+
 // Re-export coaching-session ↔ goal join operations so the web layer
 // interacts with goals as a single domain concept rather than knowing
 // about the join table as a separate module.

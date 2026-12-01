@@ -96,6 +96,10 @@ pub async fn create(
             CoachingSessionApi::find_live_or_cancelled(app_state.db_conn_ref(), session_id).await?;
         // A session of another relationship is answered as one that doesn't exist.
         if relationship.id != goal_model.coaching_relationship_id {
+            warn!(
+                "Session {session_id} is not in relationship {}; answering not found",
+                goal_model.coaching_relationship_id
+            );
             return Err(Error::Web(WebErrorKind::NotFound));
         }
         found.live()?;

@@ -15,7 +15,6 @@ use service::config::ApiVersion;
 use utoipa::ToSchema;
 
 use crate::controller::ApiResponse;
-use crate::error::WebErrorKind;
 use crate::extractors::{
     action_access::ActionAccess,
     authenticated_user::AuthenticatedUser,
@@ -59,10 +58,7 @@ async fn validate_links(
     let Some(goal_id) = request.action.goal_id else {
         return Ok(());
     };
-    let goal = GoalApi::find_by_id(db, goal_id).await?;
-    if goal.coaching_relationship_id != relationship.id {
-        return Err(Error::Web(WebErrorKind::NotFound));
-    }
+    GoalApi::find_in_relationship(db, goal_id, relationship.id).await?;
     Ok(())
 }
 

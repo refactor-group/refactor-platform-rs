@@ -1235,7 +1235,7 @@ async fn accept_links_the_action_to_a_goal_in_the_relationship() {
 }
 
 #[tokio::test]
-async fn accept_refuses_a_goal_from_another_relationship_or_a_missing_one() {
+async fn accept_answers_a_goal_from_another_relationship_as_a_missing_one() {
     within_time_limit(async {
         let f = fixture().await;
         let other = fixture_in(f.db.clone()).await;
@@ -1272,7 +1272,7 @@ async fn accept_refuses_a_goal_from_another_relationship_or_a_missing_one() {
         )
         .await
         .expect_err("a foreign goal is refused");
-        assert!(is_validation(&refused), "{refused:?}");
+        assert!(is_not_found(&refused), "{refused:?}");
         assert!(session_actions(&f).await.is_empty());
         assert_eq!(reread(&f, s.id).await.status, Status::Pending);
         assert_eq!(recorder.suggestion_changes(), 0);
@@ -1294,9 +1294,16 @@ async fn accept_refuses_a_goal_from_another_relationship_or_a_missing_one() {
         )
         .await
         .expect_err("a missing goal is refused");
-        assert!(is_validation(&refused), "{refused:?}");
+        assert!(is_not_found(&refused), "{refused:?}");
     })
     .await;
+}
+
+fn is_not_found(error: &Error) -> bool {
+    matches!(
+        error.error_kind,
+        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound))
+    )
 }
 
 /// Puts an accepted suggestion back to pending by hand, keeping the link to its action.

@@ -171,7 +171,7 @@ pub async fn start_scan(
         (status = 400, description = "Malformed body"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The coachee may not accept this suggestion"),
-        (status = 404, description = "Suggestion not found in this session"),
+        (status = 404, description = "Suggestion not found in this session, or the edits' `goal_id` names a goal that doesn't exist or belongs to another relationship"),
         (status = 409, description = "The suggestion is no longer pending, or an assignee is no longer a member of the organization: `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
         (status = 422, description = "Invalid edits"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),

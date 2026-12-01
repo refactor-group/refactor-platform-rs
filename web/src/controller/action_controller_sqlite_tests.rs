@@ -549,22 +549,34 @@ async fn a_goal_from_another_relationship_looks_like_an_unknown_goal() {
         let (s1, g2) = (app.fixture.s1, app.fixture.g2);
         let content = session_content(app.db(), s1).await;
 
-        let mut replies = Vec::new();
-        for goal in [g2, Id::new_v4()] {
-            let mut body = action(s1, &[]);
-            body["goal_id"] = json!(goal);
-            let reply = app
-                .send(Caller::Coach, Method::POST, "/actions", Some(body))
-                .await;
-            assert_eq!(session_content(app.db(), s1).await, content, "goal {goal}");
-            replies.push((reply.status, reply.bytes));
-        }
+        let a1 = app.fixture.a1;
+        let a1_before = action_snapshot(&app, a1).await;
 
-        assert_eq!(replies[0].0, StatusCode::NOT_FOUND);
-        assert_eq!(
-            replies[0], replies[1],
-            "another relationship's goal reads as unknown"
-        );
+        for (method, path) in [
+            (Method::POST, "/actions".to_string()),
+            (Method::PUT, format!("/actions/{a1}")),
+        ] {
+            let mut replies = Vec::new();
+            for goal in [g2, Id::new_v4()] {
+                let mut body = action(s1, &[]);
+                body["goal_id"] = json!(goal);
+                let reply = app
+                    .send(Caller::Coach, method.clone(), &path, Some(body))
+                    .await;
+                assert_eq!(
+                    session_content(app.db(), s1).await,
+                    content,
+                    "{method} {goal}"
+                );
+                replies.push((reply.status, reply.bytes));
+            }
+            assert_eq!(replies[0].0, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(
+                replies[0], replies[1],
+                "{method}: another relationship's goal reads as unknown"
+            );
+        }
+        assert_eq!(action_snapshot(&app, a1).await, a1_before);
     })
     .await;
 }
