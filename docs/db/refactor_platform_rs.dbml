@@ -331,8 +331,8 @@ Table refactor_platform.transcript_analyses {
 // One row per suggestion the model proposed. Accepting creates the real entity.
 // NOTE: duplicate_of_id points at the target's own table (actions for target 'action'), and created_entity_id
 // at the table created_entity_type names, so they are plain uuid columns with no foreign key.
-// CHECK (created_entity_type IN ('action', 'agreement')) and
-// CHECK ((created_entity_id IS NULL) = (created_entity_type IS NULL)).
+// CHECK transcript_suggestions_created_entity_type: created_entity_type IN ('action', 'agreement')
+// CHECK transcript_suggestions_created_entity_pair: (created_entity_id IS NULL) = (created_entity_type IS NULL)
 Table refactor_platform.transcript_suggestions {
   id uuid [primary key, not null, default: `gen_random_uuid()`]
   coaching_session_id uuid [not null, note: 'The session the suggestion is for']
