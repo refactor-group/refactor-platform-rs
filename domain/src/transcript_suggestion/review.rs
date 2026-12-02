@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use service::config::Config;
 use utoipa::ToSchema;
 
-use super::actions::valid_body;
+use super::actions::checked_body;
 use super::due_date::names_next_session;
 use super::extract::notify;
 use super::{
@@ -155,14 +155,14 @@ impl TryFrom<AgreementRevision<'_>> for agreements::Model {
 
     /// The edited body, or the suggestion's own, trimmed; refused when blank or over 2000 characters.
     fn try_from(revision: AgreementRevision<'_>) -> Result<Self, Self::Error> {
-        let body = revision
-            .edits
-            .body
-            .as_deref()
-            .or(revision.stored.action.action.body.as_deref())
-            .map(str::trim)
-            .filter(|b| valid_body(b))
-            .ok_or_else(|| validation("Agreement body must be 1 to 2000 characters."))?;
+        let body = checked_body(
+            revision
+                .edits
+                .body
+                .as_deref()
+                .or(revision.stored.action.action.body.as_deref()),
+            "Agreement",
+        )?;
         let placeholder = DateTime::<Utc>::UNIX_EPOCH.fixed_offset();
         Ok(agreements::Model {
             id: Id::nil(),

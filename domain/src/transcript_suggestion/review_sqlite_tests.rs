@@ -44,22 +44,21 @@ impl EventHandler for Recorder {
 }
 
 impl Recorder {
-    fn suggestion_changes(&self) -> usize {
+    fn count(&self, kind: impl Fn(&DomainEvent) -> bool) -> usize {
         self.0
             .lock()
             .expect("the lock is free")
             .iter()
-            .filter(|e| matches!(e, DomainEvent::TranscriptSuggestionsChanged { target, .. } if target == "action"))
+            .filter(|e| kind(e))
             .count()
     }
 
+    fn suggestion_changes(&self) -> usize {
+        self.count(|e| matches!(e, DomainEvent::TranscriptSuggestionsChanged { target, .. } if target == "action"))
+    }
+
     fn agreements_created(&self) -> usize {
-        self.0
-            .lock()
-            .expect("the lock is free")
-            .iter()
-            .filter(|e| matches!(e, DomainEvent::AgreementCreated { .. }))
-            .count()
+        self.count(|e| matches!(e, DomainEvent::AgreementCreated { .. }))
     }
 }
 
@@ -584,6 +583,10 @@ async fn a_second_accept_conflicts_and_creates_nothing() {
     .await;
 }
 
+fn as_agreement() -> Option<AcceptAs> {
+    Some(AcceptAs::Agreement(AgreementEdits::default()))
+}
+
 async fn session_agreements(f: &Fixture) -> Vec<agreements::Model> {
     agreements::Entity::find()
         .filter(agreements::Column::CoachingSessionId.eq(f.session.id))
@@ -613,7 +616,7 @@ async fn accept_as_an_agreement_creates_one_agreement_and_nothing_else() {
             &config,
             &f.coachee,
             s.clone(),
-            Some(AcceptAs::Agreement(AgreementEdits::default())),
+            as_agreement(),
             now(),
         )
         .await
@@ -651,7 +654,6 @@ async fn a_suggestion_accepted_one_way_cannot_be_accepted_the_other() {
         let (publisher, recorder) = recording_publisher();
         let p = proposal(&f, "Meet every Monday", vec![f.coachee.id], None, None);
         let config = Config::default();
-        let as_agreement = || Some(AcceptAs::Agreement(AgreementEdits::default()));
         let accept_by = |by, s: &Model, accept_as| {
             accept(&f.db, &publisher, &config, by, s.clone(), accept_as, now())
         };
@@ -948,7 +950,7 @@ async fn the_coachee_may_not_accept_a_coach_only_suggestion_as_an_agreement() {
             &Config::default(),
             &f.coachee,
             coach_only.clone(),
-            Some(AcceptAs::Agreement(AgreementEdits::default())),
+            as_agreement(),
             now(),
         )
         .await
