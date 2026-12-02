@@ -50,7 +50,7 @@ Two tables; see `docs/db/refactor_platform_rs.dbml`.
 | `created_entity_id` | The entity created on accept. |
 | `created_entity_type` | What `created_entity_id` names: `action` or `agreement`. Text with a `CHECK`, set together with `created_entity_id`. Accept never changes `target`, which stays what the model proposed. |
 
-`duplicate_of_id` and `created_entity_id` have no foreign key because they point at the target's own table, which differs per target (`actions` today). A foreign key to a single table would not fit a second target, and a deleted action should leave the suggestion readable: a missing duplicate is simply not shown.
+`duplicate_of_id` and `created_entity_id` have no foreign key. `duplicate_of_id` points at the target's own table (`actions` today). `created_entity_id` points at the table `created_entity_type` names, which need not be the target's: an action suggestion accepted as an agreement names an agreement. A foreign key to a single table would fit neither, and a deleted entity should leave the suggestion readable: a missing duplicate is simply not shown.
 
 ### Extension point
 

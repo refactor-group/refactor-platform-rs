@@ -391,21 +391,18 @@ pub async fn accept(
     accept_as: Option<AcceptAs>,
     now: DateTime<Utc>,
 ) -> Result<Accepted, Error> {
-    match accept_as {
-        None => accept_action(db, publisher, config, user, suggestion, None, now)
-            .await
-            .map(Accepted::Action),
-        Some(AcceptAs::Action(edits)) => {
-            accept_action(db, publisher, config, user, suggestion, Some(edits), now)
-                .await
-                .map(Accepted::Action)
-        }
+    let edits = match accept_as {
         Some(AcceptAs::Agreement(edits)) => {
-            accept_agreement(db, publisher, user, suggestion, edits, now)
+            return accept_agreement(db, publisher, user, suggestion, edits, now)
                 .await
-                .map(Accepted::Agreement)
+                .map(Accepted::Agreement);
         }
-    }
+        Some(AcceptAs::Action(edits)) => Some(edits),
+        None => None,
+    };
+    accept_action(db, publisher, config, user, suggestion, edits, now)
+        .await
+        .map(Accepted::Action)
 }
 
 /// Creates the suggested action, applying `edits` when given, and marks the suggestion accepted.
