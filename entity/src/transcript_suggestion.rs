@@ -36,6 +36,20 @@ pub enum Status {
     Dismissed,
 }
 
+/// The kind of entity accepting a suggestion created.
+#[derive(
+    Debug, Clone, Copy, Eq, PartialEq, EnumIter, Deserialize, Serialize, DeriveActiveEnum, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[sea_orm(rs_type = "String", db_type = "Text")]
+#[schema(as = entity::transcript_suggestion::CreatedEntityType)]
+pub enum CreatedEntityType {
+    #[sea_orm(string_value = "action")]
+    Action,
+    #[sea_orm(string_value = "agreement")]
+    Agreement,
+}
+
 /// One item the model proposed from a transcript: the proposal, its source quote and its review
 /// state.
 #[sea_orm::model]
@@ -62,6 +76,8 @@ pub struct Model {
     #[schema(value_type = Option<String>, format = DateTime)]
     pub resolved_at: Option<DateTimeWithTimeZone>,
     pub created_entity_id: Option<Id>,
+    /// What `created_entity_id` names; set together with it.
+    pub created_entity_type: Option<CreatedEntityType>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeWithTimeZone,

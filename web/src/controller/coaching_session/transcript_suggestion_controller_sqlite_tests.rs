@@ -173,6 +173,7 @@ async fn a_coach_accepts_a_coach_only_suggestion() {
 
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["status_code"], 201);
+        assert_eq!(reply.body["data"]["type"], "action");
         let action = created_id(&reply);
         assert!(!before.contains(&action));
         assert!(session_content(app.db(), s1).await.contains(&action));
@@ -185,9 +186,9 @@ async fn a_coach_accepts_a_coach_only_suggestion() {
     .await;
 }
 
-/// TRN-12
+/// TRN-11
 #[tokio::test]
-async fn a_coachee_cannot_accept_a_coach_only_suggestion() {
+async fn a_coach_accepts_a_coach_only_suggestion_as_an_agreement() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (s1, sg1) = (app.fixture.s1, app.fixture.sg1);
@@ -195,12 +196,50 @@ async fn a_coachee_cannot_accept_a_coach_only_suggestion() {
 
         let reply = app
             .send(
-                Caller::Coachee,
+                Caller::Coach,
                 Method::POST,
                 &format!("/coaching_sessions/{s1}/transcript_suggestions/{sg1}/accept"),
-                None,
+                Some(json!({ "as": "agreement", "body": "Meet every Monday" })),
             )
             .await;
+
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.body["status_code"], 201);
+        assert_eq!(reply.body["data"]["type"], "agreement");
+        assert_eq!(reply.body["data"]["body"], "Meet every Monday");
+        let agreement = created_id(&reply);
+        assert!(!before.contains(&agreement));
+        assert!(session_content(app.db(), s1).await.contains(&agreement));
+        assert_eq!(action_assignees(app.db(), agreement).await, None);
+        assert_eq!(
+            suggestion_outcome(app.db(), sg1).await,
+            (Status::Accepted, Some(agreement))
+        );
+    })
+    .await;
+}
+
+/// TRN-12
+#[tokio::test]
+async fn a_coachee_cannot_accept_a_coach_only_suggestion() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (s1, sg1) = (app.fixture.s1, app.fixture.sg1);
+        let path = format!("/coaching_sessions/{s1}/transcript_suggestions/{sg1}/accept");
+        let before = session_content(app.db(), s1).await;
+
+        // The matrix's note: accepting as an agreement is refused the same way.
+        let (status, _) = app
+            .expect(
+                Caller::Coachee,
+                Method::POST,
+                &path,
+                Some(json!({ "as": "agreement" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let reply = app.send(Caller::Coachee, Method::POST, &path, None).await;
 
         assert_eq!(reply.status, StatusCode::FORBIDDEN);
         assert_eq!(session_content(app.db(), s1).await, before);
@@ -234,6 +273,7 @@ async fn a_coachee_accepts_their_own_suggestion() {
                 Method::POST,
                 &path,
                 Some(json!({
+                    "as": "action",
                     "body": "Send the kumquat plan",
                     "due_by": null,
                     "assignee_ids": [coachee, coach],

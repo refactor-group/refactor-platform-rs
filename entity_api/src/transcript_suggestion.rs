@@ -1,4 +1,6 @@
-use entity::transcript_suggestion::{ActiveModel, Column, Entity, Model, Status};
+use entity::transcript_suggestion::{
+    ActiveModel, Column, CreatedEntityType, Entity, Model, Status,
+};
 use entity::transcript_suggestion_target::Target;
 use entity::Id;
 use log::debug;
@@ -70,14 +72,15 @@ pub async fn find_by_session<C: ConnectionTrait>(
 ///
 /// Returns `None` when the row is not in `from`, or when accepting a suggestion that already
 /// created an entity; both guard against a second entity. Restoring to pending clears who
-/// resolved it. Only accepting writes the created entity, so the link survives other moves.
+/// resolved it. Only accepting writes the created entity and its type, so the link survives
+/// other moves.
 pub async fn transition<C: ConnectionTrait>(
     db: &C,
     id: Id,
     from: Status,
     to: Status,
     actor: Id,
-    created_entity_id: Option<Id>,
+    created: Option<(CreatedEntityType, Id)>,
     now: DateTimeWithTimeZone,
 ) -> Result<Option<Model>, Error> {
     let resolution = match to {
@@ -89,7 +92,8 @@ pub async fn transition<C: ConnectionTrait>(
         Status::Accepted => ActiveModel {
             resolved_by: Set(Some(actor)),
             resolved_at: Set(Some(now)),
-            created_entity_id: Set(created_entity_id),
+            created_entity_type: Set(created.map(|(kind, _)| kind)),
+            created_entity_id: Set(created.map(|(_, id)| id)),
             ..Default::default()
         },
         Status::Dismissed => ActiveModel {

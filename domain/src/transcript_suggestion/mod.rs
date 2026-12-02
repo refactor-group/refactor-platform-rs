@@ -16,7 +16,7 @@ use crate::Id;
 
 pub use crate::transcript_suggestion_target::Target;
 pub use actions::{ActionProposal, Actions};
-pub use entity::transcript_suggestion::{ActiveModel, Model, Status};
+pub use entity::transcript_suggestion::{ActiveModel, CreatedEntityType, Model, Status};
 pub use entity_api::transcript_suggestion::{
     create_batch, find_by_id, find_by_session, transition,
 };

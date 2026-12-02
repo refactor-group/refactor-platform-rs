@@ -1,6 +1,6 @@
 # Transcript Suggestions Architecture
 
-When a session transcript completes, the backend asks a language model which actions the two participants (a coach and coachee, or two colleagues) committed to, and shows the answers as suggestions they review. Nothing becomes an Action until one of them accepts it. Only suggested Actions exist today; the design leaves room for other targets such as agreements and topics.
+When a session transcript completes, the backend asks a language model which actions the two participants (a coach and coachee, or two colleagues) committed to, and shows the answers as suggestions they review. Nothing becomes an Action until one of them accepts it, and a reviewer may accept a suggestion as an Agreement instead. Only suggested Actions exist today; the design leaves room for other targets such as agreements and topics.
 
 The work runs as a periodic sweep (see [background_jobs.md](background_jobs.md) for why), and it is off unless `ASSEMBLY_AI_API_KEY` is set. The key is trimmed when the config loads; one that still holds characters an HTTP header cannot carry logs a warning and reads as unset, so transcript completion, the scan status and the sweep always agree on whether suggestions are on.
 
@@ -48,6 +48,7 @@ Two tables; see `docs/db/refactor_platform_rs.dbml`.
 | `status` | `pending`, `accepted`, `dismissed`. |
 | `resolved_by`, `resolved_at` | Who accepted or dismissed it, and when. `resolved_by` is set null if the user is deleted. |
 | `created_entity_id` | The entity created on accept. |
+| `created_entity_type` | What `created_entity_id` names: `action` or `agreement`. Text with a `CHECK`, set together with `created_entity_id`. Accept never changes `target`, which stays what the model proposed. |
 
 `duplicate_of_id` and `created_entity_id` have no foreign key because they point at the target's own table, which differs per target (`actions` today). A foreign key to a single table would not fit a second target, and a deleted action should leave the suggestion readable: a missing duplicate is simply not shown.
 
@@ -109,8 +110,9 @@ A resolved date is stored as noon so the day holds for viewers elsewhere. Coachi
 
 Routes are under `/coaching_sessions/:id/transcript_suggestions`: list (pending by default, or dismissed; oldest first; at most 200, with a warning logged when the cap is reached), and `POST` accept, dismiss and restore. Access first goes through `CoachingSessionAccess`, and `TranscriptSuggestionAccess` also requires the suggestion to belong to the path session (otherwise 404).
 
-- **Who may act.** Only the session's coach and coachee. The coach may act on anything. The coachee may not act on a coach-only suggestion, and may not add or remove the coach from the assignees in an edited accept. Violations are 403.
+- **Who may act.** Only the session's coach and coachee. The coach may act on anything. The coachee may not act on a coach-only suggestion, and may not add or remove the coach from the assignees in an edited accept. Violations are 403. The rule is the same whether a suggestion is accepted as an Action or as an Agreement.
 - **Accept.** Creates one Action owned by the accepting user, with the stored body, due date, goal and assignees, or with the edits sent in the request body. Edits replace `body`, `due_by`, `goal_id` and `assignee_ids`; assignees must be the coach or coachee, the body 1 to 2000 characters, and the goal in the session's relationship (422 otherwise). The stored suggestion itself is never edited. The action insert and the `pending` to `accepted` transition commit in one transaction; a second accept finds the row no longer pending, rolls back and returns 409. The transition also refuses a row whose `created_entity_id` is already set, so one suggestion never creates two actions, even after its status is changed by hand.
+- **Accept as an Agreement.** A body of `{"as": "agreement"}` creates one Agreement owned by the accepting user instead, from the suggestion's text or an edited `body` (trimmed, 1 to 2000 characters, else 422). Assignees, due date and goal are dropped and no email is sent. It shares the action path's transaction and guard, so a suggestion creates one entity of either kind. A request body, when sent, must carry `as` (`action` or `agreement`), and a field the chosen kind does not take is a 400. The response is tagged by `type` with the created entity's fields beside it.
 - **Linked rows count as accepted.** A row with `created_entity_id` set is never listed as pending or dismissed, whatever its status says. Assignment emails and the action SSE event follow the normal Action path.
 - **Dismiss and restore** move between `pending` and `dismissed`; the wrong starting state is a 409.
 - **Default due date.** A suggestion with no due date shows, and on accept receives, the start of the next session if it is still in the future. Otherwise it is 7 days after the session when the session has not started yet (source `week_after_session`), or 7 days from now (`seven_days`), so it never falls before the session or in the past. The list response carries it as `default_due` with its source.

@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
-use domain::transcript_suggestion::review::{self, ActionEdits, Scan};
+use domain::transcript_suggestion::review::{self, AcceptAs, Scan};
 use domain::transcript_suggestion::Status;
 use log::*;
 use serde::de::DeserializeOwned;
@@ -153,10 +153,14 @@ pub async fn start_scan(
     ))
 }
 
-/// POST accept a pending suggested Action
+/// POST accept a pending suggestion as an Action or an Agreement
 ///
-/// Creates the Action, optionally applying the edits in the body, and returns it. An empty
-/// body accepts the suggestion as stored.
+/// An empty body accepts the suggestion as its own target (an Action) as stored. A body must
+/// carry `as`: `action` with the Action's full edits, or `agreement` with an optional `body`
+/// (absent for the suggestion's own text). An Agreement drops the suggested assignees, due date
+/// and goal, and sends no assignment email. The response is tagged by `type` (`action` or
+/// `agreement`) with the created entity's fields beside it. The same participants may accept
+/// either way.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/transcript_suggestions/{suggestion_id}/accept",
@@ -165,15 +169,15 @@ pub async fn start_scan(
         ("coaching_session_id" = Uuid, Path, description = "Coaching session id"),
         ("suggestion_id" = Uuid, Path, description = "Suggestion id"),
     ),
-    request_body(content = Option<ActionEdits>, description = "Optional edits applied before accepting"),
+    request_body(content = Option<domain::transcript_suggestion::review::AcceptAs>, description = "What to create, with edits; absent to accept as stored"),
     responses(
-        (status = 201, description = "Action created", body = domain::action::ActionWithAssignees),
-        (status = 400, description = "Malformed body"),
+        (status = 201, description = "Action or Agreement created: `type` is `action` or `agreement`", body = domain::transcript_suggestion::review::Accepted),
+        (status = 400, description = "Malformed body: unparseable, `as` missing or not `action` or `agreement`, or a field the chosen kind does not take"),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "The coachee may not accept this suggestion"),
+        (status = 403, description = "The caller may not act on this suggestion: a coachee in a coaching relationship, on a suggestion assigned only to the coach, or (as an Action) adding or removing the coach"),
         (status = 404, description = "Suggestion not found in this session"),
-        (status = 409, description = "The suggestion is no longer pending, or an assignee is no longer a member of the organization: `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
-        (status = 422, description = "Invalid edits"),
+        (status = 409, description = "The suggestion is no longer pending, or (as an Action) an assignee is no longer a member of the organization: `details.reason` is `assignee_not_a_member` (with `details.user_id` and `details.organization_id`)"),
+        (status = 422, description = "Invalid edits: a body blank or over 2000 characters, an assignee outside the session, or a goal outside the relationship"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
@@ -183,17 +187,17 @@ pub async fn accept(
     TranscriptSuggestionAccess { suggestion }: TranscriptSuggestionAccess,
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
-    OptionalJson(edits): OptionalJson<ActionEdits>,
+    OptionalJson(accept_as): OptionalJson<AcceptAs>,
 ) -> Result<impl IntoResponse, Error> {
     debug!("POST accept transcript suggestion {}", suggestion.id);
 
-    let created = review::accept_action(
+    let created = review::accept(
         app_state.db_conn_ref(),
         app_state.event_publisher.as_ref(),
         &app_state.config,
         &user,
         suggestion,
-        edits,
+        accept_as,
         Utc::now(),
     )
     .await?;

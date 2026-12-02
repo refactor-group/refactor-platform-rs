@@ -250,7 +250,8 @@ impl Suggestible for Actions {
     }
 }
 
-fn valid_body(body: &str) -> bool {
+/// Whether a trimmed action or agreement body is 1 to 2000 characters.
+pub(super) fn valid_body(body: &str) -> bool {
     !body.is_empty() && body.chars().count() <= MAX_BODY_CHARS
 }
 
