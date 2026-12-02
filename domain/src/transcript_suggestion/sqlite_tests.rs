@@ -38,6 +38,7 @@ fn pending_row(
         resolved_by: Set(None),
         resolved_at: Set(None),
         created_entity_id: Set(None),
+        created_entity_type: Set(None),
         created_at: Set(created_at),
         updated_at: Set(created_at),
     }
@@ -199,7 +200,7 @@ async fn find_by_session_lists_a_row_that_created_an_entity_only_as_accepted() {
             Status::Pending,
             Status::Accepted,
             user_id,
-            Some(Id::new_v4()),
+            Some((CreatedEntityType::Action, Id::new_v4())),
             at(0),
         )
         .await?;
@@ -259,7 +260,7 @@ async fn accepting_records_the_resolution_and_a_second_accept_gets_nothing() {
             Status::Pending,
             Status::Accepted,
             user_id,
-            Some(created),
+            Some((CreatedEntityType::Action, created)),
             now,
         )
         .await?;
@@ -270,6 +271,7 @@ async fn accepting_records_the_resolution_and_a_second_accept_gets_nothing() {
         assert_eq!(stored.resolved_by, Some(user_id));
         assert_eq!(stored.resolved_at, Some(now));
         assert_eq!(stored.created_entity_id, Some(created));
+        assert_eq!(stored.created_entity_type, Some(CreatedEntityType::Action));
 
         let second = transition(
             &db,
@@ -277,7 +279,7 @@ async fn accepting_records_the_resolution_and_a_second_accept_gets_nothing() {
             Status::Pending,
             Status::Accepted,
             user_id,
-            Some(Id::new_v4()),
+            Some((CreatedEntityType::Action, Id::new_v4())),
             at(1),
         )
         .await?;
@@ -306,7 +308,7 @@ async fn restoring_clears_the_resolution_and_a_mismatched_from_changes_nothing()
             Status::Pending,
             Status::Dismissed,
             user_id,
-            Some(Id::new_v4()),
+            Some((CreatedEntityType::Action, Id::new_v4())),
             at(0),
         )
         .await?;
@@ -340,6 +342,7 @@ async fn restoring_clears_the_resolution_and_a_mismatched_from_changes_nothing()
         assert_eq!(stored.resolved_by, None);
         assert_eq!(stored.resolved_at, None);
         assert_eq!(stored.created_entity_id, None);
+        assert_eq!(stored.created_entity_type, None);
 
         Ok::<(), Error>(())
     })

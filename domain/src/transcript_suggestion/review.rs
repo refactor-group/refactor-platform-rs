@@ -1,22 +1,25 @@
-//! Reviewing action suggestions: list, accept, dismiss and restore, and scanning for them.
+//! Reviewing action suggestions: list, accept as an action or an agreement, dismiss and
+//! restore, and scanning for them.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 use log::warn;
 use sea_orm::prelude::DateTimeWithTimeZone;
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
 use utoipa::ToSchema;
 
+use super::actions::checked_body;
 use super::due_date::names_next_session;
 use super::extract::notify;
 use super::{
-    find_by_session, transition, validation, ActionProposal, Actions, Model, People, Status,
-    Suggestible, Target,
+    find_by_session, transition, validation, ActionProposal, Actions, CreatedEntityType, Model,
+    People, Status, Suggestible, Target,
 };
 use crate::action::{self, ActionWithAssignees};
+use crate::agreement;
 use crate::coaching_relationship::{self, ensure_assignees_are_members};
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_session::unless_cancelled_in;
@@ -27,7 +30,7 @@ use crate::status::Status as ActionStatus;
 use crate::transcript_analysis::Status as AnalysisStatus;
 use crate::transcript_export::LabeledSegment;
 use crate::{
-    actions, coaching_relationship_kind, coaching_relationships, coaching_session,
+    actions, agreements, coaching_relationship_kind, coaching_relationships, coaching_session,
     coaching_sessions, goal, transcript_analysis, transcription, users, Id,
 };
 
@@ -82,6 +85,7 @@ pub struct DefaultDue {
 
 /// What a reviewer may change on an action suggestion.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 #[schema(as = domain::transcript_suggestion::review::ActionEdits)]
 pub struct ActionEdits {
     pub body: String,
@@ -108,6 +112,66 @@ impl ActionEdits {
             },
             due_phrase: stored.due_phrase.clone(),
         }
+    }
+}
+
+/// What a reviewer may change when accepting a suggestion as an agreement.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = domain::transcript_suggestion::review::AgreementEdits)]
+pub struct AgreementEdits {
+    /// The agreement's text; absent for the suggestion's own text.
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// The entity to create when accepting a suggestion, with the reviewer's edits.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(tag = "as", rename_all = "snake_case")]
+#[schema(as = domain::transcript_suggestion::review::AcceptAs)]
+pub enum AcceptAs {
+    Action(ActionEdits),
+    Agreement(AgreementEdits),
+}
+
+/// The entity accepting a suggestion created, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[schema(as = domain::transcript_suggestion::review::Accepted)]
+pub enum Accepted {
+    Action(ActionWithAssignees),
+    Agreement(agreements::Model),
+}
+
+/// The agreement accepting `stored` creates in session `coaching_session_id`, with `edits` applied.
+pub struct AgreementRevision<'a> {
+    pub coaching_session_id: Id,
+    pub stored: &'a ActionProposal,
+    pub edits: AgreementEdits,
+}
+
+impl TryFrom<AgreementRevision<'_>> for agreements::Model {
+    type Error = Error;
+
+    /// The edited body, or the suggestion's own, trimmed; refused when blank or over 2000 characters.
+    fn try_from(revision: AgreementRevision<'_>) -> Result<Self, Self::Error> {
+        let body = checked_body(
+            revision
+                .edits
+                .body
+                .as_deref()
+                .or(revision.stored.action.action.body.as_deref()),
+            "Agreement",
+        )?;
+        let placeholder = DateTime::<Utc>::UNIX_EPOCH.fixed_offset();
+        Ok(agreements::Model {
+            id: Id::nil(),
+            coaching_session_id: revision.coaching_session_id,
+            body: Some(body.to_string()),
+            user_id: Id::nil(),
+            created_at: placeholder,
+            updated_at: placeholder,
+        })
     }
 }
 
@@ -316,6 +380,31 @@ fn undated_reason(proposal: &ActionProposal, default_due: &DefaultDue) -> Option
     }
 }
 
+/// Accepts a pending suggestion as the entity `accept_as` names, or as its own target, unedited,
+/// when `None`.
+pub async fn accept(
+    db: &DatabaseConnection,
+    publisher: &EventPublisher,
+    config: &Config,
+    user: &users::Model,
+    suggestion: Model,
+    accept_as: Option<AcceptAs>,
+    now: DateTime<Utc>,
+) -> Result<Accepted, Error> {
+    let edits = match accept_as {
+        Some(AcceptAs::Agreement(edits)) => {
+            return accept_agreement(db, publisher, user, suggestion, edits, now)
+                .await
+                .map(Accepted::Agreement);
+        }
+        Some(AcceptAs::Action(edits)) => Some(edits),
+        None => None,
+    };
+    accept_action(db, publisher, config, user, suggestion, edits, now)
+        .await
+        .map(Accepted::Action)
+}
+
 /// Creates the suggested action, applying `edits` when given, and marks the suggestion accepted.
 ///
 /// The accepting user owns the action. Without a due date it gets `default_due`. The action and
@@ -375,22 +464,14 @@ pub async fn accept_action(
     .await;
     let (created, txn) =
         unless_cancelled_in(db, suggestion.coaching_session_id, created, txn).await?;
-    let accepted = transition(
-        &txn,
+    let txn = mark_accepted(
+        txn,
         suggestion.id,
-        Status::Pending,
-        Status::Accepted,
         user.id,
-        Some(created.action.id),
-        now.fixed_offset(),
+        (CreatedEntityType::Action, created.action.id),
+        now,
     )
     .await?;
-    if accepted.is_none() {
-        txn.rollback()
-            .await
-            .map_err(entity_api::error::Error::from)?;
-        return Err(conflict("Only a pending suggestion can be accepted."));
-    }
     AssignmentNotice::enqueue(
         notice.as_ref(),
         &txn,
@@ -404,6 +485,76 @@ pub async fn accept_action(
     action::publish_action_changed(db, publisher, &created, true).await;
     notify::<Actions>(db, publisher, suggestion.coaching_session_id).await;
     Ok(created)
+}
+
+/// Creates an agreement from the suggestion's text, or `edits`' body, and marks the suggestion
+/// accepted.
+///
+/// The same reviewers who may accept it as an action may accept it as an agreement. The accepting
+/// user owns the agreement; assignees, due date and goal are not carried over.
+async fn accept_agreement(
+    db: &DatabaseConnection,
+    publisher: &EventPublisher,
+    user: &users::Model,
+    suggestion: Model,
+    edits: AgreementEdits,
+    now: DateTime<Utc>,
+) -> Result<agreements::Model, Error> {
+    let stored = read_proposal(&suggestion)?;
+    authorize(db, user, &suggestion, &stored, None).await?;
+    let model = agreements::Model::try_from(AgreementRevision {
+        coaching_session_id: suggestion.coaching_session_id,
+        stored: &stored,
+        edits,
+    })?;
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let created = entity_api::agreement::create(&txn, model, user.id).await;
+    let (created, txn) =
+        unless_cancelled_in(db, suggestion.coaching_session_id, created, txn).await?;
+    mark_accepted(
+        txn,
+        suggestion.id,
+        user.id,
+        (CreatedEntityType::Agreement, created.id),
+        now,
+    )
+    .await?
+    .commit()
+    .await
+    .map_err(entity_api::error::Error::from)?;
+
+    agreement::publish_agreement_changed(db, publisher, &created, true).await;
+    notify::<Actions>(db, publisher, suggestion.coaching_session_id).await;
+    Ok(created)
+}
+
+/// Marks a pending suggestion accepted as having created `created`, handing `txn` back; one no
+/// longer pending rolls `txn` back and is a 409, so a suggestion creates at most one entity.
+async fn mark_accepted(
+    txn: DatabaseTransaction,
+    suggestion_id: Id,
+    user_id: Id,
+    created: (CreatedEntityType, Id),
+    now: DateTime<Utc>,
+) -> Result<DatabaseTransaction, Error> {
+    let accepted = transition(
+        &txn,
+        suggestion_id,
+        Status::Pending,
+        Status::Accepted,
+        user_id,
+        Some(created),
+        now.fixed_offset(),
+    )
+    .await?;
+    if accepted.is_none() {
+        txn.rollback()
+            .await
+            .map_err(entity_api::error::Error::from)?;
+        return Err(conflict("Only a pending suggestion can be accepted."));
+    }
+    Ok(txn)
 }
 
 /// Dismisses a pending suggestion.

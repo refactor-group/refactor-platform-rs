@@ -221,6 +221,7 @@ async fn store<S: Suggestible>(
                 resolved_by: Set(None),
                 resolved_at: Set(None),
                 created_entity_id: Set(None),
+                created_entity_type: Set(None),
                 created_at: Set(now),
                 updated_at: Set(now),
             })

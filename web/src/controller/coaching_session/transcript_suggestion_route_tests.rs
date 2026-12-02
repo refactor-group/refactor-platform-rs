@@ -250,6 +250,7 @@ fn pending_suggestion(world: &World) -> suggestion::Model {
         resolved_by: None,
         resolved_at: None,
         created_entity_id: None,
+        created_entity_type: None,
         created_at: now.into(),
         updated_at: now.into(),
     }
@@ -314,26 +315,27 @@ async fn listing_returns_the_sessions_suggestions_and_rejects_an_unknown_filter(
 
 #[tokio::test]
 async fn accepting_with_a_malformed_body_is_400_and_nothing_is_written() {
-    let world = world();
-    let pending = pending_suggestion(&world);
-    let (app, cookie, db) = as_coach(&world, |db| {
-        db.append_query_results([vec![pending.clone()]])
-    })
-    .await;
-
-    let suffix = format!("/{}/accept", pending.id);
-    let response = send(
-        &app,
-        "POST",
-        Some(&cookie),
-        world.session.id,
-        &suffix,
+    let bodies = [
         "{\"body\": ",
-    )
-    .await;
+        // Today's edits without the kind to create.
+        r#"{"body": "x", "due_by": null, "assignee_ids": []}"#,
+        r#"{"as": "goal"}"#,
+        r#"{"as": "agreement", "assignee_ids": []}"#,
+    ];
+    for body in bodies {
+        let world = world();
+        let pending = pending_suggestion(&world);
+        let (app, cookie, db) = as_coach(&world, |db| {
+            db.append_query_results([vec![pending.clone()]])
+        })
+        .await;
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(!wrote(&db));
+        let suffix = format!("/{}/accept", pending.id);
+        let response = send(&app, "POST", Some(&cookie), world.session.id, &suffix, body).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert!(!wrote(&db), "{body}");
+    }
 }
 
 #[tokio::test]

@@ -36,7 +36,7 @@ async fn agreement_notify_user_ids(
 }
 
 /// Publishes `AgreementCreated` or `AgreementUpdated` carrying the full agreement entity.
-async fn publish_agreement_changed(
+pub(crate) async fn publish_agreement_changed(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     agreement: &Model,

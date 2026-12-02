@@ -4,13 +4,13 @@ use entity::Id;
 use sea_orm::{
     entity::prelude::*,
     ActiveValue::{Set, Unchanged},
-    DatabaseConnection, TryIntoModel,
+    ConnectionTrait, DatabaseConnection, TryIntoModel,
 };
 
 use log::*;
 
-pub async fn create(
-    db: &DatabaseConnection,
+pub async fn create<C: ConnectionTrait>(
+    db: &C,
     agreement_model: Model,
     user_id: Id,
 ) -> Result<Model, Error> {
@@ -19,15 +19,15 @@ pub async fn create(
     let now = chrono::Utc::now();
 
     let agreement_active_model: ActiveModel = ActiveModel {
+        id: Set(Id::new_v4()),
         coaching_session_id: Set(agreement_model.coaching_session_id),
         body: Set(agreement_model.body),
         user_id: Set(user_id),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
-        ..Default::default()
     };
 
-    Ok(agreement_active_model.save(db).await?.try_into_model()?)
+    Ok(agreement_active_model.insert(db).await?)
 }
 
 pub async fn update(db: &DatabaseConnection, id: Id, model: Model) -> Result<Model, Error> {

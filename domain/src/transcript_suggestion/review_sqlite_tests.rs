@@ -44,13 +44,21 @@ impl EventHandler for Recorder {
 }
 
 impl Recorder {
-    fn suggestion_changes(&self) -> usize {
+    fn count(&self, kind: impl Fn(&DomainEvent) -> bool) -> usize {
         self.0
             .lock()
             .expect("the lock is free")
             .iter()
-            .filter(|e| matches!(e, DomainEvent::TranscriptSuggestionsChanged { target, .. } if target == "action"))
+            .filter(|e| kind(e))
             .count()
+    }
+
+    fn suggestion_changes(&self) -> usize {
+        self.count(|e| matches!(e, DomainEvent::TranscriptSuggestionsChanged { target, .. } if target == "action"))
+    }
+
+    fn agreements_created(&self) -> usize {
+        self.count(|e| matches!(e, DomainEvent::AgreementCreated { .. }))
     }
 }
 
@@ -344,6 +352,7 @@ async fn suggest(
         resolved_by: Set(None),
         resolved_at: Set(None),
         created_entity_id: Set(None),
+        created_entity_type: Set(None),
         created_at: Set(now().fixed_offset()),
         updated_at: Set(now().fixed_offset()),
     }
@@ -457,6 +466,7 @@ async fn accept_creates_exactly_one_action_owned_by_the_accepting_user() {
         assert_eq!(stored.status, Status::Accepted);
         assert_eq!(stored.resolved_by, Some(f.coachee.id));
         assert_eq!(stored.created_entity_id, Some(action.id));
+        assert_eq!(stored.created_entity_type, Some(CreatedEntityType::Action));
         assert_eq!(recorder.suggestion_changes(), 1);
     })
     .await;
@@ -569,6 +579,107 @@ async fn a_second_accept_conflicts_and_creates_nothing() {
             .expect("the assignees are counted");
         assert_eq!(assigned, 1);
         assert_eq!(recorder.suggestion_changes(), 1);
+    })
+    .await;
+}
+
+fn as_agreement() -> Option<AcceptAs> {
+    Some(AcceptAs::Agreement(AgreementEdits::default()))
+}
+
+async fn session_agreements(f: &Fixture) -> Vec<agreements::Model> {
+    agreements::Entity::find()
+        .filter(agreements::Column::CoachingSessionId.eq(f.session.id))
+        .all(&f.db)
+        .await
+        .expect("the agreements are read")
+}
+
+#[tokio::test]
+async fn accept_as_an_agreement_creates_one_agreement_and_nothing_else() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let (publisher, recorder) = recording_publisher();
+        let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+        let p = proposal(
+            &f,
+            "Meet every Monday",
+            vec![f.coach.id, f.coachee.id],
+            Some(due(3)),
+            None,
+        );
+        let s = suggest(&f, &p, Status::Pending, None).await;
+
+        let accepted = accept(
+            &f.db,
+            &publisher,
+            &config,
+            &f.coachee,
+            s.clone(),
+            as_agreement(),
+            now(),
+        )
+        .await
+        .expect("the coachee accepts as an agreement");
+
+        let Accepted::Agreement(created) = accepted else {
+            panic!("an agreement, got {accepted:?}");
+        };
+        let rows = session_agreements(&f).await;
+        assert_eq!(rows, vec![created.clone()]);
+        assert_eq!(created.body.as_deref(), Some("Meet every Monday"));
+        assert_eq!(created.user_id, f.coachee.id);
+        assert!(session_actions(&f).await.is_empty());
+        assert!(outbox(&f.db).await.is_empty());
+
+        let stored = reread(&f, s.id).await;
+        assert_eq!(stored.status, Status::Accepted);
+        assert_eq!(stored.resolved_by, Some(f.coachee.id));
+        assert_eq!(stored.created_entity_id, Some(created.id));
+        assert_eq!(
+            stored.created_entity_type,
+            Some(CreatedEntityType::Agreement)
+        );
+        assert_eq!(stored.target, Target::Action);
+        assert_eq!(recorder.agreements_created(), 1);
+        assert_eq!(recorder.suggestion_changes(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_suggestion_accepted_one_way_cannot_be_accepted_the_other() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let (publisher, recorder) = recording_publisher();
+        let p = proposal(&f, "Meet every Monday", vec![f.coachee.id], None, None);
+        let config = Config::default();
+        let accept_by = |by, s: &Model, accept_as| {
+            accept(&f.db, &publisher, &config, by, s.clone(), accept_as, now())
+        };
+
+        // The stale pending model stands in for a racing second request.
+        let first = suggest(&f, &p, Status::Pending, None).await;
+        accept_by(&f.coach, &first, None)
+            .await
+            .expect("the first accept succeeds");
+        let refused = accept_by(&f.coachee, &first, as_agreement())
+            .await
+            .expect_err("accepting again as an agreement is refused");
+        assert!(is_conflict(&refused), "{refused:?}");
+
+        let second = suggest(&f, &p, Status::Pending, None).await;
+        accept_by(&f.coach, &second, as_agreement())
+            .await
+            .expect("the first accept succeeds");
+        let refused = accept_by(&f.coachee, &second, None)
+            .await
+            .expect_err("accepting again as an action is refused");
+        assert!(is_conflict(&refused), "{refused:?}");
+
+        assert_eq!(session_actions(&f).await.len(), 1);
+        assert_eq!(session_agreements(&f).await.len(), 1);
+        assert_eq!(recorder.suggestion_changes(), 2);
     })
     .await;
 }
@@ -815,6 +926,39 @@ async fn the_coachee_may_not_accept_a_coach_only_suggestion_or_add_the_coach() {
         assert!(is_forbidden(&refused), "{refused:?}");
         assert!(session_actions(&f).await.is_empty());
         assert_eq!(reread(&f, coachee_only.id).await.status, Status::Pending);
+        assert_eq!(recorder.suggestion_changes(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_coachee_may_not_accept_a_coach_only_suggestion_as_an_agreement() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let (publisher, recorder) = recording_publisher();
+        let coach_only = suggest(
+            &f,
+            &proposal(&f, "Share the article", vec![f.coach.id], None, None),
+            Status::Pending,
+            None,
+        )
+        .await;
+
+        let refused = accept(
+            &f.db,
+            &publisher,
+            &Config::default(),
+            &f.coachee,
+            coach_only.clone(),
+            as_agreement(),
+            now(),
+        )
+        .await
+        .expect_err("a coach-only accept is refused");
+
+        assert!(is_forbidden(&refused), "{refused:?}");
+        assert!(session_agreements(&f).await.is_empty());
+        assert_eq!(reread(&f, coach_only.id).await.status, Status::Pending);
         assert_eq!(recorder.suggestion_changes(), 0);
     })
     .await;

@@ -239,19 +239,24 @@ impl Suggestible for Actions {
                 "Assignees must be the session's coach or coachee.",
             ));
         }
-        proposal
-            .action
-            .action
-            .body
-            .as_deref()
-            .filter(|b| valid_body(b.trim()))
-            .map(|_| ())
-            .ok_or_else(|| validation("Action body must be 1 to 2000 characters."))
+        checked_body(proposal.action.action.body.as_deref(), "Action").map(|_| ())
     }
 }
 
+/// Whether a trimmed action or agreement body is 1 to `MAX_BODY_CHARS` characters.
 fn valid_body(body: &str) -> bool {
     !body.is_empty() && body.chars().count() <= MAX_BODY_CHARS
+}
+
+/// `body` trimmed, or a 422 naming `kind` when it is missing, blank or too long.
+pub(super) fn checked_body<'a>(body: Option<&'a str>, kind: &str) -> Result<&'a str, Error> {
+    body.map(str::trim)
+        .filter(|b| valid_body(b))
+        .ok_or_else(|| {
+            validation(&format!(
+                "{kind} body must be 1 to {MAX_BODY_CHARS} characters."
+            ))
+        })
 }
 
 /// The model's quote when it appears in the segment, otherwise the segment's own text.

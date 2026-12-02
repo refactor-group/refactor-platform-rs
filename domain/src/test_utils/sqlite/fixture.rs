@@ -864,6 +864,7 @@ async fn seed_suggestion(
         resolved_by: Set(None),
         resolved_at: Set(None),
         created_entity_id: Set(None),
+        created_entity_type: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
