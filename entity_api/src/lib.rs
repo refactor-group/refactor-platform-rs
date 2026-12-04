@@ -40,7 +40,7 @@ pub mod email_outbox;
 pub mod error;
 pub mod goal;
 pub mod goal_progress;
-pub mod lease;
+pub(crate) mod lease;
 pub mod magic_link_token;
 pub mod meeting_recording;
 pub mod mutate;
@@ -50,6 +50,8 @@ pub mod password_reset_attempt;
 pub mod platform_cost_metrics;
 pub mod query;
 pub mod search;
+#[cfg(all(test, feature = "mock"))]
+mod test_sql;
 pub mod tiptap_metrics;
 pub mod transcript_analysis;
 pub mod transcript_analysis_effect;

@@ -7,7 +7,7 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use entity::coaching_session_pending_invites;
 use entity_api::coaching_session_pending_invite::{self, Claimed, Target};
 use entity_api::coaching_session_pending_reschedule::{Released, LEASE, MAX_ATTEMPTS};
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait};
 
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_coaching_session, within_time_limit,
@@ -121,11 +121,45 @@ async fn an_invite_released_max_attempts_times_is_given_up() {
             );
         }
 
-        assert_eq!(
-            outcomes,
-            [Released::Retrying, Released::Retrying, Released::GaveUp]
-        );
+        let expected: Vec<_> = (1..MAX_ATTEMPTS)
+            .map(|_| Released::Retrying)
+            .chain([Released::GaveUp])
+            .collect();
+        assert_eq!(outcomes, expected);
         assert_eq!(owed(&db).await, Vec::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_last_failure_gives_up_before_another_sweep_can_claim_the_invite() {
+    within_time_limit(async {
+        let db = owing_one().await;
+        for _ in 1..MAX_ATTEMPTS {
+            let claimed = claim_one(&db, now()).await;
+            coaching_session_pending_invite::release(&db, &claimed)
+                .await
+                .expect("the release runs");
+        }
+        // Stands in for another sweep claiming the row the moment its claim is cleared.
+        db.execute_unprepared(
+            "CREATE TRIGGER refactor_platform.another_sweep \
+             AFTER UPDATE ON coaching_session_pending_invites \
+             WHEN NEW.claim_id IS NULL \
+             BEGIN UPDATE coaching_session_pending_invites \
+             SET claim_id = NEW.id, claimed_at = OLD.claimed_at WHERE id = NEW.id; END",
+        )
+        .await
+        .expect("the trigger is created");
+        let last = claim_one(&db, now()).await;
+
+        let released = coaching_session_pending_invite::release(&db, &last)
+            .await
+            .expect("the release runs");
+
+        assert_eq!(released, Released::GaveUp);
+        assert_eq!(owed(&db).await, Vec::new());
+        assert!(claim(&db, now() + LEASE, Id::new_v4()).await.is_empty());
     })
     .await;
 }

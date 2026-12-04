@@ -88,8 +88,8 @@ pub async fn claim(
         db,
         due(now),
         &ORDER.map(|column| (column, Order::Asc)),
+        claim_id,
         vec![
-            (Column::ClaimId, Expr::value(claim_id)),
             (Column::LeaseUntil, Expr::value(now + lease)),
             (Column::Attempts, Expr::col(Column::Attempts).add(1)),
             (Column::UpdatedAt, Expr::value(utc(now))),

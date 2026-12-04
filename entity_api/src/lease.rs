@@ -5,7 +5,7 @@
 //! nothing. Each table decides which rows are eligible, how long a lease lasts, and what
 //! happens on release.
 
-use sea_orm::sea_query::{LockBehavior, LockType, Query, SimpleExpr};
+use sea_orm::sea_query::{Expr, LockBehavior, LockType, Query, SimpleExpr};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, QueryFilter, QueryTrait,
 };
@@ -21,15 +21,17 @@ pub trait Leased: EntityTrait {
     fn claim_id_column() -> Self::Column;
 }
 
-/// Claims up to `limit` rows meeting `eligible`, first by `order`, skipping rows another
-/// claim holds, and stamps them with `stamps`; returns the claimed rows.
+/// Claims up to `limit` rows meeting `eligible`, first by `order`, and stamps them with
+/// `claim_id` and then `stamps`; returns the claimed rows.
 ///
-/// The rows are picked under `FOR UPDATE SKIP LOCKED`, and `eligible` is checked again as
-/// they are stamped, so two sweeps never claim the same row.
+/// `eligible` must exclude rows under a live claim, through its check that their lease has
+/// lapsed. The rows are picked under `FOR UPDATE SKIP LOCKED`, which only keeps sweeps
+/// running at the same moment apart, and `eligible` is checked again as they are stamped.
 pub async fn claim<E: Leased>(
     db: &impl ConnectionTrait,
     eligible: Condition,
     order: &[(E::Column, Order)],
+    claim_id: Id,
     stamps: Vec<(E::Column, SimpleExpr)>,
     limit: u64,
 ) -> Result<Vec<E::Model>, Error> {
@@ -43,9 +45,10 @@ pub async fn claim<E: Leased>(
         .to_owned();
     let claim = stamps
         .into_iter()
-        .fold(E::update_many(), |update, (column, value)| {
-            update.col_expr(column, value)
-        })
+        .fold(
+            E::update_many().col_expr(E::claim_id_column(), Expr::value(claim_id)),
+            |update, (column, value)| update.col_expr(column, value),
+        )
         .filter(E::id_column().in_subquery(first))
         .filter(eligible)
         .into_query()
@@ -57,6 +60,14 @@ pub async fn claim<E: Leased>(
         .all(db)
         .await
         .map_err(Into::into)
+}
+
+/// What a failed attempt left behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Released {
+    Retrying,
+    GaveUp,
+    Superseded,
 }
 
 /// The row `id`, still under claim `claim_id`.
