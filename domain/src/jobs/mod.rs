@@ -120,9 +120,10 @@ pub trait Job: Send + Sync + 'static {
 
     /// A signal that runs the job at once, between ticks.
     ///
-    /// `None` (the default) means the job runs on its interval only. A wake sent while
-    /// the job is running causes exactly one more run after it, since `notify_one` keeps
-    /// a single permit.
+    /// `None` (the default) means the job runs on its interval only. Wakes sent during a
+    /// run collapse into one more run after it, since `notify_one` keeps a single permit; a
+    /// tick that came due meanwhile still runs too. Each `Notify` belongs to one job:
+    /// `notify_one` reaches a single waiter.
     fn wake_on(&self) -> Option<Arc<Notify>> {
         None
     }
@@ -570,7 +571,7 @@ mod tests {
         );
     }
 
-    /// Wakes sent during a run collapse into one permit, so exactly one more run follows.
+    /// Wakes sent during a run collapse into one permit, so one more run follows, not two.
     #[tokio::test(start_paused = true)]
     async fn wakes_during_a_run_cause_exactly_one_more_run() {
         let (wake, release, mut started, _handles) = spawn_woken(CancellationToken::new());

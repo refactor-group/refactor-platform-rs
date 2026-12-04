@@ -52,9 +52,13 @@ ticks. A tick returning `Err` is logged and the loop continues — **`run` must 
 be safe to re-enter after a partial failure.**
 
 A job that handles work another part of the app commits, and should act on it at once,
-returns a shared `Notify` from `wake_on`; the committing code calls `notify_one` after its
-commit, and the scheduler runs the job right away. The interval stays as the backstop for
-failed attempts, lapsed leases and work another replica committed. The wake is in-process
+returns a `Notify` from `wake_on`; the committing code calls `notify_one` after its commit,
+and the scheduler runs the job right away. Each `Notify` belongs to exactly one job, since
+`notify_one` reaches a single waiter. Wakes sent during a run collapse into one more run, and
+a tick that came due meanwhile still runs as well. A wake runs the job whatever its last run
+returned, so a woken job must claim only work whose next attempt is due: a failed item then
+waits out its backoff instead of retrying on every wake. The interval stays as the backstop
+for retries, lapsed leases and work another replica committed. The wake is in-process
 because Postgres `LISTEN/NOTIFY` does not pass through the PgBouncer transaction-mode pool.
 
 ```mermaid
