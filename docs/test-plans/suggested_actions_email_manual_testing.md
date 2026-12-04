@@ -29,7 +29,7 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
   email is written and the claim is kept. Each item shows its text, `For:` (You, the
   other participant's full name, Both of you, or No one yet), `Due:` (the date in the
   recipient's own zone, or the spoken deadline in quotes, or No due date) and, for a flagged
-  duplicate, `May repeat:` with the existing action's text. Its one button opens
+  duplicate, `Possible duplicate of:` with the existing action's text. Its one button opens
   `/coaching-sessions/{session_id}?tab=actions&review=suggestions`.
 - A failed run rolls back (no claim, no outbox rows), keeps the row with `attempts` counted,
   `last_error` the error kind only and `not_before` pushed out by the backoff. The fifth
@@ -222,7 +222,7 @@ Load the fixture with the backend stopped, then start it.
 - **Expect** in the coachee's copy (London): `For: You` and `Due: Friday, December 11, 2026`
   under the first; `For: <coach full name>` and `Due: "before the next hiring sync"` under
   the second; `For: Both of you`, `Due: No due date` and
-  `May repeat: Pick the first roles to hire [manual_test]` under the third.
+  `Possible duplicate of: Pick the first roles to hire [manual_test]` under the third.
 - **Expect** in the coach's copy (New York): `For: <coachee full name>` and
   `Due: Thursday, December 10, 2026` under the first; `For: You` under the second; the same
   third item.

@@ -13,7 +13,7 @@
 {% call m::row("For") %}{% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}{% endcall %}
 {% call m::row("Due") %}{% match item.due %}{% when Due::Date(date) %}{{ date.date }}{% when Due::Phrase(phrase) %}"{{ phrase }}"{% when Due::None %}No due date{% endmatch %}{% endcall %}
 {% if let Some(existing) = item.duplicate_of -%}
-{% call m::row("May repeat") %}{{ existing }}{% endcall %}
+{% call m::row("Possible duplicate of") %}{{ existing }}{% endcall %}
 {%- endif %}
 {%- endcall %}
 {% endfor -%}

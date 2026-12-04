@@ -661,7 +661,7 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
         for recipient in [seeded.coach, seeded.coachee] {
             let text = seeded.text_to(recipient).await;
             assert!(
-                text.contains("May repeat: Pick the first roles to hire"),
+                text.contains("Possible duplicate of: Pick the first roles to hire"),
                 "{text}"
             );
         }
