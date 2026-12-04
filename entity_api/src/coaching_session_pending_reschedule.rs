@@ -20,12 +20,10 @@ use crate::{coaching_sessions, Id};
 pub use crate::coaching_session_pending_reschedules::Model;
 pub use crate::lease::Released;
 
-// Pending invites share these.
-
-/// Retries allowed before a failing send is given up.
+/// Retries allowed before a failing send is given up. Pending invites share it.
 pub const MAX_ATTEMPTS: i16 = 3;
 
-/// How long a sweep's claim holds a row.
+/// How long a sweep's claim holds a row. Pending invites share it.
 pub const LEASE: TimeDelta = TimeDelta::minutes(2);
 
 /// A session's start and duration.
