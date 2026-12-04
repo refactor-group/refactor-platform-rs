@@ -136,7 +136,7 @@ VALUES (gen_random_uuid(), :'session', :'coach', 'Pick the first roles to hire [
 RETURNING id AS existing_action \gset
 
 INSERT INTO meeting_recordings (id, coaching_session_id, bot_id, status)
-VALUES (gen_random_uuid(), :'session', 'manual_test', 'completed')
+VALUES (gen_random_uuid(), :'session', 'manual_test-' || gen_random_uuid(), 'completed')
 RETURNING id AS recording \gset
 
 INSERT INTO transcriptions (id, coaching_session_id, meeting_recording_id, external_id, status)
@@ -338,6 +338,9 @@ cancel the session through the API:
 ```sql
 UPDATE refactor_platform.transcript_analysis_effects
 SET not_before = (now() AT TIME ZONE 'UTC') + interval '1 hour' WHERE id = :'effect';
+-- A session with actions can't be cancelled yet (#568): drop the fixture's action first.
+DELETE FROM refactor_platform.actions
+WHERE coaching_session_id = :'session' AND body LIKE '%[manual_test]';
 ```
 
 ```sh
@@ -411,7 +414,7 @@ LIMIT 1`), so `-n 1` rolls back only it.
 
    ```sql
    DELETE FROM refactor_platform.transcriptions WHERE external_id LIKE 'manual_test-%';
-   DELETE FROM refactor_platform.meeting_recordings WHERE bot_id = 'manual_test';
+   DELETE FROM refactor_platform.meeting_recordings WHERE bot_id LIKE 'manual_test-%';
    DELETE FROM refactor_platform.actions WHERE body LIKE '%[manual_test]';
    ```
 
