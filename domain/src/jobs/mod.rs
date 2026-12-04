@@ -21,6 +21,12 @@
 //! rows that caller won. See `docs/architecture/background_jobs.md` for why that beats
 //! locking the source row.
 //!
+//! Two kinds of work are enqueued instead, each a table written in the transaction that
+//! makes it owed and drained by its own job: event emails, in the email outbox
+//! (`email-outbox`), and the effects a completed transcript scan owes, in
+//! `transcript_analysis_effects` (`transcript-analysis-effects`, woken after the scan
+//! commits). Both claim their rows under a lease through `entity_api::lease`.
+//!
 //! # Adding a job
 //!
 //! Implement [`Job`] on a unit-ish struct in its own submodule, then register it in
