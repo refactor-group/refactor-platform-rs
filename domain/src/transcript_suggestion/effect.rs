@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use entity_api::transcript_analysis_effect::{insert_batch, New};
 use sea_orm::DatabaseTransaction;
 use tokio::sync::Notify;
 
 use crate::error::Error;
 use crate::transcript_suggestion::{Model, Target};
 use crate::Id;
-use entity_api::transcript_analysis_effect::{insert_batch, New};
 
 pub use entity_api::transcript_analysis_effect::Claimed as PendingEffect;
 

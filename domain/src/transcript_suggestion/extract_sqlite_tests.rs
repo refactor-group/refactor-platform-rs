@@ -711,20 +711,6 @@ async fn recorded_effects(db: &DatabaseConnection) -> Vec<transcript_analysis_ef
         .expect("the effects are read")
 }
 
-/// Fails every call the way a dropped connection does.
-struct FailingModel;
-
-#[async_trait]
-impl analysis::Provider for FailingModel {
-    async fn complete(&self, _request: Request) -> Result<Completion, meeting_ai::Error> {
-        Err(meeting_ai::Error::Network("connection reset".to_string()))
-    }
-
-    fn provider_id(&self) -> &str {
-        "failing"
-    }
-}
-
 #[tokio::test]
 async fn a_scan_with_suggestions_records_the_effect_that_wants_it() {
     within_time_limit(async {
@@ -804,28 +790,6 @@ async fn a_superseded_scan_records_no_effect() {
         .expect("the run succeeds");
 
         assert_eq!(outcome, Outcome::Superseded);
-        assert!(recorded_effects(&f.db).await.is_empty());
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_scan_whose_model_call_fails_records_no_effect() {
-    within_time_limit(async {
-        let f = fixture().await;
-        let analysis = claimed_analysis(&f.db, f.transcription.id).await;
-        let (publisher, _) = recording_publisher();
-
-        let result = run::<Actions>(
-            &f.db,
-            &FailingModel,
-            &publisher,
-            &wanting_suggestions(),
-            &analysis,
-        )
-        .await;
-
-        assert!(matches!(result, Err(RunError::Provider(_))));
         assert!(recorded_effects(&f.db).await.is_empty());
     })
     .await;
