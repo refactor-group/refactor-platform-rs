@@ -152,10 +152,9 @@ fn every_link_in_the_html_is_in_the_text() {
 
         assert!(hrefs.len() >= 3, "{kind} links its footer: {hrefs:?}");
         for href in hrefs {
-            assert!(
-                email.text.contains(href.trim_start_matches("mailto:")),
-                "{kind}'s text lacks {href}"
-            );
+            // An attribute escapes `&`; the text carries the link as it is.
+            let link = href.trim_start_matches("mailto:").replace("&amp;", "&");
+            assert!(email.text.contains(&link), "{kind}'s text lacks {href}");
         }
     }
 }

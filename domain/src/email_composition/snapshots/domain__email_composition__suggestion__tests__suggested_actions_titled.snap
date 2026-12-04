@@ -1,0 +1,43 @@
+---
+source: domain/src/email_composition/suggestion_tests.rs
+expression: "copy(&SuggestedActions\n{ title: Some(\"Quarterly planning\".into()), ..suggested_actions() })"
+---
+Subject: 3 suggested actions from your session with Alex Smith
+Preheader: Nothing becomes an action until one of you accepts it.
+
+Suggested actions from your session
+
+Hi Jane,
+
+From Quarterly planning, your coaching session with Alex Smith on Wednesday, March 4, 2026.
+
+These were suggested from your conversation, and none becomes an action until one of you accepts it. Review each one, fix anything misheard, then accept or dismiss it.
+
+Action: Draft the hiring plan
+For: You
+Due: Friday, March 6, 2026
+
+Action: Send the interview rubric
+For: Alex Smith
+Due: "before the next hiring sync"
+
+Action: Agree on the first two roles
+For: Both of you
+Due: No due date
+May repeat: Pick the first roles to hire
+
+Review suggestions:
+https://app.example.com/coaching-sessions/1?tab=actions&review=suggestions
+
+You can turn these emails off in Settings, Notifications.
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy
