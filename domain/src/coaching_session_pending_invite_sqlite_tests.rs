@@ -121,10 +121,11 @@ async fn an_invite_released_max_attempts_times_is_given_up() {
             );
         }
 
-        assert_eq!(
-            outcomes,
-            [Released::Retrying, Released::Retrying, Released::GaveUp]
-        );
+        let expected: Vec<_> = (1..MAX_ATTEMPTS)
+            .map(|_| Released::Retrying)
+            .chain([Released::GaveUp])
+            .collect();
+        assert_eq!(outcomes, expected);
         assert_eq!(owed(&db).await, Vec::new());
     })
     .await;

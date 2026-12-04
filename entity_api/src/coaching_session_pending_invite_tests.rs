@@ -1,35 +1,9 @@
-use chrono::{NaiveDate, NaiveDateTime};
-use sea_orm::{DatabaseBackend, DatabaseConnection, MockDatabase, MockExecResult};
+use sea_orm::{DatabaseBackend, MockDatabase};
 
 use super::{claim, complete, release, Claimed, Model, Target};
-use crate::coaching_session_pending_reschedule::Released;
+use crate::lease::Released;
+use crate::test_sql::{at_noon, sql, writing};
 use crate::Id;
-
-fn at_noon() -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(2026, 12, 1)
-        .and_then(|day| day.and_hms_opt(12, 0, 0))
-        .expect("valid test time")
-}
-
-/// A Postgres mock answering each of `writes` statements with one row affected.
-fn writing(writes: usize) -> DatabaseConnection {
-    MockDatabase::new(DatabaseBackend::Postgres)
-        .append_exec_results((0..writes).map(|_| MockExecResult {
-            last_insert_id: 0,
-            rows_affected: 1,
-        }))
-        .into_connection()
-}
-
-/// The SQL text of every statement `db` ran, one per line, without bound values.
-fn sql(db: DatabaseConnection) -> String {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| transaction.statements())
-        .map(|statement| statement.sql.clone())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 fn claimed() -> Claimed {
     Claimed {
@@ -55,7 +29,7 @@ async fn claim_sql_is_unchanged() {
 
 #[tokio::test]
 async fn complete_sql_is_unchanged() {
-    let db = writing(1);
+    let db = writing(&[1]);
 
     assert!(complete(&db, &claimed()).await.expect("the row completes"));
 
@@ -65,7 +39,7 @@ async fn complete_sql_is_unchanged() {
 /// Both statements: the release holds, so the give-up runs.
 #[tokio::test]
 async fn release_sql_is_unchanged() {
-    let db = writing(2);
+    let db = writing(&[1, 1]);
 
     let released = release(&db, &claimed()).await.expect("the row is released");
     assert_eq!(released, Released::GaveUp);

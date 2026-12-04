@@ -18,6 +18,9 @@ use crate::lease::{self, Leased};
 use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_pending_reschedules::Model;
+pub use crate::lease::Released;
+
+// Pending invites share these.
 
 /// Retries allowed before a failing send is given up.
 pub const MAX_ATTEMPTS: i16 = 3;
@@ -70,14 +73,6 @@ pub enum Recorded {
 pub enum Completed {
     Settled,
     StillPending,
-    Superseded,
-}
-
-/// What a failed send left behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Released {
-    Retrying,
-    GaveUp,
     Superseded,
 }
 
@@ -150,8 +145,8 @@ pub async fn claim_due(
             .add(due(now, timing))
             .add(claimable(now, timing.lease)),
         &[(Column::UnannouncedSince, Order::Asc)],
+        claim_id,
         vec![
-            (Column::ClaimId, Expr::value(claim_id)),
             (Column::ClaimedAt, Expr::value(now)),
             (Column::UpdatedAt, Expr::value(Utc::now())),
         ],

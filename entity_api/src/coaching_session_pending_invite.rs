@@ -14,9 +14,9 @@ use sea_orm::{
 };
 
 use crate::coaching_session_pending_invites::{ActiveModel, Column, Entity};
-use crate::coaching_session_pending_reschedule::{Released, LEASE, MAX_ATTEMPTS};
+use crate::coaching_session_pending_reschedule::{LEASE, MAX_ATTEMPTS};
 use crate::error::Error;
-use crate::lease::{self, Leased};
+use crate::lease::{self, Leased, Released};
 use crate::Id;
 
 pub use crate::coaching_session_pending_invites::Model;
@@ -114,8 +114,8 @@ pub async fn claim(
         db,
         claimable(now),
         &[(Column::CreatedAt, Order::Asc)],
+        claim_id,
         vec![
-            (Column::ClaimId, Expr::value(claim_id)),
             (Column::ClaimedAt, Expr::value(now)),
             (Column::UpdatedAt, Expr::value(Utc::now())),
         ],
