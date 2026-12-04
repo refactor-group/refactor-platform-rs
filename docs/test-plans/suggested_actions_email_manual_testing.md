@@ -24,7 +24,9 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
   `subject_key` `user/{their id}`. The effect row is deleted in the same transaction.
 - A session claimed before gets no email; the effect row is still deleted.
 - The claim is kept even when nobody receives a copy.
-- Each copy lists every suggestion of the analysis, oldest first: its text, `For:` (You, the
+- Each copy lists the analysis's suggestions still waiting for review (pending, with no
+  created action), oldest first, and its subject counts only those. When none are left, no
+  email is written and the claim is kept. Each item shows its text, `For:` (You, the
   other participant's full name, Both of you, or No one yet), `Due:` (the date in the
   recipient's own zone, or the spoken deadline in quotes, or No due date) and, for a flagged
   duplicate, `May repeat:` with the existing action's text. Its one button opens

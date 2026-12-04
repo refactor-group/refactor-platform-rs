@@ -10,7 +10,7 @@ use service::config::Config;
 
 use super::effect::{Completed, Effect, PendingEffect};
 use super::review::read_proposal;
-use super::{find_by_analysis, Actions, Model, Suggestible, Target};
+use super::{find_pending_by_analysis, Actions, Model, Suggestible, Target};
 use crate::coaching_session_suggested_actions_email::claim;
 use crate::emails::{can_compose, SuggestedAction, SuggestedActionsNotice};
 use crate::error::Error;
@@ -69,6 +69,7 @@ impl Effect for SuggestedActions {
             return Ok(());
         }
         let actions = listed(txn, &session, pending.transcript_analysis_id).await?;
+        // Keeps the claim: a later recording must not send a first summary.
         if actions.is_empty() {
             return Ok(());
         }
@@ -79,14 +80,15 @@ impl Effect for SuggestedActions {
     }
 }
 
-/// The actions analysis `transcript_analysis_id` suggested from `session`, oldest first. An
-/// unreadable proposal is logged and left out, since no retry can read it.
+/// The actions analysis `transcript_analysis_id` suggested from `session` that still wait for
+/// review, oldest first. An unreadable proposal is logged and left out, since no retry can
+/// read it.
 async fn listed(
     txn: &DatabaseTransaction,
     session: &coaching_sessions::Model,
     transcript_analysis_id: Id,
 ) -> Result<Vec<SuggestedAction>, Error> {
-    let suggestions = find_by_analysis(txn, transcript_analysis_id).await?;
+    let suggestions = find_pending_by_analysis(txn, transcript_analysis_id).await?;
     let existing = duplicated_texts(txn, session, &suggestions).await?;
     Ok(suggestions
         .iter()

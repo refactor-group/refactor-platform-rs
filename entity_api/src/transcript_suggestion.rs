@@ -5,8 +5,8 @@ use entity::transcript_suggestion_target::Target;
 use entity::Id;
 use log::debug;
 use sea_orm::{
-    entity::prelude::*, ActiveValue::Set, ColumnTrait, ConnectionTrait, Order, QueryOrder,
-    QuerySelect,
+    entity::prelude::*, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, Order,
+    QueryOrder, QuerySelect,
 };
 
 use super::error::{EntityApiErrorKind, Error};
@@ -40,13 +40,15 @@ pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: Id) -> Result<Model, Err
     })
 }
 
-/// Every suggestion transcript analysis `transcript_analysis_id` stored, oldest first.
-pub async fn find_by_analysis<C: ConnectionTrait>(
+/// The suggestions transcript analysis `transcript_analysis_id` stored that still wait for
+/// review, oldest first.
+pub async fn find_pending_by_analysis<C: ConnectionTrait>(
     db: &C,
     transcript_analysis_id: Id,
 ) -> Result<Vec<Model>, Error> {
     Ok(Entity::find()
         .filter(Column::TranscriptAnalysisId.eq(transcript_analysis_id))
+        .filter(in_status(Status::Pending))
         .order_by(Column::CreatedAt, Order::Asc)
         .order_by(Column::Id, Order::Asc)
         .all(db)
@@ -64,21 +66,24 @@ pub async fn find_by_session<C: ConnectionTrait>(
     status: Status,
     limit: u64,
 ) -> Result<Vec<Model>, Error> {
-    let query = Entity::find()
+    Ok(Entity::find()
         .filter(Column::CoachingSessionId.eq(coaching_session_id))
         .filter(Column::Target.eq(target))
-        .filter(Column::Status.eq(status));
-    let query = match status {
-        Status::Accepted => query,
-        Status::Pending | Status::Dismissed => query.filter(Column::CreatedEntityId.is_null()),
-    };
-
-    Ok(query
+        .filter(in_status(status))
         .order_by(Column::CreatedAt, Order::Asc)
         .order_by(Column::Id, Order::Asc)
         .limit(limit)
         .all(db)
         .await?)
+}
+
+/// Suggestions in `status`, where one that already created an entity counts as accepted.
+fn in_status(status: Status) -> Condition {
+    let condition = Condition::all().add(Column::Status.eq(status));
+    match status {
+        Status::Accepted => condition,
+        Status::Pending | Status::Dismissed => condition.add(Column::CreatedEntityId.is_null()),
+    }
 }
 
 /// Moves a suggestion `from` one status `to` another in one conditional UPDATE.

@@ -19,7 +19,9 @@ use crate::test_utils::sqlite::{
     within_time_limit,
 };
 use crate::transcript_analysis::create_pending;
-use crate::transcript_suggestion::{create_batch, ActionProposal, ActiveModel, Status};
+use crate::transcript_suggestion::{
+    create_batch, transition, ActionProposal, ActiveModel, CreatedEntityType, Status,
+};
 use crate::user_notification_settings::{upsert, Changes};
 
 /// A coach in New York and a coachee in London, both members, with a session and its
@@ -324,6 +326,34 @@ impl Seeded {
             .is_some()
     }
 
+    /// Resolves the suggestion whose body is `body` to `to`, as the coach.
+    async fn resolve(&self, body: &str, to: Status) {
+        let rows = entity::transcript_suggestion::Entity::find()
+            .all(&self.db)
+            .await
+            .expect("the suggestions read");
+        let suggestion = rows
+            .iter()
+            .find(|row| {
+                read_proposal(row)
+                    .is_ok_and(|proposal| proposal.action.action.body.as_deref() == Some(body))
+            })
+            .expect("the suggestion is stored");
+        let created = (to == Status::Accepted).then(|| (CreatedEntityType::Action, Id::new_v4()));
+        transition(
+            &self.db,
+            suggestion.id,
+            Status::Pending,
+            to,
+            self.coach,
+            created,
+            Utc::now().fixed_offset(),
+        )
+        .await
+        .expect("the suggestion moves")
+        .expect("the suggestion was pending");
+    }
+
     async fn opt_out(&self, user_id: Id) {
         upsert(
             &self.db,
@@ -366,6 +396,59 @@ async fn each_participant_gets_one_copy_in_their_own_conversation() -> Result<()
                 .all(|body| text.contains(body)),
             "{text}"
         );
+        assert!(seeded.is_claimed().await);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_suggestions_still_waiting_for_review_are_listed() -> Result<(), Error> {
+    within_time_limit(async {
+        let seeded = seed().await;
+        let pending = seeded.three().await;
+        seeded.resolve("Suggestion 1", Status::Accepted).await;
+        seeded.resolve("Suggestion 3", Status::Dismissed).await;
+
+        seeded.run(&pending).await?;
+
+        let (_, _, _, email) = seeded
+            .written()
+            .await
+            .into_iter()
+            .find(|(_, _, to, _)| *to == seeded.coach)
+            .expect("a copy was written to the coach");
+        assert!(
+            email.subject.starts_with("1 suggested action from"),
+            "{}",
+            email.subject
+        );
+        assert!(email.text.contains("Suggestion 2"), "{}", email.text);
+        assert!(
+            ["Suggestion 1", "Suggestion 3"]
+                .iter()
+                .all(|body| !email.text.contains(body)),
+            "{}",
+            email.text
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn with_every_suggestion_resolved_nothing_is_sent_but_the_session_is_claimed(
+) -> Result<(), Error> {
+    within_time_limit(async {
+        let seeded = seed().await;
+        let pending = seeded.three().await;
+        seeded.resolve("Suggestion 1", Status::Accepted).await;
+        seeded.resolve("Suggestion 2", Status::Dismissed).await;
+        seeded.resolve("Suggestion 3", Status::Accepted).await;
+
+        seeded.run(&pending).await?;
+
+        assert!(seeded.written().await.is_empty());
         assert!(seeded.is_claimed().await);
         Ok(())
     })
