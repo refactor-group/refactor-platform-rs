@@ -139,6 +139,8 @@ use utoipa_rapidoc::RapiDoc;
             password_reset_controller::validate,
             password_reset_controller::complete,
             user::password_controller::update_password,
+            user::notification_settings_controller::read,
+            user::notification_settings_controller::update,
             user::organization_controller::index,
             user::action_controller::index,
             user::coaching_relationships_controller::index,
@@ -166,6 +168,7 @@ use utoipa_rapidoc::RapiDoc;
                 crate::controller::password_reset_controller::ValidateParams,
                 crate::controller::password_reset_controller::ValidateResponse,
                 crate::controller::user::coaching_session_controller::CountsResponse,
+                crate::controller::user::notification_settings_controller::SettingsResponse,
                 crate::params::action::SortField,
                 crate::params::agreement::SortField,
                 crate::params::coaching_relationship::CreateParams,
@@ -188,6 +191,7 @@ use utoipa_rapidoc::RapiDoc;
                 crate::params::user::PasswordResetCompleteParams,
                 crate::params::user::PasswordResetRequestParams,
                 crate::params::user::goal::SortField,
+                crate::params::user::notification_settings::UpdateParams,
                 domain::action::ActionWithAssignees,
                 domain::actions::Model,
                 domain::agreements::Model,
@@ -604,6 +608,11 @@ pub fn user_routes(app_state: AppState) -> Router {
         .route(
             "/users/:user_id",
             get(user_controller::read).put(user_controller::update),
+        )
+        .route(
+            "/users/:user_id/notification_settings",
+            get(user::notification_settings_controller::read)
+                .put(user::notification_settings_controller::update),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
