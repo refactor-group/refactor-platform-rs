@@ -824,7 +824,7 @@ async fn duplicates_of(
         .collect())
 }
 
-fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
+pub(super) fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
     serde_json::from_value(suggestion.proposal.clone()).map_err(|e| {
         internal(format!(
             "Suggestion {} has an unreadable proposal: {e}",

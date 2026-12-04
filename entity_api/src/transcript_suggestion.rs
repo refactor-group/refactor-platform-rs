@@ -40,6 +40,19 @@ pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: Id) -> Result<Model, Err
     })
 }
 
+/// Every suggestion transcript analysis `transcript_analysis_id` stored, oldest first.
+pub async fn find_by_analysis<C: ConnectionTrait>(
+    db: &C,
+    transcript_analysis_id: Id,
+) -> Result<Vec<Model>, Error> {
+    Ok(Entity::find()
+        .filter(Column::TranscriptAnalysisId.eq(transcript_analysis_id))
+        .order_by(Column::CreatedAt, Order::Asc)
+        .order_by(Column::Id, Order::Asc)
+        .all(db)
+        .await?)
+}
+
 /// Suggestions of a session, target and status, oldest first, at most `limit`.
 ///
 /// A suggestion that already created an entity counts as accepted, so it is never listed as

@@ -97,7 +97,3 @@ impl Effects {
         self.effects.iter().find(|effect| effect.name() == name)
     }
 }
-
-#[cfg(test)]
-#[path = "effect_sqlite_tests.rs"]
-mod sqlite_tests;

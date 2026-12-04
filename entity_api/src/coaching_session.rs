@@ -13,7 +13,7 @@ use entity::{
     coaching_sessions::{self, ActiveModel, Column, Entity, Model, Relation},
     goals,
     meeting_provider::Provider,
-    organizations, users, Id,
+    organizations, transcript_analysis, transcription, users, Id,
 };
 use log::debug;
 use sea_orm::{
@@ -224,6 +224,33 @@ pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Erro
         source: None,
         error_kind: EntityApiErrorKind::RecordNotFound,
     })
+}
+
+/// The session transcript analysis `id` read, or `None` when either is gone.
+pub async fn find_by_transcript_analysis_id(
+    db: &impl ConnectionTrait,
+    id: Id,
+) -> Result<Option<Model>, Error> {
+    let analysed = Query::select()
+        .column((
+            transcription::Entity,
+            transcription::Column::CoachingSessionId,
+        ))
+        .from(transcription::Entity)
+        .inner_join(
+            transcript_analysis::Entity,
+            Expr::col((
+                transcript_analysis::Entity,
+                transcript_analysis::Column::TranscriptionId,
+            ))
+            .equals((transcription::Entity, transcription::Column::Id)),
+        )
+        .and_where(Expr::col((transcript_analysis::Entity, transcript_analysis::Column::Id)).eq(id))
+        .to_owned();
+    Ok(Entity::find()
+        .filter(Column::Id.in_subquery(analysed))
+        .one(db)
+        .await?)
 }
 
 /// Reads a session and locks its row until the transaction ends.
