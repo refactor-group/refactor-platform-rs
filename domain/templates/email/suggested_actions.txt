@@ -3,9 +3,7 @@
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-From {% if let Some(title) = email.title %}{{ title }}, {% endif %}your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.date }}.
-
-These were suggested from your conversation, and none becomes an action until one of you accepts it. Review each one, fix anything misheard, then accept or dismiss it.
+We suggested {{ email.action_count() }} from {% if let Some(title) = email.title %}{{ title }}, {% endif %}your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.date }}. Review each one, fix anything misheard, then accept or dismiss it. Nothing becomes an action until one of you accepts it.
 {% for item in email.items %}
 Action: {{ item.body }}
 For: {% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}

@@ -6,8 +6,7 @@
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-<p>From {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.date }}.</p>
-<p>These were suggested from your conversation, and none becomes an action until one of you accepts it. Review each one, fix anything misheard, then accept or dismiss it.</p>
+<p>We suggested {{ email.action_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.date }}. Review each one, fix anything misheard, then accept or dismiss it. Nothing becomes an action until one of you accepts it.</p>
 {% for item in email.items -%}
 {% call m::details() -%}
 {% call m::row("Action") %}{{ item.body }}{% endcall %}

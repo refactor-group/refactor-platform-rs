@@ -54,6 +54,16 @@ templates!(
     "email/suggested_actions.txt"
 );
 
+impl SuggestedActions {
+    /// How many actions were suggested, as the copy says it: "1 action", "3 actions".
+    pub fn action_count(&self) -> String {
+        match self.items.len() {
+            1 => "1 action".to_string(),
+            count => format!("{count} actions"),
+        }
+    }
+}
+
 impl Email for SuggestedActions {
     const KIND: &'static str = "suggested_actions";
 
