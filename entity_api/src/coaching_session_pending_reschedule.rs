@@ -6,7 +6,7 @@
 //! comes from the caller; only `created_at` and `updated_at` read the clock.
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query, SimpleExpr};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
     QueryFilter,
@@ -216,47 +216,46 @@ pub async fn complete(
     })
 }
 
-/// Hands a claimed row back after a failed send, giving up after `MAX_ATTEMPTS`.
+/// Drops a claimed row on its last attempt, or hands it back with the failure counted.
 pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Released, Error> {
+    let held = || lease::held::<Entity>(claimed.coaching_session_id, claimed.claim_id);
+    // Decided while the claim still holds the row, so no other sweep can take it in between.
+    let given_up = Entity::delete_many()
+        .filter(held())
+        .filter(charged(claimed.revision).gte(MAX_ATTEMPTS))
+        .exec(db)
+        .await?;
+    if given_up.rows_affected > 0 {
+        return Ok(Released::GaveUp);
+    }
+
     let released = Entity::update_many()
         .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
         .col_expr(
             Column::ClaimedAt,
             Expr::value(Option::<NaiveDateTime>::None),
         )
-        // A change made during the send is not charged for the send's failure.
-        .col_expr(
-            Column::Attempts,
-            Expr::case(
-                Column::Revision.eq(claimed.revision),
-                Expr::col(Column::Attempts).add(1),
-            )
-            .finally(Expr::col(Column::Attempts))
-            .into(),
-        )
+        .col_expr(Column::Attempts, charged(claimed.revision))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(lease::held::<Entity>(
-            claimed.coaching_session_id,
-            claimed.claim_id,
-        ))
-        .exec(db)
-        .await?;
-    if released.rows_affected == 0 {
-        return Ok(Released::Superseded);
-    }
-
-    let given_up = Entity::delete_many()
-        .filter(Column::CoachingSessionId.eq(claimed.coaching_session_id))
-        .filter(Column::ClaimId.is_null())
-        .filter(Column::Attempts.gte(MAX_ATTEMPTS))
+        .filter(held())
         .exec(db)
         .await?;
 
-    Ok(if given_up.rows_affected > 0 {
-        Released::GaveUp
-    } else {
+    Ok(if released.rows_affected > 0 {
         Released::Retrying
+    } else {
+        Released::Superseded
     })
+}
+
+/// Attempts after a failed send of `revision`; a change made during the send is not charged.
+fn charged(revision: i32) -> SimpleExpr {
+    Expr::case(
+        Column::Revision.eq(revision),
+        Expr::col(Column::Attempts).add(1),
+    )
+    .finally(Expr::col(Column::Attempts))
+    .into()
 }
 
 /// Drops the session's pending change, if any.

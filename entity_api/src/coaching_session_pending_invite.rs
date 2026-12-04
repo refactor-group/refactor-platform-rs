@@ -151,8 +151,18 @@ pub async fn complete(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<bo
     Ok(deleted.rows_affected > 0)
 }
 
-/// Hands a claimed row back after a failed write, giving up after `MAX_ATTEMPTS`.
+/// Drops a claimed row on its last attempt, or hands it back with the failure counted.
 pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Released, Error> {
+    // Decided while the claim still holds the row, so no other sweep can take it in between.
+    let given_up = Entity::delete_many()
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
+        .filter(Expr::col(Column::Attempts).add(1).gte(MAX_ATTEMPTS))
+        .exec(db)
+        .await?;
+    if given_up.rows_affected > 0 {
+        return Ok(Released::GaveUp);
+    }
+
     let released = Entity::update_many()
         .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
         .col_expr(
@@ -164,21 +174,11 @@ pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Rel
         .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
-    if released.rows_affected == 0 {
-        return Ok(Released::Superseded);
-    }
 
-    let given_up = Entity::delete_many()
-        .filter(Column::Id.eq(claimed.id))
-        .filter(Column::ClaimId.is_null())
-        .filter(Column::Attempts.gte(MAX_ATTEMPTS))
-        .exec(db)
-        .await?;
-
-    Ok(if given_up.rows_affected > 0 {
-        Released::GaveUp
-    } else {
+    Ok(if released.rows_affected > 0 {
         Released::Retrying
+    } else {
+        Released::Superseded
     })
 }
 

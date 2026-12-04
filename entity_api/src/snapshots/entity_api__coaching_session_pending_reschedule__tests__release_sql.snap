@@ -2,5 +2,5 @@
 source: entity_api/src/coaching_session_pending_reschedule_tests.rs
 expression: sql(db)
 ---
+DELETE FROM "refactor_platform"."coaching_session_pending_reschedules" WHERE "coaching_session_pending_reschedules"."coaching_session_id" = $1 AND "coaching_session_pending_reschedules"."claim_id" = $2 AND (CASE WHEN ("coaching_session_pending_reschedules"."revision" = $3) THEN "attempts" + $4 ELSE "attempts" END) >= $5
 UPDATE "refactor_platform"."coaching_session_pending_reschedules" SET "claim_id" = $1, "claimed_at" = $2, "attempts" = (CASE WHEN ("coaching_session_pending_reschedules"."revision" = $3) THEN "attempts" + $4 ELSE "attempts" END), "updated_at" = $5 WHERE "coaching_session_pending_reschedules"."coaching_session_id" = $6 AND "coaching_session_pending_reschedules"."claim_id" = $7
-DELETE FROM "refactor_platform"."coaching_session_pending_reschedules" WHERE "coaching_session_pending_reschedules"."coaching_session_id" = $1 AND "coaching_session_pending_reschedules"."claim_id" IS NULL AND "coaching_session_pending_reschedules"."attempts" >= $2

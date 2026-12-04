@@ -49,13 +49,13 @@ async fn complete_sql_is_unchanged() {
     insta::assert_snapshot!("complete_sql", sql(db));
 }
 
-/// Both statements: the release holds, so the give-up runs.
+/// Both statements: the give-up misses, so the release runs.
 #[tokio::test]
 async fn release_sql_is_unchanged() {
-    let db = writing(&[1, 1]);
+    let db = writing(&[0, 1]);
 
     let released = release(&db, &claimed()).await.expect("the row is released");
-    assert_eq!(released, Released::GaveUp);
+    assert_eq!(released, Released::Retrying);
 
     insta::assert_snapshot!("release_sql", sql(db));
 }
