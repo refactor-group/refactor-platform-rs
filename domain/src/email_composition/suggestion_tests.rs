@@ -118,12 +118,12 @@ fn only_a_flagged_duplicate_names_the_action_it_may_repeat() {
         });
 
         assert_eq!(
-            html.contains(">Possible duplicate of<"),
+            html.contains(">Possible duplicate of other action<"),
             duplicate_of.is_some(),
             "{html}"
         );
         assert_eq!(
-            text.contains("Possible duplicate of: Pick the first roles to hire"),
+            text.contains("Possible duplicate of other action: Pick the first roles to hire"),
             duplicate_of.is_some(),
             "{text}"
         );
