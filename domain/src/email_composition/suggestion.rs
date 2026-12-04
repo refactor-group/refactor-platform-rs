@@ -63,6 +63,14 @@ impl SuggestedActions {
         }
     }
 
+    /// What to do with the suggestions, worded for one or several.
+    pub fn review_note(&self) -> &'static str {
+        match self.items.len() {
+            1 => "Review it, edit anything misinterpreted, then accept or dismiss it.",
+            _ => "Review each one, edit anything misinterpreted, then accept or dismiss it.",
+        }
+    }
+
     /// That nothing is assigned until accepted, worded for one suggestion or several.
     pub fn acceptance_note(&self) -> String {
         let other = &self.parties.other.first_name;

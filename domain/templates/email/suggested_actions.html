@@ -6,7 +6,7 @@
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-<p>Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}the {{ email.parties.session_label }} you just finished with <strong>{{ email.parties.other.full_name }}</strong>. Review each one, edit anything misinterpreted, then accept or dismiss it. {{ email.acceptance_note() }}</p>
+<p>Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}the {{ email.parties.session_label }} you just finished with <strong>{{ email.parties.other.full_name }}</strong>. {{ email.review_note() }} {{ email.acceptance_note() }}</p>
 {% for item in email.items -%}
 {% call m::suggestion() -%}
 {% call m::row("Action") %}{{ item.body }}{% endcall %}
