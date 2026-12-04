@@ -1,11 +1,12 @@
-use crate::extractors::{compare_api_version::CompareApiVersion, user_self_access::UserSelfAccess};
-use crate::params::user::notification_settings::UpdateParams;
-use crate::{controller::ApiResponse, AppState, Error};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use domain::user_notification_settings as NotificationSettingsApi;
 use serde::Serialize;
 use service::config::ApiVersion;
 use utoipa::ToSchema;
+
+use crate::extractors::{compare_api_version::CompareApiVersion, user_self_access::UserSelfAccess};
+use crate::params::user::notification_settings::UpdateParams;
+use crate::{controller::ApiResponse, AppState, Error};
 
 /// A user's notification settings, returned under `ApiResponse::data`.
 ///
