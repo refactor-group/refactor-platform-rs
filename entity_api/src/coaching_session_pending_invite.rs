@@ -202,3 +202,7 @@ fn held(claimed: &Claimed) -> Condition {
         .add(Column::Id.eq(claimed.id))
         .add(Column::ClaimId.eq(claimed.claim_id))
 }
+
+#[cfg(all(test, feature = "mock"))]
+#[path = "coaching_session_pending_invite_tests.rs"]
+mod tests;

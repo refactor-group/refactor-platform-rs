@@ -1,0 +1,6 @@
+---
+source: entity_api/src/coaching_session_pending_reschedule_tests.rs
+expression: sql(db)
+---
+DELETE FROM "refactor_platform"."coaching_session_pending_reschedules" WHERE "coaching_session_pending_reschedules"."coaching_session_id" = $1 AND "coaching_session_pending_reschedules"."claim_id" = $2 AND "coaching_session_pending_reschedules"."revision" = $3
+UPDATE "refactor_platform"."coaching_session_pending_reschedules" SET "announced_date" = $1, "announced_duration_minutes" = $2, "claim_id" = $3, "claimed_at" = $4, "unannounced_since" = "claimed_at", "attempts" = $5, "updated_at" = $6 WHERE "coaching_session_pending_reschedules"."coaching_session_id" = $7 AND "coaching_session_pending_reschedules"."claim_id" = $8

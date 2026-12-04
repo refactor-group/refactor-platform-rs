@@ -1,0 +1,5 @@
+---
+source: entity_api/src/email_outbox_tests.rs
+expression: sql(db)
+---
+UPDATE "refactor_platform"."email_outbox" SET "claim_id" = $1, "lease_until" = $2, "state" = $3, "request" = $4, "finished_at" = $5, "updated_at" = $6 WHERE "email_outbox"."id" = $7 AND "email_outbox"."claim_id" = $8
