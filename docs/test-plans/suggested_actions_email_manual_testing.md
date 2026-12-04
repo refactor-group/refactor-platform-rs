@@ -290,8 +290,8 @@ ALTER TABLE refactor_platform.email_outbox
 ```
 
 - **Expect** the effect row still `pending` with `attempts` 1, `last_error` an error kind
-  only (for example `domain error: Internal(Entity(...))`, never email text), `not_before` in
-  the future and `claim_id` null; no claim row and no outbox rows.
+  only (for example `domain error: internal/entity/service_unavailable`, never email text),
+  `not_before` in the future and `claim_id` null; no claim row and no outbox rows.
 - **Expect** a WARN line `[transcript-analysis-effects] suggested_actions <id> attempt 1 will
   be retried`.
 

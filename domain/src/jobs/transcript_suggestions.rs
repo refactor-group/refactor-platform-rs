@@ -197,7 +197,7 @@ fn failure_message(error: &RunError) -> String {
     match error {
         RunError::Provider(e) => format!("provider error: {}", provider_error_kind(e)),
         RunError::Verification(_) => "model output failed verification".to_string(),
-        RunError::Domain(e) => format!("domain error: {:?}", e.error_kind),
+        RunError::Domain(e) => format!("domain error: {}", e.error_kind.label()),
     }
 }
 

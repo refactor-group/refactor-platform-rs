@@ -27,7 +27,7 @@ use crate::transcript_suggestion::Target;
 const EFFECT: &str = "test_effect";
 
 /// What the failing effect's error leaves on the row.
-const FAILURE_KIND: &str = "domain error: Internal(Entity(ServiceUnavailable))";
+const FAILURE_KIND: &str = "domain error: internal/entity/service_unavailable";
 
 /// What a test effect does when it runs.
 #[derive(Clone, Copy)]

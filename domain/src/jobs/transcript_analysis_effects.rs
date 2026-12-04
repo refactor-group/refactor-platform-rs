@@ -78,7 +78,7 @@ impl Sweep {
             }
             Err(e) => {
                 // The kind only: an effect's message may name what it was writing.
-                let kind = format!("domain error: {:?}", e.error_kind);
+                let kind = format!("domain error: {}", e.error_kind.label());
                 if pending.attempts >= MAX_ATTEMPTS {
                     error!(
                         "[transcript-analysis-effects] {} {} failed: {kind}",
