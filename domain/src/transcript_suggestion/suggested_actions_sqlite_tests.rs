@@ -260,6 +260,7 @@ impl Seeded {
             transcript_analysis_id: analysis.id,
             effect: "suggested_actions".to_string(),
             attempts: 1,
+            created_at: now.naive_utc(),
             claim_id: Id::new_v4(),
         }
     }

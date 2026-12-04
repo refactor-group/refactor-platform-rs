@@ -35,8 +35,10 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
   `last_error` the error kind only and `not_before` pushed out by the backoff. The fifth
   failure marks the row `failed` with `finished_at` set and logs
   `[transcript-analysis-effects] suggested_actions <id> failed` at ERROR.
-- A row naming an effect this build does not know is released with backoff and its attempt
-  given back, so it is never failed.
+- A row naming an effect this build does not know is released with its attempt given back,
+  to run again after as long as it has been owed (at least 30 seconds, at most 30 minutes).
+  Once it is over 24 hours old it is marked `failed` with `last_error` `unknown effect` and
+  one ERROR line `[transcript-analysis-effects] <effect> <id> failed: unknown effect`.
 - Deleting the session cascades to its pending effects, so nothing is sent.
 - `GET /users/{user_id}/notification_settings` answers the defaults when there is no row;
   `PUT` writes only the fields it is given and answers the full settings; an unknown field
@@ -329,8 +331,20 @@ VALUES (gen_random_uuid(), :'analysis', 'manual_test_unknown', 'pending', 0, now
 ```
 
 - **Expect** a WARN line `manual_test_unknown <id> is not a known effect; released for later`,
-  the row `pending` with `attempts` 0, `last_error` `unknown effect` and `not_before` in the
-  future. Across several ticks it is never `failed`.
+  the row `pending` with `attempts` 0, `last_error` `unknown effect` and `not_before` about
+  30 seconds out.
+
+Age it past a day and make it due:
+
+```sql
+UPDATE refactor_platform.transcript_analysis_effects
+SET created_at = now() - interval '25 hours', not_before = now() AT TIME ZONE 'UTC'
+WHERE effect = 'manual_test_unknown';
+```
+
+- **Expect** within a minute: `state` `failed`, `attempts` 1, `finished_at` set, `last_error`
+  `unknown effect`, and one ERROR line
+  `[transcript-analysis-effects] manual_test_unknown <id> failed: unknown effect`.
 
 ### I. Cancelled session
 

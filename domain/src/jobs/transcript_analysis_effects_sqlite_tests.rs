@@ -264,20 +264,67 @@ async fn a_row_whose_claim_was_retaken_is_kept_and_its_writes_roll_back() {
     .await;
 }
 
+/// Asserts `at` is `wait` after a moment between `before` and `after`.
+fn assert_waits(
+    at: NaiveDateTime,
+    wait: TimeDelta,
+    (before, after): (NaiveDateTime, NaiveDateTime),
+) {
+    assert!(
+        (before + wait..=after + wait).contains(&at),
+        "{at} is not {wait} after a moment in {before}..={after}"
+    );
+}
+
+/// Runs the job once over a row naming an unknown effect, owed since `age` ago; returns the
+/// row and the moments the run started and ended.
+async fn run_unknown(age: TimeDelta) -> (Model, (NaiveDateTime, NaiveDateTime)) {
+    let h = harness().await;
+    h.owe("retired_effect", now() - age).await;
+    let before = now();
+
+    assert_eq!(run_once(&h.job(Behavior::Succeed), &h.ctx).await, (0, 1));
+
+    let after = now();
+    assert!(h.runs().is_empty());
+    let [row] = h.rows().await.try_into().expect("the row is kept");
+    (row, (before, after))
+}
+
 #[tokio::test]
-async fn an_unknown_effect_is_released_without_spending_an_attempt() {
+async fn a_fresh_unknown_effect_is_released_for_the_base_wait_without_spending_an_attempt() {
     within_time_limit(async {
-        let h = harness().await;
-        h.owe("retired_effect", now()).await;
-        let before = now();
+        let (row, run) = run_unknown(TimeDelta::zero()).await;
 
-        assert_eq!(run_once(&h.job(Behavior::Succeed), &h.ctx).await, (0, 1));
-
-        assert!(h.runs().is_empty());
-        let [row] = h.rows().await.try_into().expect("the row is kept");
         assert_eq!(row.state, State::Pending, "released, not failed");
         assert_eq!(row.attempts, 0);
-        assert!(row.not_before > before, "the retry waits out a backoff");
+        assert_waits(row.not_before, TimeDelta::seconds(30), run);
+        assert_eq!(row.last_error.as_deref(), Some(UNKNOWN_EFFECT));
+        assert_eq!(row.claim_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unknown_effect_owed_for_hours_waits_the_longest_backoff() {
+    within_time_limit(async {
+        let (row, run) = run_unknown(TimeDelta::hours(2)).await;
+
+        assert_eq!(row.state, State::Pending);
+        assert_eq!(row.attempts, 0);
+        assert_waits(row.not_before, TimeDelta::minutes(30), run);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unknown_effect_owed_for_over_a_day_is_failed() {
+    within_time_limit(async {
+        let (row, _) = run_unknown(TimeDelta::hours(25)).await;
+
+        assert_eq!(row.state, State::Failed);
+        assert!(row.finished_at.is_some());
+        assert_eq!(row.last_error.as_deref(), Some(UNKNOWN_EFFECT));
         assert_eq!(row.claim_id, None);
     })
     .await;

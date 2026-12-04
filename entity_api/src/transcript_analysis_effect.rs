@@ -36,6 +36,8 @@ pub struct Claimed {
     pub effect: String,
     /// Attempts including this one.
     pub attempts: i16,
+    /// When the row was written, naive UTC.
+    pub created_at: NaiveDateTime,
     pub claim_id: Id,
 }
 
@@ -105,6 +107,7 @@ pub async fn claim(
             transcript_analysis_id: row.transcript_analysis_id,
             effect: row.effect,
             attempts: row.attempts,
+            created_at: row.created_at.naive_utc(),
             claim_id,
         })
         .collect())

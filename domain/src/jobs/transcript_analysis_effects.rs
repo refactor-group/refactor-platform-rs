@@ -41,6 +41,9 @@ const FAILED_RETENTION: TimeDelta = TimeDelta::days(90);
 /// Stored on a row whose effect this build does not know.
 const UNKNOWN_EFFECT: &str = "unknown effect";
 
+/// Age past which a row naming an unknown effect is failed, so it is purged and alerts.
+const UNKNOWN_EFFECT_MAX_AGE: TimeDelta = TimeDelta::hours(24);
+
 /// Runs due effects with the registered [`Effects`].
 pub struct Sweep {
     effects: Arc<Effects>,
@@ -59,12 +62,7 @@ impl Sweep {
     /// Runs and settles one claimed row; true when its effect ran and the row completed.
     async fn settle(&self, db: &DatabaseConnection, pending: &PendingEffect) -> bool {
         let Some(effect) = self.effects.find(&pending.effect) else {
-            // Likely a rollback past the build that added it; it runs once that build is back.
-            warn!(
-                "[transcript-analysis-effects] {} {} is not a known effect; released for later",
-                pending.effect, pending.id
-            );
-            self.retry(db, pending, UNKNOWN_EFFECT, true).await;
+            self.set_aside_unknown(db, pending).await;
             return false;
         };
         match attempt(db, effect.as_ref(), pending).await {
@@ -97,34 +95,52 @@ impl Sweep {
                         "[transcript-analysis-effects] {} {} attempt {} will be retried: {kind}",
                         pending.effect, pending.id, pending.attempts
                     );
-                    self.retry(db, pending, &kind, false).await;
+                    let wait = self.policy.backoff(pending.attempts, None);
+                    release_after(db, pending, wait, &kind, false).await;
                 }
                 false
             }
         }
     }
 
-    /// Releases a held row for a later attempt after the policy's backoff.
-    async fn retry(
-        &self,
-        db: &DatabaseConnection,
-        pending: &PendingEffect,
-        error: &str,
-        give_back_attempt: bool,
-    ) {
+    /// Fails a row naming an unknown effect once it is a day old; until then releases it
+    /// without spending an attempt, waiting as long as it has been owed, within the policy.
+    async fn set_aside_unknown(&self, db: &DatabaseConnection, pending: &PendingEffect) {
         let now = Utc::now().naive_utc();
-        let not_before = now + self.policy.backoff(pending.attempts, None);
-        let released = transcript_analysis_effect::release(
-            db,
-            pending,
-            now,
-            not_before,
-            error,
-            give_back_attempt,
-        )
-        .await;
-        log_unrecorded(pending, "release", released);
+        let age = now - pending.created_at;
+        if age > UNKNOWN_EFFECT_MAX_AGE {
+            error!(
+                "[transcript-analysis-effects] {} {} failed: {UNKNOWN_EFFECT}",
+                pending.effect, pending.id
+            );
+            let failed = transcript_analysis_effect::fail(db, pending, now, UNKNOWN_EFFECT).await;
+            log_unrecorded(pending, "failure", failed);
+            return;
+        }
+        // Likely a rollback past the build that added it; it runs once that build is back.
+        warn!(
+            "[transcript-analysis-effects] {} {} is not a known effect; released for later",
+            pending.effect, pending.id
+        );
+        let wait = age.clamp(self.policy.base, self.policy.cap);
+        release_after(db, pending, wait, UNKNOWN_EFFECT, true).await;
     }
+}
+
+/// Releases a held row for a later attempt after `wait`, giving back its attempt when
+/// `give_back_attempt`.
+async fn release_after(
+    db: &DatabaseConnection,
+    pending: &PendingEffect,
+    wait: TimeDelta,
+    error: &str,
+    give_back_attempt: bool,
+) {
+    let now = Utc::now().naive_utc();
+    let released =
+        transcript_analysis_effect::release(db, pending, now, now + wait, error, give_back_attempt)
+            .await;
+    log_unrecorded(pending, "release", released);
 }
 
 /// Runs `effect` for `pending` and completes the row in one transaction; false, with nothing
