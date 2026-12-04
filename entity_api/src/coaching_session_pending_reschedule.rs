@@ -6,14 +6,15 @@
 //! comes from the caller; only `created_at` and `updated_at` read the clock.
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, ExprTrait, LockBehavior, LockType, OnConflict, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
-    QueryFilter, QueryTrait,
+    QueryFilter,
 };
 
 use crate::coaching_session_pending_reschedules::{ActiveModel, Column, Entity};
 use crate::error::Error;
+use crate::lease::{self, Leased};
 use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_pending_reschedules::Model;
@@ -143,31 +144,20 @@ pub async fn claim_due(
     claim_id: Id,
     limit: u64,
 ) -> Result<Vec<Claimed>, Error> {
-    let eligible = Condition::all()
-        .add(due(now, timing))
-        .add(claimable(now, timing.lease));
-    let oldest = Query::select()
-        .column(Column::CoachingSessionId)
-        .from(Entity.table_ref())
-        .cond_where(eligible.clone())
-        .order_by(Column::UnannouncedSince, Order::Asc)
-        .limit(limit)
-        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .to_owned();
-    let claim = Entity::update_many()
-        .col_expr(Column::ClaimId, Expr::value(claim_id))
-        .col_expr(Column::ClaimedAt, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(Column::CoachingSessionId.in_subquery(oldest))
-        .filter(eligible)
-        .into_query()
-        .returning_all()
-        .to_owned();
-
-    let mut claimed = Entity::find()
-        .from_raw_sql(db.get_database_backend().build(&claim))
-        .all(db)
-        .await?;
+    let mut claimed = lease::claim::<Entity>(
+        db,
+        Condition::all()
+            .add(due(now, timing))
+            .add(claimable(now, timing.lease)),
+        &[(Column::UnannouncedSince, Order::Asc)],
+        vec![
+            (Column::ClaimId, Expr::value(claim_id)),
+            (Column::ClaimedAt, Expr::value(now)),
+            (Column::UpdatedAt, Expr::value(Utc::now())),
+        ],
+        limit,
+    )
+    .await?;
     claimed.sort_by_key(|row| row.unannounced_since);
 
     Ok(claimed
@@ -191,7 +181,10 @@ pub async fn complete(
     sent: Schedule,
 ) -> Result<Completed, Error> {
     let settled = Entity::delete_many()
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(
+            claimed.coaching_session_id,
+            claimed.claim_id,
+        ))
         .filter(Column::Revision.eq(claimed.revision))
         .exec(db)
         .await?;
@@ -214,7 +207,10 @@ pub async fn complete(
         .col_expr(Column::UnannouncedSince, Expr::col(Column::ClaimedAt))
         .col_expr(Column::Attempts, Expr::value(0i16))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(
+            claimed.coaching_session_id,
+            claimed.claim_id,
+        ))
         .exec(db)
         .await?;
 
@@ -244,7 +240,10 @@ pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Rel
             .into(),
         )
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(
+            claimed.coaching_session_id,
+            claimed.claim_id,
+        ))
         .exec(db)
         .await?;
     if released.rows_affected == 0 {
@@ -302,11 +301,14 @@ fn due(now: NaiveDateTime, timing: Timing) -> Condition {
         .add(Column::CoachingSessionId.in_subquery(starting_soon))
 }
 
-/// The row `claimed` names, still under its claim.
-fn held(claimed: &Claimed) -> Condition {
-    Condition::all()
-        .add(Column::CoachingSessionId.eq(claimed.coaching_session_id))
-        .add(Column::ClaimId.eq(claimed.claim_id))
+impl Leased for Entity {
+    fn id_column() -> Column {
+        Column::CoachingSessionId
+    }
+
+    fn claim_id_column() -> Column {
+        Column::ClaimId
+    }
 }
 
 #[cfg(all(test, feature = "mock"))]

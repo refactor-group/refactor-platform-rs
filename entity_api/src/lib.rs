@@ -38,6 +38,7 @@ pub mod email_outbox;
 pub mod error;
 pub mod goal;
 pub mod goal_progress;
+pub mod lease;
 pub mod magic_link_token;
 pub mod meeting_recording;
 pub mod mutate;
