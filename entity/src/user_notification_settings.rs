@@ -24,7 +24,7 @@ pub struct Model {
         relation_enum = "Users",
         from = "user_id",
         to = "id",
-        on_update = "Cascade",
+        on_update = "NoAction",
         on_delete = "Cascade"
     )]
     pub user: BelongsTo<super::users::Entity>,
@@ -33,7 +33,8 @@ pub struct Model {
 impl Model {
     /// The settings of a user who never chose any, as the migration's column defaults give them.
     ///
-    /// Not stored: the timestamps are the time of the call.
+    /// Not stored: the timestamps are the time of the call. These are the defaults every read
+    /// and write uses; changing one also needs a migration changing its column default.
     pub fn defaults(user_id: Id) -> Self {
         let now: DateTimeWithTimeZone = Utc::now().into();
         Self {
