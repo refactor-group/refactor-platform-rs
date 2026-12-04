@@ -121,6 +121,74 @@ pub enum ExternalErrorKind {
     Other(String),
 }
 
+impl DomainErrorKind {
+    /// The kind's variant path with no payload, such as `internal/entity/not_found`.
+    ///
+    /// Safe to store and log: a payload may quote what was being read or written.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Validation(_) => "validation",
+            Self::External(ExternalErrorKind::Network) => "external/network",
+            Self::External(ExternalErrorKind::OauthTokenRevoked(_)) => {
+                "external/oauth_token_revoked"
+            }
+            Self::External(ExternalErrorKind::Other(_)) => "external/other",
+            Self::Internal(InternalErrorKind::Config) => "internal/config",
+            Self::Internal(InternalErrorKind::Other(_)) => "internal/other",
+            Self::Internal(InternalErrorKind::Entity(kind)) => match kind {
+                EntityErrorKind::NotFound => "internal/entity/not_found",
+                EntityErrorKind::Invalid => "internal/entity/invalid",
+                EntityErrorKind::Unauthenticated => "internal/entity/unauthenticated",
+                EntityErrorKind::Forbidden => "internal/entity/forbidden",
+                EntityErrorKind::Conflict { .. } => "internal/entity/conflict",
+                EntityErrorKind::Unprocessable { .. } => "internal/entity/unprocessable",
+                EntityErrorKind::Gone { .. } => "internal/entity/gone",
+                EntityErrorKind::CannotLinkCompletedGoal => {
+                    "internal/entity/cannot_link_completed_goal"
+                }
+                EntityErrorKind::GoalAlreadyLinkedToSession => {
+                    "internal/entity/goal_already_linked_to_session"
+                }
+                EntityErrorKind::OrganizationNotEmpty { .. } => {
+                    "internal/entity/organization_not_empty"
+                }
+                EntityErrorKind::OrganizationNameTaken { .. } => {
+                    "internal/entity/organization_name_taken"
+                }
+                EntityErrorKind::OrganizationArchived => "internal/entity/organization_archived",
+                EntityErrorKind::UserAlreadyInOrganization { .. } => {
+                    "internal/entity/user_already_in_organization"
+                }
+                EntityErrorKind::LastOrganizationAdmin { .. } => {
+                    "internal/entity/last_organization_admin"
+                }
+                EntityErrorKind::UserBelongsToMultipleOrganizations { .. } => {
+                    "internal/entity/user_belongs_to_multiple_organizations"
+                }
+                EntityErrorKind::InvalidOrExpiredToken => {
+                    "internal/entity/invalid_or_expired_token"
+                }
+                EntityErrorKind::TokenExpired => "internal/entity/token_expired",
+                EntityErrorKind::PasswordResetRateLimited => {
+                    "internal/entity/password_reset_rate_limited"
+                }
+                EntityErrorKind::UserLookupRateLimited => {
+                    "internal/entity/user_lookup_rate_limited"
+                }
+                EntityErrorKind::TranscriptionNotFound => "internal/entity/transcription_not_found",
+                EntityErrorKind::TranscriptionNotCompleted => {
+                    "internal/entity/transcription_not_completed"
+                }
+                EntityErrorKind::SpeakerNotIdentified { .. } => {
+                    "internal/entity/speaker_not_identified"
+                }
+                EntityErrorKind::ServiceUnavailable => "internal/entity/service_unavailable",
+                EntityErrorKind::Other(_) => "internal/entity/other",
+            },
+        }
+    }
+}
+
 impl Error {
     /// A request refused as invalid, answered with a 422 carrying `message`.
     pub(crate) fn validation(message: impl Into<String>) -> Self {
@@ -486,6 +554,34 @@ impl From<MeetingAuthError> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A label names the kind and never quotes the payload.
+    #[test]
+    fn a_label_names_the_kind_without_its_payload() {
+        let secret = || "secret text".to_string();
+        let labeled = [
+            (DomainErrorKind::Validation(secret()), "validation"),
+            (
+                DomainErrorKind::Internal(InternalErrorKind::Other(secret())),
+                "internal/other",
+            ),
+            (
+                DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
+                    message: secret(),
+                    details: Some(serde_json::json!({ "quote": secret() })),
+                })),
+                "internal/entity/conflict",
+            ),
+            (
+                DomainErrorKind::External(ExternalErrorKind::Other(secret())),
+                "external/other",
+            ),
+        ];
+        for (kind, expected) in labeled {
+            assert_eq!(kind.label(), expected);
+            assert!(!kind.label().contains("secret"), "{}", kind.label());
+        }
+    }
 
     /// M8-01: the reason joins the details and every other key stays.
     #[test]

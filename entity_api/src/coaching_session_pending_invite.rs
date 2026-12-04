@@ -8,15 +8,15 @@
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDateTime, Utc};
-use sea_orm::sea_query::{Expr, ExprTrait, LockBehavior, LockType, OnConflict, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
-    QueryFilter, QueryTrait,
+    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, QueryFilter,
 };
 
 use crate::coaching_session_pending_invites::{ActiveModel, Column, Entity};
-use crate::coaching_session_pending_reschedule::{Released, LEASE, MAX_ATTEMPTS};
+use crate::coaching_session_pending_reschedule::{LEASE, MAX_ATTEMPTS};
 use crate::error::Error;
+use crate::lease::{self, Leased, Released};
 use crate::Id;
 
 pub use crate::coaching_session_pending_invites::Model;
@@ -110,28 +110,18 @@ pub async fn claim(
     claim_id: Id,
     limit: u64,
 ) -> Result<Vec<Claimed>, Error> {
-    let oldest = Query::select()
-        .column(Column::Id)
-        .from(Entity.table_ref())
-        .cond_where(claimable(now))
-        .order_by(Column::CreatedAt, Order::Asc)
-        .limit(limit)
-        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .to_owned();
-    let claim = Entity::update_many()
-        .col_expr(Column::ClaimId, Expr::value(claim_id))
-        .col_expr(Column::ClaimedAt, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(Column::Id.in_subquery(oldest))
-        .filter(claimable(now))
-        .into_query()
-        .returning_all()
-        .to_owned();
-
-    let mut claimed = Entity::find()
-        .from_raw_sql(db.get_database_backend().build(&claim))
-        .all(db)
-        .await?;
+    let mut claimed = lease::claim::<Entity>(
+        db,
+        claimable(now),
+        &[(Column::CreatedAt, Order::Asc)],
+        claim_id,
+        vec![
+            (Column::ClaimedAt, Expr::value(now)),
+            (Column::UpdatedAt, Expr::value(Utc::now())),
+        ],
+        limit,
+    )
+    .await?;
     claimed.sort_by_key(|row| row.created_at);
 
     Ok(claimed
@@ -154,12 +144,25 @@ pub async fn claim(
 /// Drops a claimed row once its invite was sent or is no longer owed; returns whether the
 /// claim still held it.
 pub async fn complete(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<bool, Error> {
-    let deleted = Entity::delete_many().filter(held(claimed)).exec(db).await?;
+    let deleted = Entity::delete_many()
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
+        .exec(db)
+        .await?;
     Ok(deleted.rows_affected > 0)
 }
 
-/// Hands a claimed row back after a failed write, giving up after `MAX_ATTEMPTS`.
+/// Drops a claimed row on its last attempt, or hands it back with the failure counted.
 pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Released, Error> {
+    // Decided while the claim still holds the row, so no other sweep can take it in between.
+    let given_up = Entity::delete_many()
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
+        .filter(Expr::col(Column::Attempts).add(1).gte(MAX_ATTEMPTS))
+        .exec(db)
+        .await?;
+    if given_up.rows_affected > 0 {
+        return Ok(Released::GaveUp);
+    }
+
     let released = Entity::update_many()
         .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
         .col_expr(
@@ -168,24 +171,14 @@ pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Rel
         )
         .col_expr(Column::Attempts, Expr::col(Column::Attempts).add(1))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(held(claimed))
-        .exec(db)
-        .await?;
-    if released.rows_affected == 0 {
-        return Ok(Released::Superseded);
-    }
-
-    let given_up = Entity::delete_many()
-        .filter(Column::Id.eq(claimed.id))
-        .filter(Column::ClaimId.is_null())
-        .filter(Column::Attempts.gte(MAX_ATTEMPTS))
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
 
-    Ok(if given_up.rows_affected > 0 {
-        Released::GaveUp
-    } else {
+    Ok(if released.rows_affected > 0 {
         Released::Retrying
+    } else {
+        Released::Superseded
     })
 }
 
@@ -196,9 +189,16 @@ fn claimable(now: NaiveDateTime) -> Condition {
         .add(Column::ClaimedAt.lte(now - LEASE))
 }
 
-/// The row `claimed` names, still under its claim.
-fn held(claimed: &Claimed) -> Condition {
-    Condition::all()
-        .add(Column::Id.eq(claimed.id))
-        .add(Column::ClaimId.eq(claimed.claim_id))
+impl Leased for Entity {
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn claim_id_column() -> Column {
+        Column::ClaimId
+    }
 }
+
+#[cfg(all(test, feature = "mock"))]
+#[path = "coaching_session_pending_invite_tests.rs"]
+mod tests;

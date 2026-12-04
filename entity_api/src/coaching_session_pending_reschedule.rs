@@ -6,17 +6,21 @@
 //! comes from the caller; only `created_at` and `updated_at` read the clock.
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, ExprTrait, LockBehavior, LockType, OnConflict, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query, SimpleExpr};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
-    QueryFilter, QueryTrait,
+    QueryFilter,
 };
 
 use crate::coaching_session_pending_reschedules::{ActiveModel, Column, Entity};
 use crate::error::Error;
+use crate::lease::{self, Leased};
 use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_pending_reschedules::Model;
+pub use crate::lease::Released;
+
+// Pending invites share these.
 
 /// Retries allowed before a failing send is given up.
 pub const MAX_ATTEMPTS: i16 = 3;
@@ -69,14 +73,6 @@ pub enum Recorded {
 pub enum Completed {
     Settled,
     StillPending,
-    Superseded,
-}
-
-/// What a failed send left behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Released {
-    Retrying,
-    GaveUp,
     Superseded,
 }
 
@@ -143,31 +139,20 @@ pub async fn claim_due(
     claim_id: Id,
     limit: u64,
 ) -> Result<Vec<Claimed>, Error> {
-    let eligible = Condition::all()
-        .add(due(now, timing))
-        .add(claimable(now, timing.lease));
-    let oldest = Query::select()
-        .column(Column::CoachingSessionId)
-        .from(Entity.table_ref())
-        .cond_where(eligible.clone())
-        .order_by(Column::UnannouncedSince, Order::Asc)
-        .limit(limit)
-        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .to_owned();
-    let claim = Entity::update_many()
-        .col_expr(Column::ClaimId, Expr::value(claim_id))
-        .col_expr(Column::ClaimedAt, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(Column::CoachingSessionId.in_subquery(oldest))
-        .filter(eligible)
-        .into_query()
-        .returning_all()
-        .to_owned();
-
-    let mut claimed = Entity::find()
-        .from_raw_sql(db.get_database_backend().build(&claim))
-        .all(db)
-        .await?;
+    let mut claimed = lease::claim::<Entity>(
+        db,
+        Condition::all()
+            .add(due(now, timing))
+            .add(claimable(now, timing.lease)),
+        &[(Column::UnannouncedSince, Order::Asc)],
+        claim_id,
+        vec![
+            (Column::ClaimedAt, Expr::value(now)),
+            (Column::UpdatedAt, Expr::value(Utc::now())),
+        ],
+        limit,
+    )
+    .await?;
     claimed.sort_by_key(|row| row.unannounced_since);
 
     Ok(claimed
@@ -191,7 +176,10 @@ pub async fn complete(
     sent: Schedule,
 ) -> Result<Completed, Error> {
     let settled = Entity::delete_many()
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(
+            claimed.coaching_session_id,
+            claimed.claim_id,
+        ))
         .filter(Column::Revision.eq(claimed.revision))
         .exec(db)
         .await?;
@@ -214,7 +202,10 @@ pub async fn complete(
         .col_expr(Column::UnannouncedSince, Expr::col(Column::ClaimedAt))
         .col_expr(Column::Attempts, Expr::value(0i16))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(
+            claimed.coaching_session_id,
+            claimed.claim_id,
+        ))
         .exec(db)
         .await?;
 
@@ -225,44 +216,46 @@ pub async fn complete(
     })
 }
 
-/// Hands a claimed row back after a failed send, giving up after `MAX_ATTEMPTS`.
+/// Drops a claimed row on its last attempt, or hands it back with the failure counted.
 pub async fn release(db: &impl ConnectionTrait, claimed: &Claimed) -> Result<Released, Error> {
+    let held = || lease::held::<Entity>(claimed.coaching_session_id, claimed.claim_id);
+    // Decided while the claim still holds the row, so no other sweep can take it in between.
+    let given_up = Entity::delete_many()
+        .filter(held())
+        .filter(charged(claimed.revision).gte(MAX_ATTEMPTS))
+        .exec(db)
+        .await?;
+    if given_up.rows_affected > 0 {
+        return Ok(Released::GaveUp);
+    }
+
     let released = Entity::update_many()
         .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
         .col_expr(
             Column::ClaimedAt,
             Expr::value(Option::<NaiveDateTime>::None),
         )
-        // A change made during the send is not charged for the send's failure.
-        .col_expr(
-            Column::Attempts,
-            Expr::case(
-                Column::Revision.eq(claimed.revision),
-                Expr::col(Column::Attempts).add(1),
-            )
-            .finally(Expr::col(Column::Attempts))
-            .into(),
-        )
+        .col_expr(Column::Attempts, charged(claimed.revision))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(held(claimed))
-        .exec(db)
-        .await?;
-    if released.rows_affected == 0 {
-        return Ok(Released::Superseded);
-    }
-
-    let given_up = Entity::delete_many()
-        .filter(Column::CoachingSessionId.eq(claimed.coaching_session_id))
-        .filter(Column::ClaimId.is_null())
-        .filter(Column::Attempts.gte(MAX_ATTEMPTS))
+        .filter(held())
         .exec(db)
         .await?;
 
-    Ok(if given_up.rows_affected > 0 {
-        Released::GaveUp
-    } else {
+    Ok(if released.rows_affected > 0 {
         Released::Retrying
+    } else {
+        Released::Superseded
     })
+}
+
+/// Attempts after a failed send of `revision`; a change made during the send is not charged.
+fn charged(revision: i32) -> SimpleExpr {
+    Expr::case(
+        Column::Revision.eq(revision),
+        Expr::col(Column::Attempts).add(1),
+    )
+    .finally(Expr::col(Column::Attempts))
+    .into()
 }
 
 /// Drops the session's pending change, if any.
@@ -302,11 +295,14 @@ fn due(now: NaiveDateTime, timing: Timing) -> Condition {
         .add(Column::CoachingSessionId.in_subquery(starting_soon))
 }
 
-/// The row `claimed` names, still under its claim.
-fn held(claimed: &Claimed) -> Condition {
-    Condition::all()
-        .add(Column::CoachingSessionId.eq(claimed.coaching_session_id))
-        .add(Column::ClaimId.eq(claimed.claim_id))
+impl Leased for Entity {
+    fn id_column() -> Column {
+        Column::CoachingSessionId
+    }
+
+    fn claim_id_column() -> Column {
+        Column::ClaimId
+    }
 }
 
 #[cfg(all(test, feature = "mock"))]

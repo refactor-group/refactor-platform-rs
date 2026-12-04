@@ -11,6 +11,7 @@ expression: email.html
     .content .title, .content strong, .content .value { color: #f4f4f5 !important; }
     .content .label, .content .tag, .content .secondary, .footer { color: #8e8e98 !important; }
     .details-cell { background-color: #19191c !important; }
+    .suggestion-cell { background-color: #19191c !important; border-color: #5c5c5f !important; }
     .notice-cell { background-color: #26262c !important; color: #c4c4cb !important; }
     .now-cell { background-color: #22233a !important; border-color: #34366a !important; }
     .now-cell .tag, .content .link { color: #7b7ff0 !important; }

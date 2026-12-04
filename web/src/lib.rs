@@ -8,8 +8,11 @@ use axum_login::{
 };
 use domain::jobs::{
     coaching_session_image_purge, coaching_session_pending_reschedule, email_outbox,
-    password_reset, session_reminder, transcript_suggestions, Scheduler,
+    password_reset, session_reminder, transcript_analysis_effects, transcript_suggestions,
+    Scheduler,
 };
+use domain::transcript_suggestion::effect::{Effect, Effects};
+use domain::transcript_suggestion::suggested_actions::SuggestedActions;
 use domain::user::Backend;
 use futures::future::join_all;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -180,9 +183,23 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
             info!("Object storage is not configured — coaching note image purging disabled")
         }
     }
+    // Shared by the scan, which records and wakes, and the job that runs them; not behind
+    // the AssemblyAI key, so effects owed from a time the key was set still run.
+    // Left out, with a warning, when no email can be composed.
+    let effects = Arc::new(Effects::new(
+        SuggestedActions::from_config(&app_state.config)
+            .into_iter()
+            .map(|effect| Arc::new(effect) as Arc<dyn Effect>)
+            .collect(),
+    ));
+    scheduler.spawn(transcript_analysis_effects::Sweep::new(Arc::clone(
+        &effects,
+    )));
+    scheduler.spawn(transcript_analysis_effects::Purge);
     match transcript_suggestions::Sweep::from_config(
         &app_state.config,
         app_state.event_publisher.as_ref().clone(),
+        effects,
     ) {
         Some(sweep) => {
             scheduler.spawn(sweep);

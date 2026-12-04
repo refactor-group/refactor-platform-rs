@@ -62,7 +62,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}/{purpose}` for an email carrying an expiring link (`setup`, `password_reset`), `user/{id}` otherwise. |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, `user/{id}/{purpose}` for an email carrying an expiring link (`setup`, `password_reset`), `user/{id}` otherwise (the reminder, action assigned, suggested actions, added to organization). |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
 | `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Present exactly while the row is pending (CHECK `email_outbox_request_only_while_pending`). |
@@ -175,6 +175,7 @@ sum by (kind, outcome) (count_over_time({service="rust-app"} |= "[email-outbox]"
 | Layer | What |
 |---|---|
 | `entity::email_outbox` | The row. |
+| `entity_api::lease` | The claim and held-claim filter the outbox shares with pending reschedules, pending invites and transcript analysis effects. |
 | `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
 | `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |

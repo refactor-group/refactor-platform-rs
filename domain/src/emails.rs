@@ -27,6 +27,7 @@ use crate::{
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
         },
+        suggestion::{Due, For, Item, SuggestedActions},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
     email_outbox::{self, Attachment, Envelope, Subject, TokenEnvelope},
@@ -39,7 +40,7 @@ use crate::{
     organizations,
     text::capitalized,
     token_purpose::TokenPurpose,
-    user, users,
+    user, user_notification_settings, users,
     users::Role,
     Id,
 };
@@ -696,6 +697,47 @@ impl RecipientCopy {
             url,
         }
     }
+
+    /// The suggested actions email listing `actions`, suggested from `session` and reviewed
+    /// at `url`. Each due date is shown in the recipient's zone.
+    pub(crate) fn suggested_actions(
+        self,
+        session: &coaching_sessions::Model,
+        actions: &[SuggestedAction],
+        url: String,
+    ) -> SuggestedActions {
+        SuggestedActions {
+            title: session.title.clone(),
+            when: self.when(session.date),
+            items: actions.iter().map(|action| self.item(action)).collect(),
+            parties: self.parties,
+            url,
+        }
+    }
+
+    /// `action` as the recipient reads it.
+    fn item(&self, action: &SuggestedAction) -> Item {
+        let mine = action.assignee_ids.contains(&self.recipient_id);
+        let theirs = action
+            .assignee_ids
+            .iter()
+            .any(|id| *id != self.recipient_id);
+        Item {
+            body: action.body.clone(),
+            owner: match (mine, theirs) {
+                (true, true) => For::Both,
+                (true, false) => For::You,
+                (false, true) => For::Other,
+                (false, false) => For::Nobody,
+            },
+            due: match (action.due_by, &action.due_phrase) {
+                (Some(due), _) => Due::Date(self.when(due)),
+                (None, Some(phrase)) => Due::Phrase(phrase.clone()),
+                (None, None) => Due::None,
+            },
+            duplicate_of: action.duplicate_of.clone(),
+        }
+    }
 }
 
 /// One participant's facts about a session, formatted for them, that each session email is
@@ -946,6 +988,10 @@ const SESSION_PAGE_PATH: &str = "/coaching-sessions/{session_id}";
 
 /// Where an action-assigned email opens: its session's actions tab.
 const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
+
+/// Where a suggested actions email opens: its session's suggestions, on the actions tab.
+const SUGGESTIONS_PAGE_PATH: &str =
+    "/coaching-sessions/{session_id}?tab=actions&review=suggestions";
 
 /// Where an added-to-organization email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
@@ -1327,6 +1373,85 @@ impl AssignmentNotice {
             notice.relationship_id,
             &[],
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
+        )
+        .into_iter()
+        // Their own conversation, so they never wait behind a session's invites.
+        .map(|envelope| Envelope {
+            subject: Subject::User(envelope.recipient_id),
+            ..envelope
+        })
+        .collect();
+        write(txn, emails).await.map(|_| ())
+    }
+}
+
+/// One action suggested from a session, as the suggested actions email lists it.
+pub(crate) struct SuggestedAction {
+    pub(crate) body: String,
+    /// Whom it is for; empty when nobody was named.
+    pub(crate) assignee_ids: Vec<Id>,
+    /// When it is due, naive UTC.
+    pub(crate) due_by: Option<NaiveDateTime>,
+    /// The spoken deadline, shown when no date was read from it.
+    pub(crate) due_phrase: Option<String>,
+    /// What the existing action it may repeat says.
+    pub(crate) duplicate_of: Option<String>,
+}
+
+/// What a session's suggested actions emails name, loaded in the transaction that writes them.
+pub(crate) struct SuggestedActionsNotice {
+    composing: Composing,
+    parties: InviteParties,
+    relationship_id: Id,
+    /// The participants still in the organization with the email turned on.
+    reach: Vec<Id>,
+}
+
+impl SuggestedActionsNotice {
+    /// Loads what the emails about a session in `relationship_id` name, on `txn`.
+    pub(crate) async fn load(
+        txn: &DatabaseTransaction,
+        config: &Config,
+        relationship_id: Id,
+    ) -> Result<Self, Error> {
+        let composing = Composing::at(config, SUGGESTIONS_PAGE_PATH)?;
+        let relationship = coaching_relationship::find_by_id(txn, relationship_id).await?;
+        let parties = InviteParties::load(txn, &relationship).await?;
+        let members = notify_member_ids(txn, &relationship).await?;
+        let reach = user_notification_settings::find_by_user_ids(txn, &members)
+            .await?
+            .into_iter()
+            .filter(|settings| settings.suggested_actions_email_enabled)
+            .map(|settings| settings.user_id)
+            .collect();
+        Ok(Self {
+            composing,
+            parties,
+            relationship_id,
+            reach,
+        })
+    }
+
+    /// Writes the suggested actions email listing `actions`, suggested from `session`, to each
+    /// participant it may reach, in each one's own conversation. A copy that fails to render
+    /// is logged and costs only that email; only the write fails `txn`.
+    pub(crate) async fn enqueue(
+        &self,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        actions: &[SuggestedAction],
+    ) -> Result<(), Error> {
+        let url = self.composing.page.session(session.id);
+        let emails = recipient_envelopes(
+            &self.composing.brand,
+            &Audience {
+                participants: &self.parties.participants(),
+                member_ids: &self.reach,
+            },
+            &self.parties.organization,
+            self.relationship_id,
+            &[],
+            |copy| copy.suggested_actions(session, actions, url.clone()),
         )
         .into_iter()
         // Their own conversation, so they never wait behind a session's invites.

@@ -21,6 +21,12 @@
 //! rows that caller won. See `docs/architecture/background_jobs.md` for why that beats
 //! locking the source row.
 //!
+//! Two kinds of work are enqueued instead, each a table written in the transaction that
+//! makes it owed and drained by its own job: event emails, in the email outbox
+//! (`email-outbox`), and the effects a completed transcript scan owes, in
+//! `transcript_analysis_effects` (`transcript-analysis-effects`, woken after the scan
+//! commits). Both claim their rows under a lease through `entity_api::lease`.
+//!
 //! # Adding a job
 //!
 //! Implement [`Job`] on a unit-ish struct in its own submodule, then register it in
@@ -36,6 +42,7 @@ use async_trait::async_trait;
 use log::*;
 use sea_orm::DatabaseConnection;
 use service::config::Config;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +54,7 @@ pub mod coaching_session_pending_reschedule;
 pub mod email_outbox;
 pub mod password_reset;
 pub mod session_reminder;
+pub mod transcript_analysis_effects;
 pub mod transcript_suggestions;
 
 /// What every job is handed on each tick.
@@ -117,6 +125,16 @@ pub trait Job: Send + Sync + 'static {
         FirstRun::AfterInterval
     }
 
+    /// A signal that runs the job at once, between ticks.
+    ///
+    /// `None` (the default) means the job runs on its interval only. Wakes sent during a
+    /// run collapse into one more run after it, since `notify_one` keeps a single permit; a
+    /// tick that came due meanwhile still runs too. Each `Notify` belongs to one job:
+    /// `notify_one` reaches a single waiter.
+    fn wake_on(&self) -> Option<Arc<Notify>> {
+        None
+    }
+
     /// Do one tick's worth of work.
     ///
     /// Returning `Err` is expected and survivable: the scheduler logs it and ticks
@@ -153,6 +171,7 @@ impl Scheduler {
         let job = Arc::new(job);
         let name = job.name();
         let interval = job.interval();
+        let wake = job.wake_on();
 
         info!("[{name}] scheduled every {}s", interval.as_secs());
 
@@ -174,6 +193,7 @@ impl Scheduler {
                     biased;
                     _ = stop.cancelled() => break,
                     _ = ticker.tick() => {}
+                    _ = woken(wake.as_deref()) => {}
                 }
                 match job.run(&context).await {
                     Ok(outcome) if outcome.processed == outcome.attempted => {
@@ -204,13 +224,20 @@ impl Scheduler {
     }
 }
 
+/// Resolves when `wake` is notified, and never for a job without a wake signal.
+async fn woken(wake: Option<&Notify>) {
+    match wake {
+        Some(wake) => wake.notified().await,
+        None => std::future::pending().await,
+    }
+}
+
 #[cfg(all(test, feature = "mock"))]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use sea_orm::{DatabaseBackend, MockDatabase};
     use tokio::sync::mpsc::{self, UnboundedSender};
-    use tokio::sync::Notify;
     use tokio::time::Instant;
 
     use super::*;
@@ -482,5 +509,113 @@ mod tests {
         }
         assert_eq!(finished_rx.recv().await, Some(()), "the run was cut off");
         assert_eq!(started_rx.recv().await, None, "a run started after stop");
+    }
+
+    /// Long enough that any run a test sees before it came from a wake, not a tick.
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// Runs on `wake`, reports the instant each run starts, and finishes once released.
+    struct Woken {
+        wake: Arc<Notify>,
+        started: UnboundedSender<Instant>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Job for Woken {
+        fn name(&self) -> &'static str {
+            "woken"
+        }
+
+        fn interval(&self) -> Duration {
+            HOUR
+        }
+
+        fn wake_on(&self) -> Option<Arc<Notify>> {
+            Some(Arc::clone(&self.wake))
+        }
+
+        async fn run(&self, _ctx: &Context) -> Result<Outcome, Error> {
+            let _ = self.started.send(Instant::now());
+            self.release.notified().await;
+            Ok(Outcome::IDLE)
+        }
+    }
+
+    /// Spawns a [`Woken`] job, returning its wake and release signals and its starts.
+    fn spawn_woken(
+        stop: CancellationToken,
+    ) -> (
+        Arc<Notify>,
+        Arc<Notify>,
+        mpsc::UnboundedReceiver<Instant>,
+        Vec<JoinHandle<()>>,
+    ) {
+        let wake = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let mut scheduler = stopped_by(stop);
+        scheduler.spawn(Woken {
+            wake: Arc::clone(&wake),
+            started,
+            release: Arc::clone(&release),
+        });
+        (wake, release, started_rx, scheduler.into_handles())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_runs_the_job_before_its_interval() {
+        let start = Instant::now();
+        let (wake, _release, mut started, _handles) = spawn_woken(CancellationToken::new());
+
+        wake.notify_one();
+
+        let first = started.recv().await.expect("job never ran");
+        assert_eq!(
+            first - start,
+            Duration::ZERO,
+            "the wake waited for the tick"
+        );
+    }
+
+    /// Wakes sent during a run collapse into one permit, so one more run follows, not two.
+    #[tokio::test(start_paused = true)]
+    async fn wakes_during_a_run_cause_exactly_one_more_run() {
+        let (wake, release, mut started, _handles) = spawn_woken(CancellationToken::new());
+
+        wake.notify_one();
+        let first = started.recv().await.expect("job never ran");
+        wake.notify_one();
+        wake.notify_one();
+        release.notify_one();
+
+        let second = started
+            .recv()
+            .await
+            .expect("the wake during the run was lost");
+        assert!(second - first < HOUR, "the second run waited for the tick");
+        release.notify_one();
+
+        assert!(
+            tokio::time::timeout(HOUR / 2, started.recv())
+                .await
+                .is_err(),
+            "two wakes during one run caused more than one extra run"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_wins_over_a_pending_wake() {
+        let stop = CancellationToken::new();
+        let (wake, _release, mut started, _handles) = spawn_woken(stop.clone());
+
+        wake.notify_one();
+        stop.cancel();
+
+        assert_eq!(
+            started.recv().await,
+            None,
+            "the job ran after it was stopped"
+        );
     }
 }

@@ -23,12 +23,14 @@ pub mod action;
 pub mod organization;
 pub mod series;
 pub mod session;
+pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
 pub use action::ActionAssigned;
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
+pub use suggestion::SuggestedActions;
 
 /// The `From:` address of every email. Kept on the `mail.` subdomain so the apex domain's
 /// DMARC/SPF/DKIM records are unaffected by the provider's sending infrastructure.

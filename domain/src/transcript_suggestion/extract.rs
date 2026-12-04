@@ -6,6 +6,7 @@ use meeting_ai::traits::analysis;
 use meeting_ai::types::analysis::Request;
 use sea_orm::{ActiveEnum, ActiveValue::Set, DatabaseConnection, TransactionTrait};
 
+use super::effect::{Completed, Effects};
 use super::{
     create_batch, distinct_names, render, verify_output, ActiveModel, Existing, NextSession,
     People, Refs, Session, Status, Suggestible, Timezones, Verified,
@@ -60,14 +61,16 @@ impl From<entity_api::error::Error> for RunError {
 /// `analysis` is the row as returned by `claim`. Completion is conditional on that claim, so a
 /// worker whose claim was retaken stores nothing and returns `Superseded`. Every completed run
 /// sends `TranscriptSuggestionsChanged`, with or without suggestions, so an open page learns the
-/// scan finished; a run that fails sends nothing, and its caller announces a final failure.
+/// scan finished; a run that fails sends nothing, and its caller announces a final failure. A
+/// completed run records the `effects` it owes in the same transaction.
 pub async fn run<S: Suggestible>(
     db: &DatabaseConnection,
     provider: &dyn analysis::Provider,
     publisher: &EventPublisher,
+    effects: &Effects,
     analysis: &transcript_analysis::Model,
 ) -> Result<Outcome, RunError> {
-    let (outcome, coaching_session_id) = analyze::<S>(db, provider, analysis).await?;
+    let (outcome, coaching_session_id) = analyze::<S>(db, provider, effects, analysis).await?;
     if let Outcome::Stored(_) = outcome {
         notify::<S>(db, publisher, coaching_session_id).await;
     }
@@ -78,6 +81,7 @@ pub async fn run<S: Suggestible>(
 async fn analyze<S: Suggestible>(
     db: &DatabaseConnection,
     provider: &dyn analysis::Provider,
+    effects: &Effects,
     analysis: &transcript_analysis::Model,
 ) -> Result<(Outcome, Id), RunError> {
     let transcription = transcription::find_by_id(db, analysis.transcription_id)
@@ -98,8 +102,16 @@ async fn analyze<S: Suggestible>(
     let segments = read_segments(db, &session, transcription.id).await?;
     if segments.is_empty() {
         debug!("Analysis {} has no segments to read", analysis.id);
-        let outcome =
-            store::<S>(db, analysis, session.id, NO_MODEL.to_string(), None, vec![]).await?;
+        let outcome = store::<S>(
+            db,
+            effects,
+            analysis,
+            session.id,
+            NO_MODEL.to_string(),
+            None,
+            vec![],
+        )
+        .await?;
         return Ok((outcome, session.id));
     }
 
@@ -162,6 +174,7 @@ async fn analyze<S: Suggestible>(
 
     let outcome = store::<S>(
         db,
+        effects,
         analysis,
         session.id,
         completion.model,
@@ -195,9 +208,11 @@ pub(super) fn request<S: Suggestible>(session: &Session) -> Request {
     }
 }
 
-/// Completes the claim and stores the verified rows in one transaction, or neither.
+/// Completes the claim, stores the verified rows and records the effects they owe in one
+/// transaction, or none of it; wakes the effects job once that commits.
 async fn store<S: Suggestible>(
     db: &DatabaseConnection,
+    effects: &Effects,
     analysis: &transcript_analysis::Model,
     coaching_session_id: Id,
     model: String,
@@ -248,8 +263,22 @@ async fn store<S: Suggestible>(
         info!("Analysis {} was retaken by another worker", analysis.id);
         return Ok(Outcome::Superseded);
     }
-    create_batch(&txn, rows).await?;
+    let suggestions = create_batch(&txn, rows).await?;
+    let enqueued = effects
+        .enqueue(
+            &txn,
+            &Completed {
+                transcript_analysis_id: analysis.id,
+                coaching_session_id,
+                target: S::TARGET,
+                suggestions: &suggestions,
+            },
+        )
+        .await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
+    if enqueued > 0 {
+        effects.wake();
+    }
 
     info!("Analysis {} stored {count} suggestion(s)", analysis.id);
     Ok(Outcome::Stored(count))

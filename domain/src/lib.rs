@@ -14,12 +14,13 @@ pub use entity_api::{
 pub use entity_api::{
     actions, agreements, audit_events, cancelled_coaching_sessions, coachees, coaches,
     coaching_relationship_kind, coaching_relationships, coaching_session_images,
-    coaching_session_notices, coaching_session_pending_reschedules, coaching_session_topics,
-    coaching_session_views, coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit,
-    duration, goals, jwts, magic_link_tokens, meeting_provider, oauth_connections, organizations,
-    password_reset_attempts, pipeline_provider, query::QuerySort, status, token_purpose,
-    topic_status, transcript_suggestion_target, user_lookup_attempts, user_role_changes,
-    user_roles, users, working_hours, Id,
+    coaching_session_notices, coaching_session_pending_reschedules,
+    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
+    coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
+    magic_link_tokens, meeting_provider, oauth_connections, organizations, password_reset_attempts,
+    pipeline_provider, query::QuerySort, status, token_purpose, topic_status,
+    transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
+    user_role_changes, user_roles, users, working_hours, Id,
 };
 
 pub mod action;
@@ -31,6 +32,7 @@ pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;
 pub mod coaching_session_series;
+pub(crate) mod coaching_session_suggested_actions_email;
 pub mod coaching_session_topic;
 pub mod coaching_session_view;
 pub mod collab_import;
@@ -63,6 +65,7 @@ pub mod transcript_suggestion;
 pub mod transcription;
 pub mod user;
 pub mod user_lookup;
+pub mod user_notification_settings;
 pub mod user_role;
 
 pub mod gateway;
