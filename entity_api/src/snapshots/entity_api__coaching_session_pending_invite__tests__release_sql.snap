@@ -1,0 +1,6 @@
+---
+source: entity_api/src/coaching_session_pending_invite_tests.rs
+expression: sql(db)
+---
+DELETE FROM "refactor_platform"."coaching_session_pending_invites" WHERE "coaching_session_pending_invites"."id" = $1 AND "coaching_session_pending_invites"."claim_id" = $2 AND "attempts" + $3 >= $4
+UPDATE "refactor_platform"."coaching_session_pending_invites" SET "claim_id" = $1, "claimed_at" = $2, "attempts" = "attempts" + $3, "updated_at" = $4 WHERE "coaching_session_pending_invites"."id" = $5 AND "coaching_session_pending_invites"."claim_id" = $6

@@ -175,6 +175,7 @@ sum by (kind, outcome) (count_over_time({service="rust-app"} |= "[email-outbox]"
 | Layer | What |
 |---|---|
 | `entity::email_outbox` | The row. |
+| `entity_api::lease` | The claim and held-claim filter the outbox shares with pending reschedules and invites. |
 | `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
 | `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |
