@@ -1,10 +1,11 @@
 //! `SeaORM` Entity for the user_notification_settings table.
 //! One user's notification choices; a user with no row has every setting at its default.
 
-use crate::Id;
 use chrono::Utc;
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::Id;
 
 #[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
