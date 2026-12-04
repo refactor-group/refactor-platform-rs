@@ -55,11 +55,22 @@ templates!(
 );
 
 impl SuggestedActions {
-    /// How many actions were suggested, as the copy says it: "1 action", "3 actions".
-    pub fn action_count(&self) -> String {
+    /// How many were suggested, as the copy says it: "1 suggested action", "3 suggested actions".
+    pub fn suggestion_count(&self) -> String {
         match self.items.len() {
-            1 => "1 action".to_string(),
-            count => format!("{count} actions"),
+            1 => "1 suggested action".to_string(),
+            count => format!("{count} suggested actions"),
+        }
+    }
+
+    /// That nothing is assigned until accepted, worded for one suggestion or several.
+    pub fn acceptance_note(&self) -> String {
+        let other = &self.parties.other.first_name;
+        match self.items.len() {
+            1 => format!("It doesn't become an assigned action until you or {other} accepts it."),
+            _ => format!(
+                "None of these become assigned actions until you or {other} accepts each one."
+            ),
         }
     }
 }

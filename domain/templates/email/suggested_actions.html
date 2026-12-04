@@ -1,14 +1,14 @@
 {% extends "email/base.html" -%}
 {% import "email/macros.html" as m -%}
 
-{% block preheader %}Nothing becomes an action until one of you accepts it.{% endblock %}
+{% block preheader %}Review each suggested action, then accept or dismiss it.{% endblock %}
 
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-<p>We suggested {{ email.action_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.date }}. Review each one, fix anything misheard, then accept or dismiss it. Nothing becomes an action until one of you accepts it.</p>
+<p>Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}the {{ email.parties.session_label }} you just finished with <strong>{{ email.parties.other.full_name }}</strong>. Review each one, edit anything misinterpreted, then accept or dismiss it. {{ email.acceptance_note() }}</p>
 {% for item in email.items -%}
-{% call m::details() -%}
+{% call m::suggestion() -%}
 {% call m::row("Action") %}{{ item.body }}{% endcall %}
 {% call m::row("For") %}{% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}{% endcall %}
 {% call m::row("Due") %}{% match item.due %}{% when Due::Date(date) %}{{ date.date }}{% when Due::Phrase(phrase) %}"{{ phrase }}"{% when Due::None %}No due date{% endmatch %}{% endcall %}

@@ -3,13 +3,13 @@ source: domain/src/email_composition/suggestion_tests.rs
 expression: "copy(&SuggestedActions\n{ title: Some(\"Quarterly planning\".into()), ..suggested_actions() })"
 ---
 Subject: 3 suggested actions from your session with Alex Smith
-Preheader: Nothing becomes an action until one of you accepts it.
+Preheader: Review each suggested action, then accept or dismiss it.
 
 Suggested actions from your session
 
 Hi Jane,
 
-We suggested 3 actions from Quarterly planning, your coaching session with Alex Smith on Wednesday, March 4, 2026. Review each one, fix anything misheard, then accept or dismiss it. Nothing becomes an action until one of you accepts it.
+Below you'll find 3 suggested actions from Quarterly planning, the coaching session you just finished with Alex Smith. Review each one, edit anything misinterpreted, then accept or dismiss it. None of these become assigned actions until you or Alex accepts each one.
 
 Action: Draft the hiring plan
 For: You

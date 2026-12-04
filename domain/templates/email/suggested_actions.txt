@@ -3,7 +3,7 @@
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-We suggested {{ email.action_count() }} from {% if let Some(title) = email.title %}{{ title }}, {% endif %}your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.date }}. Review each one, fix anything misheard, then accept or dismiss it. Nothing becomes an action until one of you accepts it.
+Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}{{ title }}, {% endif %}the {{ email.parties.session_label }} you just finished with {{ email.parties.other.full_name }}. Review each one, edit anything misinterpreted, then accept or dismiss it. {{ email.acceptance_note() }}
 {% for item in email.items %}
 Action: {{ item.body }}
 For: {% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}
