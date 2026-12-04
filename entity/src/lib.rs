@@ -51,6 +51,7 @@ pub mod transcript_suggestion_target;
 pub mod transcription;
 pub mod user_invite_status;
 pub mod user_lookup_attempts;
+pub mod user_notification_settings;
 pub mod user_role_changes;
 pub mod user_roles;
 pub mod users;
