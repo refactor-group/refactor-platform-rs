@@ -48,6 +48,7 @@ pub mod coaching_session_pending_reschedule;
 pub mod email_outbox;
 pub mod password_reset;
 pub mod session_reminder;
+pub mod transcript_analysis_effects;
 pub mod transcript_suggestions;
 
 /// What every job is handed on each tick.

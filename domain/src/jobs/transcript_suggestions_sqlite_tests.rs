@@ -48,6 +48,7 @@ fn sweep(fail: Option<fn() -> meeting_ai::Error>) -> Sweep {
     Sweep {
         provider: Arc::new(FakeModel { fail }),
         publisher: EventPublisher::new(),
+        effects: Arc::new(Effects::new(vec![])),
     }
 }
 
@@ -113,6 +114,7 @@ fn recorded(provider: Arc<dyn analysis::Provider>) -> (Sweep, Arc<Recorder>) {
     let sweep = Sweep {
         provider,
         publisher: EventPublisher::new().with_handler(recorder.clone()),
+        effects: Arc::new(Effects::new(vec![])),
     };
     (sweep, recorder)
 }
@@ -467,8 +469,18 @@ async fn a_run_that_stores_suggestions_announces_once() {
 #[test]
 fn a_key_pasted_with_a_trailing_newline_still_runs_the_sweep() {
     let config = Config::from_args(["test", "--assembly-ai-api-key=sk-test-123\n"]);
-    assert!(Sweep::from_config(&config, EventPublisher::new()).is_some());
-    assert!(Sweep::from_config(&Config::from_args(["test"]), EventPublisher::new()).is_none());
+    assert!(Sweep::from_config(
+        &config,
+        EventPublisher::new(),
+        Arc::new(Effects::new(vec![]))
+    )
+    .is_some());
+    assert!(Sweep::from_config(
+        &Config::from_args(["test"]),
+        EventPublisher::new(),
+        Arc::new(Effects::new(vec![]))
+    )
+    .is_none());
 }
 
 #[test]
