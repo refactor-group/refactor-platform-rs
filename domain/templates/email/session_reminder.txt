@@ -11,9 +11,7 @@ Session: {{ title }}
 When: {{ email.when.date }} at {{ email.when.time }}
 With: {{ email.parties.other.full_name }}
 Length: {{ email.duration }}
-{% if let Some(meeting_url) = email.meeting_url -%}
-Where: {{ meeting_url }}
-{% endif %}
+
 Open session:
 {{ email.url }}
 

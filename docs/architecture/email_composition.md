@@ -79,8 +79,7 @@ Claude Design project's `design-system.md` (section 14): a Well canvas behind on
 (1px border, 16px radius, 32px padding), Inter where it is installed and the system stack
 elsewhere (no web font is loaded), and the spec's type scale. Inside the card come a short sentence-case title,
 "Hi {first name},", one or two sentences, a details block of label-over-value rows (When,
-With, Length, and Where when there is a meeting link), one pill button labelled as the
-app labels it ("Open session"), and a secondary line naming the calendar attachment.
+With, Length), one pill button labelled as the app labels it ("Open session"), and a secondary line naming the calendar attachment.
 Cancellations put their statement in a neutral notice and have no button. The footer
 below the card says why the person received the email, with the organization's name,
 plus the contact address and the company and privacy links.

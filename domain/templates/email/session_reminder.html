@@ -14,9 +14,6 @@
 {% call m::row("When") %}{{ email.when.date }} at {{ email.when.time }}{% endcall %}
 {% call m::row("With") %}{{ email.parties.other.full_name }}{% endcall %}
 {% call m::row("Length") %}{{ email.duration }}{% endcall %}
-{% if let Some(meeting_url) = email.meeting_url -%}
-{% call m::row("Where") %}<a class="link" href="{{ meeting_url }}">Meeting link</a>{% endcall %}
-{%- endif %}
 {%- endcall %}
 {% call m::button(email.url, "Open session") %}{% endcall %}
 <p class="secondary">Questions before you meet? Reach out to {{ email.parties.other.full_name }} directly.</p>
