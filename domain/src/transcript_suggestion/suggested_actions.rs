@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use entity_api::coaching_session_suggested_actions_email::claim;
 use log::*;
 use sea_orm::DatabaseTransaction;
 use service::config::Config;
 
 use super::effect::{Completed, Effect, PendingEffect};
-use super::review::read_proposal;
+use super::review::{default_due, read_proposal};
 use super::{find_pending_by_analysis, Actions, Model, Suggestible, Target};
 use crate::emails::{can_compose, SuggestedAction, SuggestedActionsNotice};
 use crate::error::Error;
@@ -90,6 +91,8 @@ async fn listed(
 ) -> Result<Vec<SuggestedAction>, Error> {
     let suggestions = find_pending_by_analysis(txn, transcript_analysis_id).await?;
     let existing = duplicated_texts(txn, session, &suggestions).await?;
+    // The date the app shows for a suggestion read without one, so both agree.
+    let default = default_due(txn, session, Utc::now()).await?.at.naive_utc();
     Ok(suggestions
         .iter()
         .filter_map(|suggestion| {
@@ -105,8 +108,11 @@ async fn listed(
                 .map(|proposal| SuggestedAction {
                     assignee_ids: Actions::assignees(&proposal).to_vec(),
                     body: proposal.action.action.body.unwrap_or_default(),
-                    due_by: proposal.action.action.due_by.map(|due| due.naive_utc()),
-                    due_phrase: proposal.due_phrase,
+                    due: proposal
+                        .action
+                        .action
+                        .due_by
+                        .map_or(default, |due| due.naive_utc()),
                     duplicate_of: suggestion
                         .duplicate_of_id
                         .and_then(|id| existing.get(&id).cloned()),

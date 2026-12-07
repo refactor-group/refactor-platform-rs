@@ -25,7 +25,7 @@ pub struct Item {
     /// What the action would say.
     pub body: String,
     pub owner: For,
-    pub due: Due,
+    pub due: When,
     /// What the existing action it may repeat says, when the model flagged one.
     pub duplicate_of: Option<String>,
 }
@@ -39,16 +39,6 @@ pub enum For {
     Both,
     /// Nobody was named.
     Nobody,
-}
-
-/// When a suggested action would be due.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Due {
-    /// A date, in the recipient's zone.
-    Date(When),
-    /// A spoken deadline no date was read from, quoted.
-    Phrase(String),
-    None,
 }
 
 templates!(

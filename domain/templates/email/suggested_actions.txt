@@ -7,7 +7,7 @@ Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = em
 {% for item in email.items %}
 Action: {{ item.body }}
 For: {% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}
-Due: {% match item.due %}{% when Due::Date(date) %}{{ date.date }}{% when Due::Phrase(phrase) %}"{{ phrase }}"{% when Due::None %}No due date{% endmatch %}
+Due: {{ item.due.date }}
 {% if let Some(existing) = item.duplicate_of -%}
 Possible duplicate of other action: {{ existing }}
 {% endif -%}

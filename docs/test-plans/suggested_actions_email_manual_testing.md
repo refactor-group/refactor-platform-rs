@@ -129,7 +129,7 @@ VALUES (gen_random_uuid(), :'transcription', 'action', 'completed', 1, 'manual_t
 RETURNING id AS analysis \gset
 
 -- 1: the coachee's, due 23:59 New York time on December 10, 2026 (04:59 UTC on the 11th).
--- 2: the coach's, a spoken deadline only.
+-- 2: the coach's, a spoken deadline only, so it is due on the default date.
 -- 3: both, no deadline, may repeat the existing action.
 INSERT INTO transcript_suggestions
   (id, coaching_session_id, transcript_analysis_id, target, proposal, segment_id, quote,
@@ -193,9 +193,10 @@ Load the fixture with the backend stopped, then start it.
 - **Expect** in each capture's `text`, in this order: `Action: Draft the hiring plan`,
   `Action: Send the interview rubric`, `Action: Agree on the first two roles`.
 - **Expect** in the coachee's copy (London): `For: You` and `Due: Friday, December 11, 2026`
-  under the first; `For: <coach full name>` and `Due: "before the next hiring sync"` under
-  the second; `For: Both of you`, `Due: No due date` and
+  under the first; `For: <coach full name>` under the second; `For: Both of you` and
   `Possible duplicate of other action: Pick the first roles to hire [manual_test]` under the third.
+  The second and third are due on the date the review panel shows for them (`default_due` in
+  the suggestions list), never a quoted phrase or `No due date`.
 - **Expect** in the coach's copy (New York): `For: <coachee full name>` and
   `Due: Thursday, December 10, 2026` under the first; `For: You` under the second; the same
   third item.

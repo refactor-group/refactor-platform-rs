@@ -26,6 +26,7 @@ use crate::user_notification_settings::{upsert, Changes};
 struct Seeded {
     db: DatabaseConnection,
     session: Id,
+    relationship: Id,
     coach: Id,
     coachee: Id,
     organization: Id,
@@ -79,6 +80,7 @@ async fn seed() -> Seeded {
     Seeded {
         db,
         session,
+        relationship,
         coach,
         coachee,
         organization,
@@ -445,9 +447,11 @@ async fn a_due_date_past_a_clock_change_uses_each_recipients_new_offset() -> Res
 }
 
 #[tokio::test]
-async fn a_spoken_deadline_is_quoted_when_no_date_was_read() -> Result<(), Error> {
+async fn an_undated_suggestion_is_due_when_the_next_session_starts() -> Result<(), Error> {
     within_time_limit(async {
         let seeded = seed().await;
+        let next = utc((2099, 3, 3), (15, 0));
+        seed_session(&seeded.db, seeded.relationship, None, next).await;
         let pending = seeded
             .scan(vec![Suggested {
                 due_phrase: Some("before the offsite"),
@@ -458,8 +462,8 @@ async fn a_spoken_deadline_is_quoted_when_no_date_was_read() -> Result<(), Error
         seeded.run(&pending).await?;
 
         let text = seeded.copy_to(seeded.coach).await.text;
-        assert!(text.contains("For: No one yet"), "{text}");
-        assert!(text.contains("Due: \"before the offsite\""), "{text}");
+        assert!(text.contains("Due: Tuesday, March 3, 2099"), "{text}");
+        assert!(!text.contains("before the offsite"), "{text}");
         Ok(())
     })
     .await

@@ -27,7 +27,7 @@ use crate::{
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
         },
-        suggestion::{Due, For, Item, SuggestedActions},
+        suggestion::{For, Item, SuggestedActions},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
     email_outbox::{self, Attachment, Envelope, Subject, TokenEnvelope},
@@ -732,11 +732,7 @@ impl RecipientCopy {
                 (false, true) => For::Other,
                 (false, false) => For::Nobody,
             },
-            due: match (action.due_by, &action.due_phrase) {
-                (Some(due), _) => Due::Date(self.when(due)),
-                (None, Some(phrase)) => Due::Phrase(phrase.clone()),
-                (None, None) => Due::None,
-            },
+            due: self.when(action.due),
             duplicate_of: action.duplicate_of.clone(),
         }
     }
@@ -1412,10 +1408,8 @@ pub(crate) struct SuggestedAction {
     pub(crate) body: String,
     /// Whom it is for; empty when nobody was named.
     pub(crate) assignee_ids: Vec<Id>,
-    /// When it is due, naive UTC.
-    pub(crate) due_by: Option<NaiveDateTime>,
-    /// The spoken deadline, shown when no date was read from it.
-    pub(crate) due_phrase: Option<String>,
+    /// When it is due, naive UTC: the date read from it, else the default the app shows.
+    pub(crate) due: NaiveDateTime,
     /// What the existing action it may repeat says.
     pub(crate) duplicate_of: Option<String>,
 }

@@ -3,7 +3,7 @@
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
-use crate::email_composition::suggestion::{Due, For, Item};
+use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
     Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled,
@@ -162,8 +162,8 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
-/// Three actions suggested from an untitled session: one for Jane with a date, one for Alex
-/// with only a spoken deadline, one for both that may repeat an existing action.
+/// Three actions suggested from an untitled session: one for Jane due on the date it named,
+/// one for Alex and one for both due on the default date, the last maybe repeating an action.
 pub(crate) fn suggested_actions() -> SuggestedActions {
     SuggestedActions {
         parties: parties(),
@@ -174,19 +174,19 @@ pub(crate) fn suggested_actions() -> SuggestedActions {
             Item {
                 body: "Draft the hiring plan".into(),
                 owner: For::You,
-                due: Due::Date(when("Friday, March 6, 2026", "Fri, Mar 6", "12:00 PM")),
+                due: when("Friday, March 6, 2026", "Fri, Mar 6", "12:00 PM"),
                 duplicate_of: None,
             },
             Item {
                 body: "Send the interview rubric".into(),
                 owner: For::Other,
-                due: Due::Phrase("before the next hiring sync".into()),
+                due: when("Wednesday, March 11, 2026", "Wed, Mar 11", "3:00 PM"),
                 duplicate_of: None,
             },
             Item {
                 body: "Agree on the first two roles".into(),
                 owner: For::Both,
-                due: Due::None,
+                due: when("Wednesday, March 11, 2026", "Wed, Mar 11", "3:00 PM"),
                 duplicate_of: Some("Pick the first roles to hire".into()),
             },
         ],
