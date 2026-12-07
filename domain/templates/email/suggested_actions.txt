@@ -3,17 +3,17 @@
 {% block title %}Suggested actions from your session{% endblock %}
 
 {% block content -%}
-Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}{{ title }}, {% endif %}{% if email.just_finished %}the {{ email.parties.session_label }} you just finished with {{ email.parties.other.full_name }}{% else %}your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.date }}{% endif %}. {{ email.review_note() }} {{ email.acceptance_note() }}
+{% if let Some(title) = email.title %}{{ title }}, your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.day }}, produced{% else %}Your {{ email.parties.session_label }} with {{ email.parties.other.full_name }} on {{ email.when.day }} produced{% endif %} {{ email.suggestion_count() }}. {{ email.review_note() }} {{ email.acceptance_note() }}
 {% for item in email.items %}
-Action: {{ item.body }}
-For: {% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}
-Due: {{ item.due.date }}
+- {{ item.body }}
+  {{ email.owner(item) }} · Due {{ item.due.day }}
 {% if let Some(existing) = item.duplicate_of -%}
-Possible duplicate of other action: {{ existing }}
+{{ "  " }}Possible duplicate of "{{ existing }}"
 {% endif -%}
 {% endfor %}
 Review suggestions:
 {{ email.url }}
 
-You can turn these emails off in Settings, Notifications.
+Turn these emails off in Notification settings:
+{{ brand.notification_settings_url }}
 {%- endblock %}

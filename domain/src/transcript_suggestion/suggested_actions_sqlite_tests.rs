@@ -1,10 +1,10 @@
 //! What the suggested actions effect writes, and when it writes nothing, against a real SQL
 //! engine.
 
-use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use chrono::{NaiveDate, NaiveDateTime, Utc};
 use entity::coaching_session_suggested_actions_emails;
 use entity::coaching_sessions;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
+use sea_orm::{DatabaseConnection, EntityTrait, TransactionTrait};
 
 use super::*;
 use crate::email_outbox::OutgoingEmail;
@@ -402,11 +402,8 @@ async fn a_late_evening_due_date_is_the_next_day_in_london() -> Result<(), Error
             seeded.copy_to(seeded.coach).await.text,
             seeded.copy_to(seeded.coachee).await.text,
         );
-        assert!(coach.contains("Due: Tuesday, February 10, 2026"), "{coach}");
-        assert!(
-            coachee.contains("Due: Wednesday, February 11, 2026"),
-            "{coachee}"
-        );
+        assert!(coach.contains("Due Tue, Feb 10"), "{coach}");
+        assert!(coachee.contains("Due Wed, Feb 11"), "{coachee}");
         Ok(())
     })
     .await
@@ -437,10 +434,10 @@ async fn a_due_date_past_a_clock_change_uses_each_recipients_new_offset() -> Res
             seeded.copy_to(seeded.coach).await.text,
             seeded.copy_to(seeded.coachee).await.text,
         );
-        assert!(coach.contains("Due: Monday, March 9, 2026"), "{coach}");
-        assert!(coach.contains("Due: Sunday, March 29, 2026"), "{coach}");
-        assert!(coachee.contains("Due: Monday, March 9, 2026"), "{coachee}");
-        assert!(coachee.contains("Due: Monday, March 30, 2026"), "{coachee}");
+        assert!(coach.contains("Due Mon, Mar 9"), "{coach}");
+        assert!(coach.contains("Due Sun, Mar 29"), "{coach}");
+        assert!(coachee.contains("Due Mon, Mar 9"), "{coachee}");
+        assert!(coachee.contains("Due Mon, Mar 30"), "{coachee}");
         Ok(())
     })
     .await
@@ -462,7 +459,7 @@ async fn an_undated_suggestion_is_due_when_the_next_session_starts() -> Result<(
         seeded.run(&pending).await?;
 
         let text = seeded.copy_to(seeded.coach).await.text;
-        assert!(text.contains("Due: Tuesday, March 3, 2099"), "{text}");
+        assert!(text.contains("Due Tue, Mar 3"), "{text}");
         assert!(!text.contains("before the offsite"), "{text}");
         Ok(())
     })
@@ -492,7 +489,7 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
         for recipient in [seeded.coach, seeded.coachee] {
             let text = seeded.copy_to(recipient).await.text;
             assert!(
-                text.contains("Possible duplicate of other action: Pick the first roles to hire"),
+                text.contains("Possible duplicate of \"Pick the first roles to hire\""),
                 "{text}"
             );
         }
@@ -502,43 +499,18 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn a_session_that_just_ended_reads_as_just_finished() -> Result<(), Error> {
+async fn the_session_is_named_by_its_date() -> Result<(), Error> {
     within_time_limit(async {
         let seeded = seed().await;
-        coaching_sessions::ActiveModel {
-            id: Set(seeded.session),
-            date: Set(Utc::now().naive_utc() - TimeDelta::minutes(70)),
-            ..Default::default()
-        }
-        .update(&seeded.db)
-        .await
-        .expect("the session moves to an hour ago");
         let pending = seeded.three().await;
 
         seeded.run(&pending).await?;
 
         let text = seeded.copy_to(seeded.coach).await.text;
         assert!(
-            text.contains("the coaching session you just finished with"),
+            text.contains("your coaching session with Test User on Tue, Feb 10, produced"),
             "{text}"
         );
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn a_session_that_ended_days_ago_is_named_by_its_date() -> Result<(), Error> {
-    within_time_limit(async {
-        let seeded = seed().await;
-        let pending = seeded.three().await;
-
-        seeded.run(&pending).await?;
-
-        let text = seeded.copy_to(seeded.coach).await.text;
-        assert!(text.contains("your coaching session with"), "{text}");
-        assert!(text.contains("on Tuesday, February 10, 2026."), "{text}");
-        assert!(!text.contains("just finished"), "{text}");
         Ok(())
     })
     .await
