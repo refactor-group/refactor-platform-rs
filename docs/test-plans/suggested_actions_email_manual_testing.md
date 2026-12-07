@@ -4,7 +4,7 @@ Covers the email that lists the actions suggested from a session (rs#514): the
 `transcript_analysis_effects` row a completed scan leaves, the `transcript-analysis-effects`
 job that runs it, the once-ever claim in `coaching_session_suggested_actions_emails`, who
 receives a copy (members with `suggested_actions_email_enabled` on), retries and failure, a
-cancel before the email goes out, the settings API and the migration's backfill.
+cancel before the email goes out and the migration's backfill.
 
 The plan drives the job directly: an SQL fixture writes what a scan's commit leaves (a
 completed analysis, its suggestions and a pending effect), the job writes the emails to the
@@ -17,34 +17,21 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
 
 ## What is implemented (expected behavior)
 
-- A pending effect is run at startup, on a wake after a scan commits, and on a 60 second tick.
-- The run claims the session once ever, then writes one `email_outbox` row of kind
-  `suggested_actions` per participant who is still a member of the organization and has
-  `suggested_actions_email_enabled` on (the default when they have no settings row), each with
-  `subject_key` `user/{their id}`. The effect row is deleted in the same transaction.
-- A session claimed before gets no email; the effect row is still deleted.
-- The claim is kept even when nobody receives a copy.
-- Each copy lists the analysis's suggestions still waiting for review (pending, with no
-  created action), oldest first, and its subject counts only those. When none are left, no
-  email is written and the claim is kept. Each item shows its text, `For:` (You, the
-  other participant's full name, Both of you, or No one yet), `Due:` (the date in the
-  recipient's own zone, or the spoken deadline in quotes, or No due date) and, for a flagged
-  duplicate, `Possible duplicate of other action:` with the existing action's text. Its one button opens
-  `/coaching-sessions/{session_id}?tab=actions&review=suggestions`.
-- A failed run rolls back (no claim, no outbox rows), keeps the row with `attempts` counted,
-  `last_error` the error kind only and `not_before` pushed out by the backoff. The fifth
-  failure marks the row `failed` with `finished_at` set and logs
+The rules are in `docs/architecture/transcript_suggestions.md` (Effects). What the cases read back:
+
+- One `email_outbox` row of kind `suggested_actions` per recipient, `subject_key`
+  `user/{their id}`; one `coaching_session_suggested_actions_emails` row per session, kept
+  even when nobody receives a copy; the `transcript_analysis_effects` row deleted in the same
+  transaction.
+- A failed run keeps the effect row `pending` with `attempts` counted, `last_error` the error
+  kind only and `not_before` pushed out, and logs
+  `[transcript-analysis-effects] suggested_actions <id> attempt <n> will be retried` at WARN.
+  The fifth failure marks it `failed` with `finished_at` set and logs
   `[transcript-analysis-effects] suggested_actions <id> failed` at ERROR.
-- A row naming an effect this build does not know is released with its attempt given back,
-  to run again after as long as it has been owed (at least 30 seconds, at most 30 minutes).
-  Once it is over 24 hours old it is marked `failed` with `last_error` `unknown effect` and
-  one ERROR line `[transcript-analysis-effects] <effect> <id> failed: unknown effect`.
-- Deleting the session cascades to its pending effects, so nothing is sent.
-- `GET /users/{user_id}/notification_settings` answers the defaults when there is no row;
-  `PUT` writes only the fields it is given and answers the full settings; an unknown field
-  is a 422; another user's settings are a 403.
-- The migration `m20261204_000001_create_transcript_analysis_effects` writes a claim row for
-  every session that already has suggestions.
+- A row naming an unknown effect is released with its attempt given back
+  (`<effect> <id> is not a known effect; released for later` at WARN); past 24 hours it is
+  `failed` with `last_error` `unknown effect`
+  (`[transcript-analysis-effects] <effect> <id> failed: unknown effect` at ERROR).
 
 ## Needs
 
@@ -53,7 +40,7 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
 - Local Postgres with migrations applied and seed data (`cargo run --bin seed_db`), so the
   seeded coaching relationship and its sessions exist.
 - psql against the local database (`DATABASE_URL`).
-- A cookie jar for the coach and the coachee (cases I and J).
+- A cookie jar for the coach and the coachee (cases D and I).
 - Env vars when starting the backend: `RESEND_BASE_URL`, `RESEND_API_KEY` (any non-empty
   value), `FRONTEND_BASE_URL`. Without `FRONTEND_BASE_URL` the backend logs
   `[suggested-actions] FRONTEND_BASE_URL is not set` at startup and never runs the effect.
@@ -62,24 +49,10 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
 
 ## Setup
 
-1. Save the mock Resend as `/tmp/mock_resend.py`. It records every request and answers 200:
-
-   ```python
-   import json, http.server
-   class H(http.server.BaseHTTPRequestHandler):
-       def do_POST(self):
-           body = self.rfile.read(int(self.headers.get('content-length', 0)))
-           with open('/tmp/resend_capture.jsonl', 'a') as f:
-               f.write(json.dumps({'path': self.path, 'key': self.headers.get('Idempotency-Key'),
-                                   'body': json.loads(body or b'{}')}) + '\n')
-           self.send_response(200); self.end_headers()
-           self.wfile.write(b'{"id":"mock"}')
-       def log_message(self, *a): pass
-   http.server.HTTPServer(('127.0.0.1', 4555), H).serve_forever()
-   ```
-
-2. Start it: `python3 /tmp/mock_resend.py &`
-3. Build the backend (`cargo build`), but do not start it yet; case A starts it.
+1. Save and start the mock Resend from
+   [`email_outbox_manual_testing.md`](email_outbox_manual_testing.md) (its Setup steps 1 and
+   2). It answers 200 unless `/tmp/resend_fail` exists; keep that file absent here.
+2. Build the backend (`cargo build`), but do not start it yet; case A starts it.
 
    ```
    RESEND_BASE_URL=http://localhost:4555 \
@@ -88,7 +61,7 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
      ./target/debug/refactor_platform_rs -l INFO --port 4001 2>&1 | tee /tmp/suggested_actions_backend.log
    ```
 
-4. Keep the API helpers for cases I and J:
+3. Keep the API helpers for cases D and I:
 
    ```sh
    BASE=http://localhost:4001
@@ -100,7 +73,7 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
    login coachee calebbourg2@gmail.com password
    ```
 
-5. Pick a session of the seeded relationship with no transcription yet and note the people:
+4. Pick a session of the seeded relationship with no transcription yet and note the people:
 
    ```sql
    SELECT s.id AS session, r.coach_id, r.coachee_id, r.organization_id, s.date
@@ -121,7 +94,7 @@ Design: `docs/architecture/transcript_suggestions.md` (Effects),
 
 ## Fixture
 
-Run in psql with the ids from Setup step 5. It writes what a scan's commit leaves: a
+Run in psql with the ids from Setup step 4. It writes what a scan's commit leaves: a
 completed transcription with one segment, a completed action analysis, three suggestions
 and a pending effect. Everything carries `manual_test` (the recording's `bot_id`, the
 transcription's `external_id`, the duplicate action's text) so Cleanup can find it.
@@ -202,7 +175,7 @@ WHERE coaching_session_id = :'session';
 
 To rerun the fixture on the same session, first delete what the last run left: its claim row,
 its outbox rows and its fixture rows (Cleanup steps 1 to 3). A case that says "a fresh
-session" may use another session from Setup step 5 instead.
+session" may use another session from Setup step 4 instead.
 
 ---
 
@@ -366,29 +339,7 @@ curl -s -b /tmp/coach.jar -H "$VER" -X DELETE "$BASE/coaching_sessions/<session>
 - **Expect** the effect row gone (cascaded with the session), no claim row, no outbox rows of
   kind `suggested_actions` for the session, and no captures for it.
 
-### J. Settings API
-
-As the coachee, with no settings row (`DELETE FROM refactor_platform.user_notification_settings
-WHERE user_id = '<coachee>'` first):
-
-| Request | Expect |
-|---|---|
-| `GET /users/<coachee>/notification_settings` | 200, `suggested_actions_email_enabled` `true`, and still no row |
-| `PUT` with `{}` | 200, the full settings, unchanged |
-| `PUT` with `{"suggested_actions_email_enabled": false}` | 200, `false`; a row now exists |
-| `PUT` with `{"suggested_actions_email_enabled": null}` | 200, still `false` |
-| `PUT` with `{"unknown_field": true}` | 422 |
-| `GET` and `PUT` `/users/<coach>/notification_settings` | 403 |
-
-```sh
-curl -s -b /tmp/coachee.jar -H "$VER" "$BASE/users/<coachee>/notification_settings"
-curl -s -b /tmp/coachee.jar -H "$VER" -H 'content-type: application/json' -X PUT \
-  "$BASE/users/<coachee>/notification_settings" -d '{}' -w '\n%{http_code}\n'
-```
-
-Turn the setting back on afterwards.
-
-### K. Backfill
+### J. Backfill
 
 With the backend stopped, roll the effects migration back, load the fixture's rows from
 `actions` through `transcript_suggestions` on a fresh session (skip the effect insert, whose
@@ -424,7 +375,7 @@ LIMIT 1`), so `-n 1` rolls back only it.
    AND recipient_user_id IN ('<coach>', '<coachee>');`
 2. Claim rows of the sessions you used: `DELETE FROM
    refactor_platform.coaching_session_suggested_actions_emails WHERE coaching_session_id IN
-   (...);` (after case K, only those, not the backfilled ones).
+   (...);` (after case J, only those, not the backfilled ones).
 3. Fixture rows: deleting the transcriptions cascades to their analyses, suggestions and
    effects, and to their segments.
 
@@ -440,4 +391,4 @@ LIMIT 1`), so `-n 1` rolls back only it.
    and the coachee's role if case E left it removed.
 6. A session cancelled in case I stays cancelled; reseed (`cargo run --bin seed_db`) if you
    need it back.
-7. Stop the mock and remove `/tmp/resend_capture.jsonl`.
+7. Stop the mock and remove its files: `rm -f /tmp/resend_capture.jsonl /tmp/resend_fail`.
