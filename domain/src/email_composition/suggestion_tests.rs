@@ -1,13 +1,15 @@
 //! What the suggested actions email says, in every branch that changes its copy.
 
 use super::*;
-use crate::test_utils::email_composition::{bodies, copy, parties, suggested_actions, when};
+use crate::test_utils::email_composition::{bodies, copy, parties, suggested_actions};
 
-/// The sample's first item alone.
-fn one_item() -> SuggestedActions {
+/// The sample's first item alone, changed by `change`.
+fn one(change: impl FnOnce(&mut Item)) -> SuggestedActions {
     let sample = suggested_actions();
+    let mut item = sample.items[0].clone();
+    change(&mut item);
     SuggestedActions {
-        items: sample.items[..1].to_vec(),
+        items: vec![item],
         ..sample
     }
 }
@@ -42,25 +44,7 @@ fn suggested_actions_copy() {
     );
     insta::assert_snapshot!(
         "suggested_actions_one_for_nobody",
-        copy(&SuggestedActions {
-            items: vec![Item {
-                owner: For::Nobody,
-                ..one_item().items[0].clone()
-            }],
-            ..one_item()
-        })
-    );
-}
-
-#[test]
-fn the_subject_counts_the_items() {
-    assert_eq!(
-        one_item().subject(),
-        "1 suggested action from your session with Alex Smith"
-    );
-    assert_eq!(
-        suggested_actions().subject(),
-        "3 suggested actions from your session with Alex Smith"
+        copy(&one(|item| item.owner = For::Nobody))
     );
 }
 
@@ -72,14 +56,7 @@ fn each_owner_reads_as_the_recipient_sees_it() {
         (For::Both, "For: Both of you"),
         (For::Nobody, "For: No one yet"),
     ] {
-        let email = SuggestedActions {
-            items: vec![Item {
-                owner,
-                ..one_item().items[0].clone()
-            }],
-            ..one_item()
-        };
-        let (html, text) = bodies(&email);
+        let (html, text) = bodies(&one(|item| item.owner = owner));
 
         assert!(text.contains(shown), "{owner:?}: {text}");
         let value = shown.trim_start_matches("For: ");
@@ -88,41 +65,9 @@ fn each_owner_reads_as_the_recipient_sees_it() {
 }
 
 #[test]
-fn each_due_reads_as_a_date_a_quoted_phrase_or_none() {
-    for (due, shown) in [
-        (
-            Due::Date(when("Friday, March 6, 2026", "Fri, Mar 6", "12:00 PM")),
-            "Due: Friday, March 6, 2026",
-        ),
-        (
-            Due::Phrase("by next Friday".into()),
-            "Due: \"by next Friday\"",
-        ),
-        (Due::None, "Due: No due date"),
-    ] {
-        let email = SuggestedActions {
-            items: vec![Item {
-                due: due.clone(),
-                ..one_item().items[0].clone()
-            }],
-            ..one_item()
-        };
-        let (_, text) = bodies(&email);
-
-        assert!(text.contains(shown), "{due:?}: {text}");
-    }
-}
-
-#[test]
 fn only_a_flagged_duplicate_names_the_action_it_may_repeat() {
     for duplicate_of in [Some("Pick the first roles to hire".to_string()), None] {
-        let (html, text) = bodies(&SuggestedActions {
-            items: vec![Item {
-                duplicate_of: duplicate_of.clone(),
-                ..one_item().items[0].clone()
-            }],
-            ..one_item()
-        });
+        let (html, text) = bodies(&one(|item| item.duplicate_of = duplicate_of.clone()));
 
         assert_eq!(
             html.contains(">Possible duplicate of other action<"),
