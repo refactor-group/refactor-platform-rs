@@ -850,6 +850,34 @@ fn recipient_envelopes<E: Email>(
         .collect()
 }
 
+/// The email for each of `parties`' participants that `reach` names, each in their own
+/// conversation, so they never wait behind a session's invites.
+fn personal_envelopes<E: Email>(
+    composing: &Composing,
+    parties: &InviteParties,
+    relationship_id: Id,
+    reach: &[Id],
+    email_for: impl Fn(RecipientCopy) -> E,
+) -> Vec<Envelope> {
+    recipient_envelopes(
+        &composing.brand,
+        &Audience {
+            participants: &parties.participants(),
+            member_ids: reach,
+        },
+        &parties.organization,
+        relationship_id,
+        &[],
+        email_for,
+    )
+    .into_iter()
+    .map(|envelope| Envelope {
+        subject: Subject::User(envelope.recipient_id),
+        ..envelope
+    })
+    .collect()
+}
+
 /// The session-cancelled email for each participant `audience` may reach, carrying the
 /// `CANCEL` for `session`'s event. `zone` is the zone from [`invite_zone`]. `session` must
 /// already carry the `SEQUENCE` that outranks the event's last invite.
@@ -1368,24 +1396,13 @@ impl AssignmentNotice {
             debug!("Skipping the action assigned email to {id}: not a member of the organization")
         });
         let url = notice.composing.page.session(action.coaching_session_id);
-        let emails = recipient_envelopes(
-            &notice.composing.brand,
-            &Audience {
-                participants: &notice.parties.participants(),
-                member_ids: &reach,
-            },
-            &notice.parties.organization,
+        let emails = personal_envelopes(
+            &notice.composing,
+            &notice.parties,
             notice.relationship_id,
-            &[],
+            &reach,
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
-        )
-        .into_iter()
-        // Their own conversation, so they never wait behind a session's invites.
-        .map(|envelope| Envelope {
-            subject: Subject::User(envelope.recipient_id),
-            ..envelope
-        })
-        .collect();
+        );
         write(txn, emails).await.map(|_| ())
     }
 }
@@ -1447,24 +1464,13 @@ impl SuggestedActionsNotice {
         actions: &[SuggestedAction],
     ) -> Result<(), Error> {
         let url = self.composing.page.session(session.id);
-        let emails = recipient_envelopes(
-            &self.composing.brand,
-            &Audience {
-                participants: &self.parties.participants(),
-                member_ids: &self.reach,
-            },
-            &self.parties.organization,
+        let emails = personal_envelopes(
+            &self.composing,
+            &self.parties,
             self.relationship_id,
-            &[],
+            &self.reach,
             |copy| copy.suggested_actions(session, actions, url.clone()),
-        )
-        .into_iter()
-        // Their own conversation, so they never wait behind a session's invites.
-        .map(|envelope| Envelope {
-            subject: Subject::User(envelope.recipient_id),
-            ..envelope
-        })
-        .collect();
+        );
         write(txn, emails).await.map(|_| ())
     }
 }
