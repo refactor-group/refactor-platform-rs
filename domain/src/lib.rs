@@ -63,6 +63,7 @@ pub mod transcript_suggestion;
 pub mod transcription;
 pub mod user;
 pub mod user_lookup;
+pub mod user_notification_settings;
 pub mod user_role;
 
 pub mod gateway;
