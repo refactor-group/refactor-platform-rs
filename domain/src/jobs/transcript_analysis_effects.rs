@@ -78,18 +78,7 @@ impl Sweep {
                 // The kind only: an effect's message may name what it was writing.
                 let kind = format!("domain error: {}", e.error_kind.label());
                 if pending.attempts >= MAX_ATTEMPTS {
-                    error!(
-                        "[transcript-analysis-effects] {} {} failed: {kind}",
-                        pending.effect, pending.id
-                    );
-                    let failed = transcript_analysis_effect::fail(
-                        db,
-                        pending,
-                        Utc::now().naive_utc(),
-                        &kind,
-                    )
-                    .await;
-                    log_unrecorded(pending, "failure", failed);
+                    fail_for_good(db, pending, &kind).await;
                 } else {
                     warn!(
                         "[transcript-analysis-effects] {} {} attempt {} will be retried: {kind}",
@@ -109,12 +98,7 @@ impl Sweep {
         let now = Utc::now().naive_utc();
         let age = now - pending.created_at;
         if age > UNKNOWN_EFFECT_MAX_AGE {
-            error!(
-                "[transcript-analysis-effects] {} {} failed: {UNKNOWN_EFFECT}",
-                pending.effect, pending.id
-            );
-            let failed = transcript_analysis_effect::fail(db, pending, now, UNKNOWN_EFFECT).await;
-            log_unrecorded(pending, "failure", failed);
+            fail_for_good(db, pending, UNKNOWN_EFFECT).await;
             return;
         }
         // Likely a rollback past the build that added it; it runs once that build is back.
@@ -125,6 +109,17 @@ impl Sweep {
         let wait = age.clamp(self.policy.base, self.policy.cap);
         release_after(db, pending, wait, UNKNOWN_EFFECT, true).await;
     }
+}
+
+/// Fails a held row for good with `reason`.
+async fn fail_for_good(db: &DatabaseConnection, pending: &PendingEffect, reason: &str) {
+    error!(
+        "[transcript-analysis-effects] {} {} failed: {reason}",
+        pending.effect, pending.id
+    );
+    let failed =
+        transcript_analysis_effect::fail(db, pending, Utc::now().naive_utc(), reason).await;
+    log_unrecorded(pending, "failure", failed);
 }
 
 /// Releases a held row for a later attempt after `wait`, giving back its attempt when
@@ -151,12 +146,8 @@ async fn attempt(
     pending: &PendingEffect,
 ) -> Result<bool, Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    if let Err(e) = effect.run(&txn, pending).await {
-        txn.rollback()
-            .await
-            .map_err(entity_api::error::Error::from)?;
-        return Err(e);
-    }
+    // A dropped transaction rolls back.
+    effect.run(&txn, pending).await?;
     if !transcript_analysis_effect::complete(&txn, pending).await? {
         txn.rollback()
             .await
