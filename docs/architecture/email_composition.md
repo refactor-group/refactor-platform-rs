@@ -75,15 +75,15 @@ on its own line.
 
 The colors are the frontend's tokens, which refactor-platform-fe's `docs/design-system.md`
 lists under "Using the system outside the app". The layout follows the email spec in the
-Claude Design project's `design-system.md` (section 14): a Well canvas behind one white card
-(1px border, 16px radius, 32px padding), Inter where it is installed and the system stack
-elsewhere (no web font is loaded), and the spec's type scale. Inside the card come a short sentence-case title,
-"Hi {first name},", one or two sentences, a details block of label-over-value rows (When,
-With, Length, and Where when there is a meeting link), one pill button labelled as the
-app labels it ("Open session"), and a secondary line naming the calendar attachment.
-Cancellations put their statement in a neutral notice and have no button. The footer
-below the card says why the person received the email, with the organization's name,
-plus the contact address and the company and privacy links.
+Claude Design project's `design-system.md` (section 14): a Well canvas behind one white
+card (1px border, 16px radius, 32px padding), Inter where it is installed and the system
+stack elsewhere (no web font is loaded), and the spec's type scale. Inside the card come a
+short sentence-case title, "Hi {first name},", one or two sentences, a details block of
+label-over-value rows (When, With, Length), one pill button labelled as the app labels it
+("Open session"), and a secondary line naming the calendar attachment. Cancellations put
+their statement in a neutral notice and have no button. The footer below the card says why
+the person received the email, with the organization's name, plus the contact address and
+the company and privacy links.
 
 Above the card sits the R monogram with the "Refactor Coach" wordmark beside it, set as the
 app sets it (18px, weight 500, Ink), on every email. One deliberate departure from section

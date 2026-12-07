@@ -92,7 +92,6 @@ pub(crate) fn session_reminder() -> SessionReminder {
         when: march_4(),
         duration: "1 hour".into(),
         url: SESSION_URL.into(),
-        meeting_url: Some("https://meet.example.com/alex-jane".into()),
     }
 }
 

@@ -811,7 +811,6 @@ impl SessionCopy {
             when: self.when,
             duration,
             url,
-            meeting_url: session.meeting_url.clone(),
         }
     }
 }

@@ -162,8 +162,6 @@ pub struct SessionReminder {
     pub when: When,
     pub duration: String,
     pub url: String,
-    /// Where they meet, when the session has a meeting link.
-    pub meeting_url: Option<String>,
 }
 
 templates!(
