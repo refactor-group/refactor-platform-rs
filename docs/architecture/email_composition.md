@@ -154,15 +154,10 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   actions tab (`/coaching-sessions/{session_id}?tab=actions`). The copy names who assigned it, or tells an
   assignee who assigned it to themselves "You assigned yourself an action". It carries no
   calendar part.
-- **Suggested actions**: the `transcript-analysis-effects` job writes it in the transaction
-  that runs the `SuggestedActions` effect and completes its row, after the session's
-  once-ever claim. A `SuggestedActionsNotice` loads the parties, who is still a member and
-  each one's `suggested_actions_email_enabled` setting on that transaction; each copy lists
-  the analysis' suggestions oldest first with whom each is for as that recipient reads it,
-  its due date in their zone (or the quoted spoken deadline, or no due date) and the
-  existing action it may repeat, and links to
-  `/coaching-sessions/{session_id}?tab=actions&review=suggestions`. It goes in each
-  recipient's own conversation and carries no calendar part.
+- **Suggested actions**: written by the `SuggestedActions` effect (see
+  [Effects](transcript_suggestions.md#effects)). Each copy lists the suggestions still waiting
+  for review, as that recipient reads them, links to
+  `/coaching-sessions/{session_id}?tab=actions&review=suggestions` and carries no calendar part.
 - **Added to organization**: the grant of a role to an existing user writes their email in
   its transaction, after the membership, relationship and audit writes. Everything it names
   is already read on that transaction (the organization, the locked user, and how many
