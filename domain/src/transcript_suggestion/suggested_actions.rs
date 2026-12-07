@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use entity_api::coaching_session_suggested_actions_email::claim;
 use log::*;
 use sea_orm::DatabaseTransaction;
 use service::config::Config;
@@ -11,7 +12,6 @@ use service::config::Config;
 use super::effect::{Completed, Effect, PendingEffect};
 use super::review::read_proposal;
 use super::{find_pending_by_analysis, Actions, Model, Suggestible, Target};
-use crate::coaching_session_suggested_actions_email::claim;
 use crate::emails::{can_compose, SuggestedAction, SuggestedActionsNotice};
 use crate::error::Error;
 use crate::{action, coaching_sessions, Id};

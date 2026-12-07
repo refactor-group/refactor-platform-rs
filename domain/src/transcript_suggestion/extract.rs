@@ -269,7 +269,6 @@ async fn store<S: Suggestible>(
             &txn,
             &Completed {
                 transcript_analysis_id: analysis.id,
-                coaching_session_id,
                 target: S::TARGET,
                 suggestions: &suggestions,
             },

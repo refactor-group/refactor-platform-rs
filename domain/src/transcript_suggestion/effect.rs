@@ -22,7 +22,6 @@ pub use entity_api::transcript_analysis_effect::Claimed as PendingEffect;
 /// What a completed scan stored.
 pub struct Completed<'a> {
     pub transcript_analysis_id: Id,
-    pub coaching_session_id: Id,
     pub target: Target,
     pub suggestions: &'a [Model],
 }
@@ -65,7 +64,7 @@ impl Effects {
         &self,
         txn: &DatabaseTransaction,
         completed: &Completed<'_>,
-    ) -> Result<usize, Error> {
+    ) -> Result<u64, Error> {
         let rows = self
             .effects
             .iter()
@@ -75,9 +74,9 @@ impl Effects {
                 effect: effect.name().to_string(),
             })
             .collect();
-        let inserted = insert_batch(txn, rows, Utc::now().naive_utc()).await?;
-        // A batch holds one row per registered effect, far below `usize`.
-        Ok(usize::try_from(inserted).unwrap_or(usize::MAX))
+        insert_batch(txn, rows, Utc::now().naive_utc())
+            .await
+            .map_err(Into::into)
     }
 
     /// Wakes the job so rows committed just now run at once.

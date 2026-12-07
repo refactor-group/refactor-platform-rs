@@ -32,7 +32,6 @@ pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;
 pub mod coaching_session_series;
-pub(crate) mod coaching_session_suggested_actions_email;
 pub mod coaching_session_topic;
 pub mod coaching_session_view;
 pub mod collab_import;
