@@ -19,8 +19,9 @@ fn signed_in(app: &TestApp) -> HashSet<String> {
         .collect()
 }
 
-/// Pins the formats of `tower-sessions` and `axum-login`: if either changes how a login is
-/// stored, the job would silently count no one.
+/// Pins the `Record` and `axum-login` layouts of a real login: if either changes, the job
+/// would silently count no one. The store's own encoding is copied, not pinned; see the
+/// `active_users` module docs.
 #[tokio::test]
 async fn decodes_the_user_a_login_stores() {
     let mut app = TestApp::new().await;

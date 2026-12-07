@@ -38,7 +38,6 @@ pub(crate) async fn sse_handler(
         while let Some(event) = rx.recv().await {
             yield event;
         }
-        info!("SSE connection closed, cleaning up");
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default())

@@ -98,13 +98,14 @@ impl ConnectionRegistry {
             // Update secondary index
             if let Some(mut entry) = self.user_index.get_mut(&user_id) {
                 entry.remove(connection_id);
-
-                // Clean up empty user entries
-                if entry.is_empty() {
-                    drop(entry); // Release lock before removal
-                    self.user_index.remove(&user_id);
-                }
             }
+
+            // Clean up the user's entry if it is still empty. Checked under the map's own
+            // lock: a `register` for the same user between the two steps (a reloaded tab)
+            // has added to the set, and removing it unconditionally would drop that
+            // connection from the index.
+            self.user_index
+                .remove_if(&user_id, |_, connections| connections.is_empty());
         }
     }
 

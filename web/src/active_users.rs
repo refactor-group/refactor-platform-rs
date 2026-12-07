@@ -18,9 +18,13 @@
 //! `refactor-platform-observability`.
 //!
 //! The signed-in users come from the session store's rows. Their format belongs to
-//! `tower-sessions-sqlx-store` (a MessagePack `Record`) and `axum-login` (its data under
-//! `axum-login.data`); `decodes_the_user_a_login_stores` pins both. A record also holds
-//! the user's password hash, so a record is never logged.
+//! `tower-sessions-sqlx-store` (a `Record` encoded with `rmp_serde::to_vec`, in
+//! `postgres_store.rs` as of 0.14.2) and `axum-login` (its data under `axum-login.data`).
+//! `decodes_the_user_a_login_stores` pins the `Record` and axum-login layouts through a real
+//! login, but its store encodes the way the Postgres store does by copying it, so a store
+//! upgrade that changes the encoding passes the tests: recheck `postgres_store.rs` then. A
+//! record also holds the user's password hash, so neither a record nor a decoder's error
+//! message is ever logged.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -74,14 +78,16 @@ fn count(signed_in: &HashSet<String>, connected: &HashSet<String>) -> Counts {
 
 /// The user a stored session is signed in as, or `None` for a session with no one
 /// signed in.
-fn signed_in_user(blob: &[u8]) -> Result<Option<Id>, String> {
-    let record: Record =
-        rmp_serde::from_slice(blob).map_err(|e| format!("not a session record: {e}"))?;
+///
+/// The error is a fixed description. Decoders' own messages can quote the value they
+/// rejected, which here could be the session id or the password hash.
+fn signed_in_user(blob: &[u8]) -> Result<Option<Id>, &'static str> {
+    let record: Record = rmp_serde::from_slice(blob).map_err(|_| "not a session record")?;
     let Some(data) = record.data.get(AUTH_DATA_KEY) else {
         return Ok(None);
     };
-    let data: AuthData = serde_json::from_value(data.clone())
-        .map_err(|e| format!("unexpected {AUTH_DATA_KEY}: {e}"))?;
+    let data: AuthData =
+        serde_json::from_value(data.clone()).map_err(|_| "unexpected axum-login.data")?;
     Ok(data.user_id)
 }
 
@@ -121,7 +127,7 @@ impl Job for ActiveUsers {
         for row in &rows {
             let user = row
                 .try_get::<Vec<u8>>("", "data")
-                .map_err(|e| e.to_string())
+                .map_err(|_| "no data column")
                 .and_then(|blob| signed_in_user(&blob));
             match user {
                 Ok(Some(user)) => {
@@ -129,7 +135,6 @@ impl Job for ActiveUsers {
                 }
                 Ok(None) => {}
                 Err(reason) => {
-                    // The reason names the format problem only, never the record's contents.
                     if undecodable == 0 {
                         warn!("[active-users] a session could not be read: {reason}");
                     }
