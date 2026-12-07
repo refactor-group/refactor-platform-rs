@@ -26,6 +26,7 @@ pub use entity_api::{
 pub mod action;
 pub mod agreement;
 pub mod audit_event;
+pub mod authorized_session;
 pub mod coaching_relationship;
 pub mod coaching_session;
 pub(crate) mod coaching_session_goal;

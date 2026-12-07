@@ -36,6 +36,7 @@ use tokio::signal::{self, unix::SignalKind};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+mod active_users;
 mod controller;
 mod error;
 pub(crate) mod extractors;
@@ -139,7 +140,7 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
     // Session layer
     let session_store = PostgresStore::new(session_pool(&app_state.config).await?)
         .with_schema_name(SCHEMA)
-        .and_then(|store| store.with_table_name("authorized_sessions"))
+        .and_then(|store| store.with_table_name(domain::authorized_session::TABLE))
         .map_err(|err| {
             error!("Session store configuration is invalid: {err}");
             Error::Web(WebErrorKind::Other)
@@ -206,6 +207,9 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
         }
         None => info!("ASSEMBLY_AI_API_KEY not set, transcript suggestions disabled"),
     }
+    scheduler.spawn(active_users::ActiveUsers::new(Arc::clone(
+        &app_state.sse_manager,
+    )));
     let job_handles = scheduler.into_handles();
 
     // Background sweep of the user_lookup_attempts throttle table. Unlike the audit

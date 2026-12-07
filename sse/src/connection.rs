@@ -98,13 +98,14 @@ impl ConnectionRegistry {
             // Update secondary index
             if let Some(mut entry) = self.user_index.get_mut(&user_id) {
                 entry.remove(connection_id);
-
-                // Clean up empty user entries
-                if entry.is_empty() {
-                    drop(entry); // Release lock before removal
-                    self.user_index.remove(&user_id);
-                }
             }
+
+            // Clean up the user's entry if it is still empty. Checked under the map's own
+            // lock: a `register` for the same user between the two steps (a reloaded tab)
+            // has added to the set, and removing it unconditionally would drop that
+            // connection from the index.
+            self.user_index
+                .remove_if(&user_id, |_, connections| connections.is_empty());
         }
     }
 
@@ -132,6 +133,19 @@ impl ConnectionRegistry {
         self.closed.store(true, Ordering::SeqCst);
         self.connections.clear();
         self.user_index.clear();
+    }
+
+    /// The users with at least one open connection.
+    pub fn connected_user_ids(&self) -> HashSet<UserId> {
+        self.user_index
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
+    }
+
+    /// How many connections are open, counting each tab separately.
+    pub fn connection_count(&self) -> usize {
+        self.connections.len()
     }
 
     /// Broadcast message to all connections - O(n) (unavoidable, but explicit)
@@ -186,5 +200,41 @@ mod tests {
         registry.register("coach".to_string(), sender);
 
         assert_eq!(receiver.try_recv().unwrap_err(), TryRecvError::Disconnected);
+    }
+
+    #[test]
+    fn connected_user_ids_counts_each_user_once() {
+        let registry = ConnectionRegistry::new();
+        let (first_tab, _first_rx) = mpsc::unbounded_channel();
+        let (second_tab, _second_rx) = mpsc::unbounded_channel();
+        let (other, _other_rx) = mpsc::unbounded_channel();
+        registry.register("coach".to_string(), first_tab);
+        registry.register("coach".to_string(), second_tab);
+        registry.register("coachee".to_string(), other);
+
+        assert_eq!(registry.connection_count(), 3);
+        assert_eq!(
+            registry.connected_user_ids(),
+            HashSet::from(["coach".to_string(), "coachee".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_user_whose_last_connection_closes_is_no_longer_connected() {
+        let registry = ConnectionRegistry::new();
+        let (first_tab, _first_rx) = mpsc::unbounded_channel();
+        let (second_tab, _second_rx) = mpsc::unbounded_channel();
+        let first = registry.register("coach".to_string(), first_tab);
+        let second = registry.register("coach".to_string(), second_tab);
+
+        registry.unregister(&first);
+        assert_eq!(
+            registry.connected_user_ids(),
+            HashSet::from(["coach".to_string()])
+        );
+
+        registry.unregister(&second);
+        assert!(registry.connected_user_ids().is_empty());
+        assert_eq!(registry.connection_count(), 0);
     }
 }

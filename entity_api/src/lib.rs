@@ -21,6 +21,7 @@ pub mod actor;
 mod advisory_lock;
 pub mod agreement;
 pub mod audit_event;
+pub mod authorized_session;
 pub mod cancelled_coaching_session;
 pub mod cancelled_coaching_session_series;
 pub mod coaching_relationship;
