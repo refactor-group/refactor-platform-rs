@@ -97,3 +97,29 @@ async fn deleting_a_user_deletes_their_settings() -> Result<(), Error> {
     })
     .await
 }
+
+#[tokio::test]
+async fn a_stored_choice_can_be_turned_back_on() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        upsert(&db, user_id, email_off()).await?;
+        let before = stored(&db, user_id).await.expect("the choice is stored");
+
+        let settings = upsert(
+            &db,
+            user_id,
+            Changes {
+                suggested_actions_email_enabled: Some(true),
+            },
+        )
+        .await?;
+
+        let after = stored(&db, user_id).await.expect("the choice is stored");
+        assert!(settings.suggested_actions_email_enabled);
+        assert!(after.suggested_actions_email_enabled);
+        assert_eq!(after.created_at, before.created_at);
+        Ok::<(), Error>(())
+    })
+    .await
+}

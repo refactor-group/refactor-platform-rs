@@ -7,7 +7,7 @@ use axum::http::{Method, StatusCode};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use serde_json::json;
 
-use crate::test_utils::sqlite::TestApp;
+use crate::test_utils::sqlite::{assert_signed_out_refused, TestApp};
 
 /// The user reads their defaults, keeps them with an empty change, then turns the email off.
 #[tokio::test]
@@ -92,5 +92,18 @@ async fn only_the_user_reads_or_changes_their_settings() {
             json!({ "suggested_actions_email_enabled": true })
         );
     })
+    .await;
+}
+
+/// Neither route answers a request with no session.
+#[tokio::test]
+async fn signed_out_requests_are_refused() {
+    within_time_limit(assert_signed_out_refused(|app| {
+        let path = format!(
+            "/users/{}/notification_settings",
+            app.fixture.user(Caller::Coachee)
+        );
+        vec![(Method::GET, path.clone()), (Method::PUT, path)]
+    }))
     .await;
 }
