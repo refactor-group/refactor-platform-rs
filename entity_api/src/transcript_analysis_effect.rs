@@ -5,15 +5,13 @@
 //! whose lease lapsed and was retaken changes nothing. Every time comes from the caller.
 
 use chrono::{NaiveDateTime, TimeDelta};
-use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, QueryFilter,
-    UpdateMany,
 };
 
 use crate::error::Error;
-use crate::lease::{self, Leased};
+use crate::lease::{self, Leased, LeasedUntil};
 use crate::transcript_analysis_effects::{ActiveModel, Column, Entity, State};
 use crate::Id;
 
@@ -51,7 +49,7 @@ pub async fn insert_batch(
     if rows.is_empty() {
         return Ok(0);
     }
-    let stamp = utc(now);
+    let stamp = lease::utc(now);
     let models = rows.into_iter().map(|row| ActiveModel {
         id: Set(Id::new_v4()),
         transcript_analysis_id: Set(row.transcript_analysis_id),
@@ -94,7 +92,7 @@ pub async fn claim(
         vec![
             (Column::LeaseUntil, Expr::value(now + lease)),
             (Column::Attempts, Expr::col(Column::Attempts).add(1)),
-            (Column::UpdatedAt, Expr::value(utc(now))),
+            (Column::UpdatedAt, Expr::value(lease::utc(now))),
         ],
         limit,
     )
@@ -132,10 +130,10 @@ pub async fn release(
     error: &str,
     give_back_attempt: bool,
 ) -> Result<bool, Error> {
-    let released = unclaim(Entity::update_many())
+    let released = lease::unclaim(Entity::update_many())
         .col_expr(Column::NotBefore, Expr::value(not_before))
         .col_expr(Column::LastError, Expr::value(error))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)));
+        .col_expr(Column::UpdatedAt, Expr::value(lease::utc(now)));
     let released = if give_back_attempt {
         released.col_expr(Column::Attempts, Expr::col(Column::Attempts).sub(1))
     } else {
@@ -155,11 +153,11 @@ pub async fn fail(
     now: NaiveDateTime,
     error: &str,
 ) -> Result<bool, Error> {
-    let failed = unclaim(Entity::update_many())
+    let failed = lease::unclaim(Entity::update_many())
         .col_expr(Column::State, Expr::value(State::Failed))
         .col_expr(Column::LastError, Expr::value(error))
-        .col_expr(Column::FinishedAt, Expr::value(utc(now)))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
+        .col_expr(Column::FinishedAt, Expr::value(lease::utc(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(lease::utc(now)))
         .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
@@ -170,21 +168,11 @@ pub async fn fail(
 pub async fn purge(db: &impl ConnectionTrait, failed_before: NaiveDateTime) -> Result<u64, Error> {
     Entity::delete_many()
         .filter(Column::State.eq(State::Failed))
-        .filter(Column::FinishedAt.lt(utc(failed_before)))
+        .filter(Column::FinishedAt.lt(lease::utc(failed_before)))
         .exec(db)
         .await
         .map(|deleted| deleted.rows_affected)
         .map_err(Into::into)
-}
-
-/// Clears the claim and its lease.
-fn unclaim(update: UpdateMany<Entity>) -> UpdateMany<Entity> {
-    update
-        .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
-        .col_expr(
-            Column::LeaseUntil,
-            Expr::value(Option::<NaiveDateTime>::None),
-        )
 }
 
 /// Pending, past its `not_before`, and unclaimed or its lease has lapsed.
@@ -192,11 +180,7 @@ fn due(now: NaiveDateTime) -> Condition {
     Condition::all()
         .add(Column::State.eq(State::Pending))
         .add(Column::NotBefore.lte(now))
-        .add(
-            Condition::any()
-                .add(Column::LeaseUntil.is_null())
-                .add(Column::LeaseUntil.lte(now)),
-        )
+        .add(lease::unleased::<Entity>(now))
 }
 
 impl Leased for Entity {
@@ -209,7 +193,8 @@ impl Leased for Entity {
     }
 }
 
-/// A naive UTC time as a stored timestamp with zone.
-fn utc(at: NaiveDateTime) -> DateTimeWithTimeZone {
-    at.and_utc().fixed_offset()
+impl LeasedUntil for Entity {
+    fn lease_until_column() -> Column {
+        Column::LeaseUntil
+    }
 }

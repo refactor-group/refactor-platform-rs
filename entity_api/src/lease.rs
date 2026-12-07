@@ -5,9 +5,12 @@
 //! nothing. Each table decides which rows are eligible, how long a lease lasts, and what
 //! happens on release.
 
+use chrono::NaiveDateTime;
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, Query, SimpleExpr};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, QueryFilter, QueryTrait,
+    UpdateMany,
 };
 
 use crate::error::Error;
@@ -19,6 +22,12 @@ pub trait Leased: EntityTrait {
     fn id_column() -> Self::Column;
     /// The column holding the current claim's id.
     fn claim_id_column() -> Self::Column;
+}
+
+/// A leased table whose lease runs until a stored time.
+pub trait LeasedUntil: Leased {
+    /// The column holding when the current lease lapses.
+    fn lease_until_column() -> Self::Column;
 }
 
 /// Claims up to `limit` rows meeting `eligible`, first by `order`, and stamps them with
@@ -75,4 +84,26 @@ pub fn held<E: Leased>(id: Id, claim_id: Id) -> Condition {
     Condition::all()
         .add(E::id_column().eq(id))
         .add(E::claim_id_column().eq(claim_id))
+}
+
+/// Clears the claim and its lease.
+pub fn unclaim<E: LeasedUntil>(update: UpdateMany<E>) -> UpdateMany<E> {
+    update
+        .col_expr(E::claim_id_column(), Expr::value(Option::<Id>::None))
+        .col_expr(
+            E::lease_until_column(),
+            Expr::value(Option::<NaiveDateTime>::None),
+        )
+}
+
+/// Unclaimed, or its lease has lapsed.
+pub fn unleased<E: LeasedUntil>(now: NaiveDateTime) -> Condition {
+    Condition::any()
+        .add(E::lease_until_column().is_null())
+        .add(E::lease_until_column().lte(now))
+}
+
+/// A naive UTC time as a stored timestamp with zone.
+pub fn utc(at: NaiveDateTime) -> DateTimeWithTimeZone {
+    at.and_utc().fixed_offset()
 }
