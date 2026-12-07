@@ -3,7 +3,7 @@ source: domain/src/email_composition/suggestion_tests.rs
 expression: "copy(&SuggestedActions\n{\n    items: vec![Item { owner: For::Nobody, ..one_item().items[0].clone() }],\n    ..one_item()\n})"
 ---
 Subject: 1 suggested action from your session with Alex Smith
-Preheader: Review each suggested action, then accept or dismiss it.
+Preheader: Review the suggested action, then accept or dismiss it.
 
 Suggested actions from your session
 

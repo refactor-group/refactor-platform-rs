@@ -63,6 +63,14 @@ impl SuggestedActions {
         }
     }
 
+    /// The inbox preview line, worded for one suggestion or several.
+    pub fn preheader(&self) -> &'static str {
+        match self.items.len() {
+            1 => "Review the suggested action, then accept or dismiss it.",
+            _ => "Review each suggested action, then accept or dismiss it.",
+        }
+    }
+
     /// What to do with the suggestions, worded for one or several.
     pub fn review_note(&self) -> &'static str {
         match self.items.len() {
@@ -95,13 +103,9 @@ impl Email for SuggestedActions {
     }
 
     fn subject(&self) -> String {
-        let count = self.items.len();
-        let noun = match count {
-            1 => "suggested action",
-            _ => "suggested actions",
-        };
         format!(
-            "{count} {noun} from your session with {}",
+            "{} from your session with {}",
+            self.suggestion_count(),
             self.parties.other.full_name
         )
     }

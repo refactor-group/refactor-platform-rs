@@ -1,7 +1,7 @@
 {% extends "email/base.html" -%}
 {% import "email/macros.html" as m -%}
 
-{% block preheader %}Review each suggested action, then accept or dismiss it.{% endblock %}
+{% block preheader %}{{ email.preheader() }}{% endblock %}
 
 {% block title %}Suggested actions from your session{% endblock %}
 
