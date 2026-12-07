@@ -21,7 +21,8 @@ use entity::{
     cost_pricing_config, email_outbox, goals, magic_link_tokens, meeting_recording,
     oauth_connections, organizations, password_reset_attempts, platform_cost_metrics,
     transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
-    transcription, user_lookup_attempts, user_role_changes, user_roles, users, Id,
+    transcription, user_lookup_attempts, user_notification_settings, user_role_changes, user_roles,
+    users, Id,
 };
 #[cfg(all(test, feature = "mock"))]
 use sea_orm::DbErr;
@@ -109,6 +110,7 @@ pub async fn database() -> DatabaseConnection {
         .register(transcript_suggestion::Entity)
         .register(transcription::Entity)
         .register(user_lookup_attempts::Entity)
+        .register(user_notification_settings::Entity)
         .register(user_role_changes::Entity)
         .register(user_roles::Entity)
         .register(users::Entity)
