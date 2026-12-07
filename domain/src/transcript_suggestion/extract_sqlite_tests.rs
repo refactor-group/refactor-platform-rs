@@ -17,10 +17,10 @@ use meeting_ai::types::transcription::{
     Participant as SpeakerIn, Segment as SegmentIn, Status as TranscriptStatus, Transcription,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
 use serde_json::json;
+use service::config::Config;
 
 use super::*;
 use crate::coaching_relationship_kind::Kind;
@@ -32,7 +32,7 @@ use crate::test_utils::sqlite::{
 use crate::transcript_analysis::{claim, create_pending, Status as AnalysisStatus};
 use crate::transcript_attribution::Attribution;
 use crate::transcript_participant::MatchSource;
-use crate::transcript_suggestion::effect::{Effect, PendingEffect};
+use crate::transcript_suggestion::suggested_actions::SuggestedActions;
 use crate::transcript_suggestion::{ActionProposal, Actions, Model, Target};
 use crate::transcription::persist_completion;
 
@@ -458,12 +458,13 @@ async fn a_run_whose_claim_was_retaken_stores_nothing() {
         let model = FakeModel::answering(two_suggestions());
         let (publisher, recorder) = recording_publisher();
 
-        let outcome = run::<Actions>(&f.db, &model, &publisher, &Effects::new(vec![]), &analysis)
+        let outcome = run::<Actions>(&f.db, &model, &publisher, &wanting_suggestions(), &analysis)
             .await
             .expect("the run succeeds");
 
         assert_eq!(outcome, Outcome::Superseded);
         assert!(stored_suggestions(&f.db).await.is_empty());
+        assert!(recorded_effects(&f.db).await.is_empty());
         assert_eq!(
             reread_analysis(&f.db, analysis.id).await.status,
             AnalysisStatus::Processing
@@ -679,29 +680,11 @@ async fn a_coaching_session_keeps_the_display_names() {
     .await;
 }
 
-/// The name the test effect records under.
-const TEST_EFFECT: &str = "test_effect";
-
-/// Wants every action scan that stored at least one suggestion.
-struct WantsSuggestions;
-
-#[async_trait]
-impl Effect for WantsSuggestions {
-    fn name(&self) -> &'static str {
-        TEST_EFFECT
-    }
-
-    fn wants(&self, completed: &Completed<'_>) -> bool {
-        completed.target == Target::Action && !completed.suggestions.is_empty()
-    }
-
-    async fn run(&self, _txn: &DatabaseTransaction, _pending: &PendingEffect) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
+/// The real effects, with the suggested actions email composable.
 fn wanting_suggestions() -> Effects {
-    Effects::new(vec![Arc::new(WantsSuggestions)])
+    let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+    let effect = SuggestedActions::from_config(&config).expect("the effect composes");
+    Effects::new(vec![Arc::new(effect)])
 }
 
 async fn recorded_effects(db: &DatabaseConnection) -> Vec<transcript_analysis_effects::Model> {
@@ -731,7 +714,7 @@ async fn a_scan_with_suggestions_records_the_effect_that_wants_it() {
 
         let effects = recorded_effects(&f.db).await;
         assert_eq!(effects.len(), 1, "one row for the one interested effect");
-        assert_eq!(effects[0].effect, TEST_EFFECT);
+        assert_eq!(effects[0].effect, "suggested_actions");
         assert_eq!(effects[0].transcript_analysis_id, analysis.id);
         assert_eq!(effects[0].attempts, 0);
         assert_eq!(effects[0].claim_id, None);
@@ -758,38 +741,6 @@ async fn a_scan_with_no_suggestions_records_no_effect() {
         .expect("the run succeeds");
 
         assert_eq!(outcome, Outcome::Stored(0));
-        assert!(recorded_effects(&f.db).await.is_empty());
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_superseded_scan_records_no_effect() {
-    within_time_limit(async {
-        let f = fixture().await;
-        let analysis = claimed_analysis(&f.db, f.transcription.id).await;
-        // Another worker's re-claim bumps the attempts.
-        transcript_analysis::ActiveModel {
-            id: Set(analysis.id),
-            attempts: Set(analysis.attempts + 1),
-            ..Default::default()
-        }
-        .update(&f.db)
-        .await
-        .expect("the re-claim is simulated");
-        let (publisher, _) = recording_publisher();
-
-        let outcome = run::<Actions>(
-            &f.db,
-            &FakeModel::answering(two_suggestions()),
-            &publisher,
-            &wanting_suggestions(),
-            &analysis,
-        )
-        .await
-        .expect("the run succeeds");
-
-        assert_eq!(outcome, Outcome::Superseded);
         assert!(recorded_effects(&f.db).await.is_empty());
     })
     .await;
