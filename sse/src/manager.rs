@@ -32,6 +32,16 @@ impl Manager {
         self.registry.unregister(connection_id);
     }
 
+    /// The users with at least one open connection.
+    pub fn connected_user_ids(&self) -> std::collections::HashSet<UserId> {
+        self.registry.connected_user_ids()
+    }
+
+    /// How many connections are open, counting each tab separately.
+    pub fn connection_count(&self) -> usize {
+        self.registry.connection_count()
+    }
+
     /// End every open stream, so a graceful shutdown is not held open by them.
     pub fn close_all(&self) {
         info!("Closing all SSE connections");

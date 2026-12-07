@@ -1,10 +1,12 @@
 use crate::extractors::authenticated_user::AuthenticatedUser;
+use ::sse::connection::ConnectionId;
 use async_stream::stream;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use log::*;
 use std::convert::Infallible;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// SSE handler that establishes a long-lived connection for real-time updates.
@@ -22,21 +24,37 @@ pub(crate) async fn sse_handler(
         .sse_manager
         .register_connection(user.id.to_string(), tx);
 
-    let manager = app_state.sse_manager;
+    // Unregisters when the stream is dropped. A client that goes away drops the stream
+    // mid-`recv`, so code after the loop below never runs then; only a drop guard sees it.
+    let registration = Registration {
+        manager: app_state.sse_manager,
+        connection_id,
+    };
 
     // Create the stream - events arrive from the channel
     // The channel sends Result<Event, Infallible>, so we just pass them through
     let stream = stream! {
+        let _registration = registration;
         while let Some(event) = rx.recv().await {
             yield event;
         }
-
-        // Connection closed, clean up
         info!("SSE connection closed, cleaning up");
-        manager.unregister_connection(&connection_id);
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// One open connection's place in the registry, given up when the connection's stream is
+/// dropped.
+struct Registration {
+    manager: Arc<::sse::Manager>,
+    connection_id: ConnectionId,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.manager.unregister_connection(&self.connection_id);
+    }
 }
 
 #[cfg(test)]
