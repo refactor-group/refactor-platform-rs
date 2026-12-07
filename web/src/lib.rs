@@ -140,7 +140,7 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
     // Session layer
     let session_store = PostgresStore::new(session_pool(&app_state.config).await?)
         .with_schema_name(SCHEMA)
-        .and_then(|store| store.with_table_name("authorized_sessions"))
+        .and_then(|store| store.with_table_name(domain::authorized_session::TABLE))
         .map_err(|err| {
             error!("Session store configuration is invalid: {err}");
             Error::Web(WebErrorKind::Other)

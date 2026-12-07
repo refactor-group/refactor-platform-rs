@@ -31,13 +31,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use domain::error::{DomainErrorKind, Error as DomainError, InternalErrorKind};
+use domain::authorized_session;
+use domain::error::Error as DomainError;
 use domain::jobs::{Context, FirstRun, Job, Outcome};
 use domain::Id;
 use log::*;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Deserialize;
-use service::SCHEMA;
 use tower_sessions::session::Record;
 
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -108,42 +107,10 @@ impl Job for ActiveUsers {
     }
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, DomainError> {
-        let rows = ctx
-            .db
-            .query_all_raw(Statement::from_string(
-                DbBackend::Postgres,
-                format!("SELECT data FROM {SCHEMA}.authorized_sessions WHERE expiry_date > now()"),
-            ))
-            .await
-            .map_err(|e| DomainError {
-                source: Some(Box::new(e)),
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                    "reading sessions".to_string(),
-                )),
-            })?;
+        let blobs = authorized_session::unexpired_data(&ctx.db).await?;
+        let SignedIn { users, undecodable } = signed_in_users(&blobs);
 
-        let mut signed_in = HashSet::new();
-        let mut undecodable = 0u64;
-        for row in &rows {
-            let user = row
-                .try_get::<Vec<u8>>("", "data")
-                .map_err(|_| "no data column")
-                .and_then(|blob| signed_in_user(&blob));
-            match user {
-                Ok(Some(user)) => {
-                    signed_in.insert(user.to_string());
-                }
-                Ok(None) => {}
-                Err(reason) => {
-                    if undecodable == 0 {
-                        warn!("[active-users] a session could not be read: {reason}");
-                    }
-                    undecodable += 1;
-                }
-            }
-        }
-
-        let counts = count(&signed_in, &self.sse.connected_user_ids());
+        let counts = count(&users, &self.sse.connected_user_ids());
         info!(
             "[active-users] active={} inactive={} sse_connections={}",
             counts.active,
@@ -151,13 +118,41 @@ impl Job for ActiveUsers {
             self.sse.connection_count()
         );
 
-        let total = rows.len() as u64;
+        let total = blobs.len() as u64;
         Ok(if undecodable == 0 {
             Outcome::IDLE
         } else {
             Outcome::partial(total - undecodable, total)
         })
     }
+}
+
+/// The users signed in across a set of stored sessions.
+#[derive(Debug, Default, PartialEq)]
+struct SignedIn {
+    users: HashSet<String>,
+    /// Sessions that could not be read, left out of `users`.
+    undecodable: u64,
+}
+
+/// Reads each stored session, warning once for the first that cannot be read.
+fn signed_in_users(blobs: &[Vec<u8>]) -> SignedIn {
+    let mut signed_in = SignedIn::default();
+    for blob in blobs {
+        match signed_in_user(blob) {
+            Ok(Some(user)) => {
+                signed_in.users.insert(user.to_string());
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                if signed_in.undecodable == 0 {
+                    warn!("[active-users] a session could not be read: {reason}");
+                }
+                signed_in.undecodable += 1;
+            }
+        }
+    }
+    signed_in
 }
 
 #[cfg(test)]

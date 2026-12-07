@@ -7,16 +7,14 @@ use std::collections::HashSet;
 use axum::http::Method;
 use domain::test_utils::sqlite::Caller;
 
-use super::{count, signed_in_user, Counts};
+use super::{count, signed_in_users, Counts};
 use crate::test_utils::sqlite::TestApp;
 
-/// The users signed in, read from the stored sessions.
+/// The users signed in, read from the stored sessions the way the job reads them.
 fn signed_in(app: &TestApp) -> HashSet<String> {
-    app.session_blobs()
-        .iter()
-        .filter_map(|blob| signed_in_user(blob).expect("a stored session decodes"))
-        .map(|user| user.to_string())
-        .collect()
+    let signed_in = signed_in_users(&app.session_blobs());
+    assert_eq!(signed_in.undecodable, 0, "every stored session decodes");
+    signed_in.users
 }
 
 /// Pins the `Record` and `axum-login` layouts of a real login: if either changes, the job
@@ -84,4 +82,20 @@ async fn a_user_with_a_tab_open_is_active_and_one_without_is_inactive() {
             inactive: 1
         }
     );
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_read_is_counted_apart() {
+    let mut app = TestApp::new().await;
+    app.sign_in(Caller::Coach).await;
+    let mut blobs = app.session_blobs();
+    blobs.push(b"not a record".to_vec());
+
+    let signed_in = signed_in_users(&blobs);
+
+    assert_eq!(
+        signed_in.users,
+        HashSet::from([app.fixture.user(Caller::Coach).to_string()])
+    );
+    assert_eq!(signed_in.undecodable, 1);
 }
