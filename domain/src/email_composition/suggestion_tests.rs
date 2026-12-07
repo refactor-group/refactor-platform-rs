@@ -23,6 +23,13 @@ fn suggested_actions_copy() {
         })
     );
     insta::assert_snapshot!(
+        "suggested_actions_later",
+        copy(&SuggestedActions {
+            just_finished: false,
+            ..suggested_actions()
+        })
+    );
+    insta::assert_snapshot!(
         "suggested_actions_colleague",
         copy(&SuggestedActions {
             parties: Parties {

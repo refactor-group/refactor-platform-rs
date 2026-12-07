@@ -169,6 +169,7 @@ pub(crate) fn suggested_actions() -> SuggestedActions {
         parties: parties(),
         title: None,
         when: march_4(),
+        just_finished: true,
         items: vec![
             Item {
                 body: "Draft the hiring plan".into(),

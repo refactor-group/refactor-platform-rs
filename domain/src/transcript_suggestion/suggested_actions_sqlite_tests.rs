@@ -1,7 +1,7 @@
 //! What the suggested actions effect writes, and when it writes nothing, against a real SQL
 //! engine.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_session_suggested_actions_emails;
 use entity::meeting_recording::{self, MeetingRecordingStatus};
 use entity::transcription::TranscriptionStatus;
@@ -665,6 +665,49 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
                 "{text}"
             );
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_that_just_ended_reads_as_just_finished() -> Result<(), Error> {
+    within_time_limit(async {
+        let seeded = seed().await;
+        coaching_sessions::ActiveModel {
+            id: Set(seeded.session.id),
+            date: Set(Utc::now().naive_utc() - TimeDelta::minutes(70)),
+            ..Default::default()
+        }
+        .update(&seeded.db)
+        .await
+        .expect("the session moves to an hour ago");
+        let pending = seeded.three().await;
+
+        seeded.run(&pending).await?;
+
+        let text = seeded.text_to(seeded.coach).await;
+        assert!(
+            text.contains("the coaching session you just finished with"),
+            "{text}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_that_ended_days_ago_is_named_by_its_date() -> Result<(), Error> {
+    within_time_limit(async {
+        let seeded = seed().await;
+        let pending = seeded.three().await;
+
+        seeded.run(&pending).await?;
+
+        let text = seeded.text_to(seeded.coach).await;
+        assert!(text.contains("your coaching session with"), "{text}");
+        assert!(text.contains("on Tuesday, February 10, 2026."), "{text}");
+        assert!(!text.contains("just finished"), "{text}");
         Ok(())
     })
     .await

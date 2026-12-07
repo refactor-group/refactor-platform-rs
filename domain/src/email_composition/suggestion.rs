@@ -11,6 +11,9 @@ pub struct SuggestedActions {
     pub title: Option<String>,
     /// When the session started, in the recipient's zone.
     pub when: When,
+    /// The session ended within the last day, so the copy says "you just finished" rather
+    /// than naming its date.
+    pub just_finished: bool,
     /// Oldest first; never empty.
     pub items: Vec<Item>,
     pub url: String,
