@@ -41,6 +41,9 @@ use tower_sessions::session::Record;
 
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// Sessions read per query.
+const PAGE: u64 = 500;
+
 /// Where `axum-login` keeps its data in a session.
 const AUTH_DATA_KEY: &str = "axum-login.data";
 
@@ -107,10 +110,24 @@ impl Job for ActiveUsers {
     }
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, DomainError> {
-        let blobs = authorized_session::unexpired_data(&ctx.db).await?;
-        let SignedIn { users, undecodable } = signed_in_users(&blobs);
+        // Read in pages, so memory stays bounded however many sessions there are; only the
+        // set of distinct users is kept across them.
+        let mut signed_in = SignedIn::default();
+        let mut total = 0u64;
+        let mut after: Option<String> = None;
+        loop {
+            let page = authorized_session::unexpired_page(&ctx.db, after.as_deref(), PAGE).await?;
+            total += page.len() as u64;
+            for session in &page {
+                signed_in.read(&session.data);
+            }
+            if (page.len() as u64) < PAGE {
+                break;
+            }
+            after = page.last().map(|session| session.id.clone());
+        }
 
-        let counts = count(&users, &self.sse.connected_user_ids());
+        let counts = count(&signed_in.users, &self.sse.connected_user_ids());
         info!(
             "[active-users] active={} inactive={} sse_connections={}",
             counts.active,
@@ -118,16 +135,15 @@ impl Job for ActiveUsers {
             self.sse.connection_count()
         );
 
-        let total = blobs.len() as u64;
-        Ok(if undecodable == 0 {
+        Ok(if signed_in.undecodable == 0 {
             Outcome::IDLE
         } else {
-            Outcome::partial(total - undecodable, total)
+            Outcome::partial(total - signed_in.undecodable, total)
         })
     }
 }
 
-/// The users signed in across a set of stored sessions.
+/// The users signed in across stored sessions, read one at a time.
 #[derive(Debug, Default, PartialEq)]
 struct SignedIn {
     users: HashSet<String>,
@@ -135,22 +151,31 @@ struct SignedIn {
     undecodable: u64,
 }
 
-/// Reads each stored session, warning once for the first that cannot be read.
-fn signed_in_users(blobs: &[Vec<u8>]) -> SignedIn {
-    let mut signed_in = SignedIn::default();
-    for blob in blobs {
+impl SignedIn {
+    /// Adds the user `blob` is signed in as, warning for the first session that can't be
+    /// read.
+    fn read(&mut self, blob: &[u8]) {
         match signed_in_user(blob) {
             Ok(Some(user)) => {
-                signed_in.users.insert(user.to_string());
+                self.users.insert(user.to_string());
             }
             Ok(None) => {}
             Err(reason) => {
-                if signed_in.undecodable == 0 {
+                if self.undecodable == 0 {
                     warn!("[active-users] a session could not be read: {reason}");
                 }
-                signed_in.undecodable += 1;
+                self.undecodable += 1;
             }
         }
+    }
+}
+
+/// [`SignedIn::read`] over every blob.
+#[cfg(test)]
+fn signed_in_users(blobs: &[Vec<u8>]) -> SignedIn {
+    let mut signed_in = SignedIn::default();
+    for blob in blobs {
+        signed_in.read(blob);
     }
     signed_in
 }

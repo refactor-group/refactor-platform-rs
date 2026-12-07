@@ -4,9 +4,14 @@ use sea_orm::DatabaseConnection;
 
 use crate::error::Error;
 
-pub use entity_api::authorized_session::TABLE;
+pub use entity_api::authorized_session::{StoredSession, TABLE};
 
-/// The stored `data` of every unexpired login session.
-pub async fn unexpired_data(db: &DatabaseConnection) -> Result<Vec<Vec<u8>>, Error> {
-    Ok(entity_api::authorized_session::find_unexpired_data(db).await?)
+/// Up to `limit` unexpired login sessions with ids after `after`, in id order; see
+/// [`entity_api::authorized_session::find_unexpired_page`].
+pub async fn unexpired_page(
+    db: &DatabaseConnection,
+    after: Option<&str>,
+    limit: u64,
+) -> Result<Vec<StoredSession>, Error> {
+    Ok(entity_api::authorized_session::find_unexpired_page(db, after, limit).await?)
 }

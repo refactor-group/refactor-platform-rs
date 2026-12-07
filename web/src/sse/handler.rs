@@ -1,13 +1,15 @@
-use crate::extractors::authenticated_user::AuthenticatedUser;
+use std::convert::Infallible;
+use std::sync::Arc;
+
 use ::sse::connection::ConnectionId;
 use async_stream::stream;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use log::*;
-use std::convert::Infallible;
-use std::sync::Arc;
 use tokio::sync::mpsc;
+
+use crate::extractors::authenticated_user::AuthenticatedUser;
 
 /// SSE handler that establishes a long-lived connection for real-time updates.
 /// One connection per authenticated user, stays open across page navigation.

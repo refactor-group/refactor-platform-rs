@@ -67,6 +67,25 @@ async fn closing_the_last_tab_ends_the_connection() {
     assert!(app.sse().connected_user_ids().is_empty());
 }
 
+/// The leak this PR fixes: a stream that has started and is waiting for its next event when
+/// the client goes away. Dropping a stream never read is a different path.
+#[tokio::test]
+async fn a_tab_closed_while_waiting_for_events_ends_the_connection() {
+    let mut app = TestApp::new().await;
+    let mut first_tab = app.listen(Caller::Coach).await;
+    let mut second_tab = app.listen(Caller::Coach).await;
+    assert!(first_tab.received().await.is_empty());
+    assert!(second_tab.received().await.is_empty());
+    assert_eq!(app.sse().connection_count(), 2);
+
+    drop(first_tab);
+    assert_eq!(app.sse().connection_count(), 1);
+
+    drop(second_tab);
+    assert_eq!(app.sse().connection_count(), 0);
+    assert!(app.sse().connected_user_ids().is_empty());
+}
+
 #[tokio::test]
 async fn a_user_with_a_tab_open_is_active_and_one_without_is_inactive() {
     let mut app = TestApp::new().await;
