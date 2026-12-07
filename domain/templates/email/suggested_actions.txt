@@ -14,6 +14,6 @@
 Review suggestions:
 {{ email.url }}
 
-Turn these emails off in Notification settings:
+You can turn these emails off in Notification settings:
 {{ brand.notification_settings_url }}
 {%- endblock %}

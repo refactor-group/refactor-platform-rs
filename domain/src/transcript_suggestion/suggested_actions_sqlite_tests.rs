@@ -447,7 +447,8 @@ async fn a_due_date_past_a_clock_change_uses_each_recipients_new_offset() -> Res
 async fn an_undated_suggestion_is_due_when_the_next_session_starts() -> Result<(), Error> {
     within_time_limit(async {
         let seeded = seed().await;
-        let next = utc((2099, 3, 3), (15, 0));
+        // A Sunday; March 3 of this year or next is not, so only that session's date matches.
+        let next = utc((2097, 3, 3), (15, 0));
         seed_session(&seeded.db, seeded.relationship, None, next).await;
         let pending = seeded
             .scan(vec![Suggested {
@@ -459,7 +460,7 @@ async fn an_undated_suggestion_is_due_when_the_next_session_starts() -> Result<(
         seeded.run(&pending).await?;
 
         let text = seeded.copy_to(seeded.coach).await.text;
-        assert!(text.contains("Due Tue, Mar 3"), "{text}");
+        assert!(text.contains("Due Sun, Mar 3"), "{text}");
         assert!(!text.contains("before the offsite"), "{text}");
         Ok(())
     })

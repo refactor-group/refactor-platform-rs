@@ -78,11 +78,16 @@ impl SuggestedActions {
         }
     }
 
-    /// Whom `item` is for, as its meta line starts: "For you", "For Alex".
+    /// Whom `item` is for, as its meta line starts: "For you", "For Alex", or the full name
+    /// when both share a first name.
     pub fn owner(&self, item: &Item) -> String {
+        let other = &self.parties.other;
         match item.owner {
             For::You => "For you".to_string(),
-            For::Other => format!("For {}", self.parties.other.first_name),
+            For::Other if other.first_name == self.parties.recipient.first_name => {
+                format!("For {}", other.full_name)
+            }
+            For::Other => format!("For {}", other.first_name),
             For::Both => "For both of you".to_string(),
             For::Nobody => "Not assigned yet".to_string(),
         }

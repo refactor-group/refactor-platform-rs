@@ -57,6 +57,17 @@ fn each_owner_reads_as_the_recipient_sees_it() {
 }
 
 #[test]
+fn another_with_the_recipients_first_name_is_named_in_full() {
+    let mut email = one(|item| item.owner = For::Other);
+    email.parties.other.first_name = email.parties.recipient.first_name.clone();
+
+    let (html, text) = bodies(&email);
+
+    assert!(text.contains("  For Alex Smith · Due"), "{text}");
+    assert!(html.contains(">For Alex Smith · Due"), "{html}");
+}
+
+#[test]
 fn only_a_flagged_duplicate_names_the_action_it_may_repeat() {
     for duplicate_of in [Some("Pick the first roles to hire".to_string()), None] {
         let (html, text) = bodies(&one(|item| item.duplicate_of = duplicate_of.clone()));

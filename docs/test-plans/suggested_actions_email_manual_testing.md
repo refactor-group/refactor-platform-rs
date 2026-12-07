@@ -200,7 +200,7 @@ Load the fixture with the backend stopped, then start it.
 - **Expect** in the coach's copy (New York): `For <coachee first name> · Due Thu, Dec 10`
   under the first; `For you · Due ...` under the second; the same third item.
 - **Expect** both to link `http://localhost:3000/coaching-sessions/<session>?tab=actions&review=suggestions`
-  and to end with `Turn these emails off in Notification settings:` and
+  and to end with `You can turn these emails off in Notification settings:` and
   `http://localhost:3000/settings/notifications`.
 
 ### B. Wake after commit (optional, paid)
