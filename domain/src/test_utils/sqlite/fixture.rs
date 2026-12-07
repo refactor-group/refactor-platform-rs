@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_relationship_kind::Kind;
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
@@ -192,9 +192,20 @@ pub async fn seed_fixture(db: &DatabaseConnection) -> Fixture {
 
     let tr1 = seed_transcript(db, s1, coach, id(Caller::Coachee)).await;
     let tr3 = seed_transcript(db, s3, coach, id(Caller::Removed)).await;
-    let sg1 = seed_suggestion(db, s1, &tr1, vec![coach]).await;
-    let sg2 = seed_suggestion(db, s1, &tr1, vec![id(Caller::Coachee)]).await;
-    let sg3 = seed_suggestion(db, s3, &tr3, vec![id(Caller::Removed)]).await;
+    let suggest = |transcript: &Transcript, session_id, assignee| {
+        let plan = format!("Send the {SEARCH_WORD} plan");
+        let proposal = proposal(session_id, &plan, vec![assignee], None, None);
+        seed_suggestion(
+            db,
+            transcript.analysis,
+            transcript.coachee_segment,
+            proposal,
+            None,
+        )
+    };
+    let sg1 = suggest(&tr1, s1, coach).await;
+    let sg2 = suggest(&tr1, s1, id(Caller::Coachee)).await;
+    let sg3 = suggest(&tr3, s3, id(Caller::Removed)).await;
 
     Fixture {
         users,
@@ -500,7 +511,8 @@ async fn seed_person(db: &DatabaseConnection, caller: Caller) -> Id {
     .await
 }
 
-async fn seed_relationship(
+/// A coaching relationship in `organization_id` between `coach_id` and `coachee_id`.
+pub async fn seed_relationship(
     db: &DatabaseConnection,
     organization_id: Id,
     coach_id: Id,
@@ -524,7 +536,8 @@ async fn seed_relationship(
     .id
 }
 
-async fn seed_session(
+/// A titled session of `relationship_id` at `date`, in `series_id` when given.
+pub async fn seed_session(
     db: &DatabaseConnection,
     relationship_id: Id,
     series_id: Option<Id>,
@@ -731,7 +744,7 @@ async fn seed_transcript(
 
 /// A completed recording and transcription of `session_id` with one attributed line from
 /// each participant and no action scan. Returns the transcription and the coachee's line.
-async fn seed_completed_transcription(
+pub async fn seed_completed_transcription(
     db: &DatabaseConnection,
     session_id: Id,
     coach: Id,
@@ -824,24 +837,24 @@ async fn seed_completed_transcription(
     (transcription, segments[1])
 }
 
-/// A pending action suggestion from `transcript`, assigned to `assignee_ids`.
-async fn seed_suggestion(
-    db: &DatabaseConnection,
+/// An action proposal for `session_id`, as a scan stores it.
+pub fn proposal(
     session_id: Id,
-    transcript: &Transcript,
+    body: &str,
     assignee_ids: Vec<Id>,
-) -> Id {
-    let now = Utc::now();
+    due_by: Option<DateTime<FixedOffset>>,
+    due_phrase: Option<&str>,
+) -> ActionProposal {
     let placeholder = DateTime::<Utc>::UNIX_EPOCH.fixed_offset();
-    let proposal = ActionProposal {
+    ActionProposal {
         action: ActionWithAssignees {
             action: actions::Model {
                 id: Id::nil(),
                 coaching_session_id: session_id,
                 goal_id: None,
                 user_id: Id::nil(),
-                body: Some(format!("Send the {SEARCH_WORD} plan")),
-                due_by: None,
+                body: Some(body.to_string()),
+                due_by,
                 status: Status::NotStarted,
                 status_changed_at: placeholder,
                 created_at: placeholder,
@@ -849,17 +862,29 @@ async fn seed_suggestion(
             },
             assignee_ids,
         },
-        due_phrase: None,
-    };
+        due_phrase: due_phrase.map(str::to_string),
+    }
+}
+
+/// A pending suggestion of `proposal` from analysis `analysis_id`, quoting `segment_id`, that
+/// may repeat action `duplicate_of`.
+pub async fn seed_suggestion(
+    db: &DatabaseConnection,
+    analysis_id: Id,
+    segment_id: Id,
+    proposal: ActionProposal,
+    duplicate_of: Option<Id>,
+) -> Id {
+    let now = Utc::now();
     transcript_suggestion::ActiveModel {
         id: Set(Id::new_v4()),
-        coaching_session_id: Set(session_id),
-        transcript_analysis_id: Set(transcript.analysis),
+        coaching_session_id: Set(proposal.action.action.coaching_session_id),
+        transcript_analysis_id: Set(analysis_id),
         target: Set(Target::Action),
         proposal: Set(serde_json::to_value(proposal).expect("the proposal serializes")),
-        segment_id: Set(transcript.coachee_segment),
+        segment_id: Set(segment_id),
         quote: Set(format!("send the {SEARCH_WORD} plan")),
-        duplicate_of_id: Set(None),
+        duplicate_of_id: Set(duplicate_of),
         status: Set(SuggestionStatus::Pending),
         resolved_by: Set(None),
         resolved_at: Set(None),

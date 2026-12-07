@@ -22,7 +22,7 @@ use crate::email_composition::Person;
 use crate::email_outbox::Subject;
 use crate::events::{DomainEvent, EventHandler};
 use crate::test_utils::email_outbox::emails as outbox;
-use crate::test_utils::sqlite::fixture::make_colleagues;
+use crate::test_utils::sqlite::fixture::{make_colleagues, proposal};
 use crate::test_utils::sqlite::{
     coach_of, database, seed_membership, seed_organization, within_time_limit,
 };
@@ -294,34 +294,6 @@ async fn fixture() -> Fixture {
     fixture_in(database().await).await
 }
 
-fn proposal(
-    f: &Fixture,
-    body: &str,
-    assignee_ids: Vec<Id>,
-    due_by: Option<DateTimeWithTimeZone>,
-    due_phrase: Option<&str>,
-) -> ActionProposal {
-    let placeholder = DateTime::<Utc>::UNIX_EPOCH.fixed_offset();
-    ActionProposal {
-        action: ActionWithAssignees {
-            action: actions::Model {
-                id: Id::nil(),
-                coaching_session_id: f.session.id,
-                goal_id: None,
-                user_id: Id::nil(),
-                body: Some(body.to_string()),
-                due_by,
-                status: ActionStatus::NotStarted,
-                status_changed_at: placeholder,
-                created_at: placeholder,
-                updated_at: placeholder,
-            },
-            assignee_ids,
-        },
-        due_phrase: due_phrase.map(str::to_string),
-    }
-}
-
 /// The edits that turn a suggestion into `proposal`.
 fn edits_of(proposal: ActionProposal) -> ActionEdits {
     ActionEdits {
@@ -431,7 +403,7 @@ async fn accept_creates_exactly_one_action_owned_by_the_accepting_user() {
         let f = fixture().await;
         let (publisher, recorder) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -481,7 +453,7 @@ async fn accept_writes_each_assignees_email_once_with_the_action() {
         let (publisher, _) = recording_publisher();
         let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coach.id, f.coachee.id],
             Some(due(3)),
@@ -539,7 +511,7 @@ async fn a_second_accept_conflicts_and_creates_nothing() {
         let f = fixture().await;
         let (publisher, recorder) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -602,7 +574,7 @@ async fn accept_as_an_agreement_creates_one_agreement_and_nothing_else() {
         let (publisher, recorder) = recording_publisher();
         let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
         let p = proposal(
-            &f,
+            f.session.id,
             "Meet every Monday",
             vec![f.coach.id, f.coachee.id],
             Some(due(3)),
@@ -652,7 +624,13 @@ async fn a_suggestion_accepted_one_way_cannot_be_accepted_the_other() {
     within_time_limit(async {
         let f = fixture().await;
         let (publisher, recorder) = recording_publisher();
-        let p = proposal(&f, "Meet every Monday", vec![f.coachee.id], None, None);
+        let p = proposal(
+            f.session.id,
+            "Meet every Monday",
+            vec![f.coachee.id],
+            None,
+            None,
+        );
         let config = Config::default();
         let accept_by = |by, s: &Model, accept_as| {
             accept(&f.db, &publisher, &config, by, s.clone(), accept_as, now())
@@ -697,7 +675,7 @@ async fn accept_without_a_due_date_uses_the_next_session_start() {
         let (publisher, _) = recording_publisher();
         let s = suggest(
             &f,
-            &proposal(&f, "Read the article", vec![], None, None),
+            &proposal(f.session.id, "Read the article", vec![], None, None),
             Status::Pending,
             None,
         )
@@ -729,7 +707,7 @@ async fn accept_without_a_due_date_or_a_next_session_is_due_in_seven_days() {
         let (publisher, _) = recording_publisher();
         let s = suggest(
             &f,
-            &proposal(&f, "Read the article", vec![], None, None),
+            &proposal(f.session.id, "Read the article", vec![], None, None),
             Status::Pending,
             None,
         )
@@ -760,7 +738,7 @@ async fn accept_with_edits_uses_them_and_rejects_an_outside_assignee() {
         let f = fixture().await;
         let (publisher, recorder) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -769,7 +747,7 @@ async fn accept_with_edits_uses_them_and_rejects_an_outside_assignee() {
         let outsider = suggest(&f, &p, Status::Pending, None).await;
 
         let bad = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![Id::new_v4()],
             Some(due(3)),
@@ -792,7 +770,7 @@ async fn accept_with_edits_uses_them_and_rejects_an_outside_assignee() {
         assert_eq!(recorder.suggestion_changes(), 0);
 
         let edits = proposal(
-            &f,
+            f.session.id,
             "Send the revised org chart",
             vec![f.coachee.id],
             Some(due(5)),
@@ -841,7 +819,7 @@ async fn accept_assigning_a_coachee_no_longer_in_the_organization_is_refused() {
             .await
             .expect("the coachee leaves the organization");
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coach.id, f.coachee.id],
             Some(due(3)),
@@ -882,7 +860,13 @@ async fn the_coachee_may_not_accept_a_coach_only_suggestion_or_add_the_coach() {
         let (publisher, recorder) = recording_publisher();
         let coach_only = suggest(
             &f,
-            &proposal(&f, "Share the article", vec![f.coach.id], None, None),
+            &proposal(
+                f.session.id,
+                "Share the article",
+                vec![f.coach.id],
+                None,
+                None,
+            ),
             Status::Pending,
             None,
         )
@@ -903,10 +887,16 @@ async fn the_coachee_may_not_accept_a_coach_only_suggestion_or_add_the_coach() {
         assert!(session_actions(&f).await.is_empty());
         assert_eq!(reread(&f, coach_only.id).await.status, Status::Pending);
 
-        let p = proposal(&f, "Send the org chart", vec![f.coachee.id], None, None);
+        let p = proposal(
+            f.session.id,
+            "Send the org chart",
+            vec![f.coachee.id],
+            None,
+            None,
+        );
         let coachee_only = suggest(&f, &p, Status::Pending, None).await;
         let adds_coach = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id, f.coach.id],
             None,
@@ -938,7 +928,13 @@ async fn the_coachee_may_not_accept_a_coach_only_suggestion_as_an_agreement() {
         let (publisher, recorder) = recording_publisher();
         let coach_only = suggest(
             &f,
-            &proposal(&f, "Share the article", vec![f.coach.id], None, None),
+            &proposal(
+                f.session.id,
+                "Share the article",
+                vec![f.coach.id],
+                None,
+                None,
+            ),
             Status::Pending,
             None,
         )
@@ -970,7 +966,7 @@ async fn accept_with_edits_trims_the_body_and_drops_a_repeated_assignee() {
         let f = fixture().await;
         let (publisher, _) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -1018,7 +1014,13 @@ async fn dismiss_and_restore_move_the_suggestion_and_restoring_a_pending_one_con
         let (publisher, recorder) = recording_publisher();
         let s = suggest(
             &f,
-            &proposal(&f, "Send the org chart", vec![f.coachee.id], None, None),
+            &proposal(
+                f.session.id,
+                "Send the org chart",
+                vec![f.coachee.id],
+                None,
+                None,
+            ),
             Status::Pending,
             None,
         )
@@ -1077,13 +1079,19 @@ async fn list_returns_the_sessions_pending_suggestions_with_their_segment_and_du
         .await
         .expect("the action is seeded");
 
-        let p = proposal(&f, "Send the org chart", vec![f.coachee.id], None, None);
+        let p = proposal(
+            f.session.id,
+            "Send the org chart",
+            vec![f.coachee.id],
+            None,
+            None,
+        );
         let flagged = suggest(&f, &p, Status::Pending, Some(existing.id)).await;
         suggest(&f, &p, Status::Dismissed, None).await;
         let other = fixture_in(f.db.clone()).await;
         suggest(
             &other,
-            &proposal(&other, "Elsewhere", vec![], None, None),
+            &proposal(other.session.id, "Elsewhere", vec![], None, None),
             Status::Pending,
             None,
         )
@@ -1133,7 +1141,13 @@ async fn list_returns_the_sessions_pending_suggestions_with_their_segment_and_du
 async fn a_list_returns_at_most_the_cap_in_list_order() {
     within_time_limit(async {
         let f = fixture().await;
-        let p = proposal(&f, "Send the org chart", vec![f.coachee.id], None, None);
+        let p = proposal(
+            f.session.id,
+            "Send the org chart",
+            vec![f.coachee.id],
+            None,
+            None,
+        );
         let mut ids = vec![];
         for _ in 0..=MAX_LISTED {
             ids.push(suggest(&f, &p, Status::Pending, None).await.id);
@@ -1210,7 +1224,7 @@ async fn the_list_says_why_a_spoken_deadline_gave_no_date() {
             ("Send the deck", Some(due(3)), Some("by Friday")),
             ("Read the article", None, None),
         ] {
-            let p = proposal(&f, body, vec![f.coachee.id], due_by, phrase);
+            let p = proposal(f.session.id, body, vec![f.coachee.id], due_by, phrase);
             suggested.push(suggest(&f, &p, Status::Pending, None).await.id);
         }
         let reasons = || async {
@@ -1260,21 +1274,21 @@ async fn the_dismissed_list_holds_only_dismissed_suggestions_with_who_dismissed_
         let (publisher, _) = recording_publisher();
         let kept = suggest(
             &f,
-            &proposal(&f, "Keep me", vec![f.coachee.id], None, None),
+            &proposal(f.session.id, "Keep me", vec![f.coachee.id], None, None),
             Status::Pending,
             None,
         )
         .await;
         let set_aside = suggest(
             &f,
-            &proposal(&f, "Set me aside", vec![f.coachee.id], None, None),
+            &proposal(f.session.id, "Set me aside", vec![f.coachee.id], None, None),
             Status::Pending,
             None,
         )
         .await;
         suggest(
             &f,
-            &proposal(&f, "Already accepted", vec![], None, None),
+            &proposal(f.session.id, "Already accepted", vec![], None, None),
             Status::Accepted,
             None,
         )
@@ -1343,7 +1357,7 @@ async fn accept_links_the_action_to_a_goal_in_the_relationship() {
         let s = suggest(
             &f,
             &proposal(
-                &f,
+                f.session.id,
                 "Send the org chart",
                 vec![f.coachee.id],
                 Some(due(3)),
@@ -1388,7 +1402,7 @@ async fn accept_refuses_a_goal_from_another_relationship_or_a_missing_one() {
         let s = suggest(
             &f,
             &proposal(
-                &f,
+                f.session.id,
                 "Send the org chart",
                 vec![f.coachee.id],
                 Some(due(3)),
@@ -1461,7 +1475,7 @@ async fn a_suggestion_that_already_created_an_action_cannot_be_accepted_again() 
         let f = fixture().await;
         let (publisher, _) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -1508,7 +1522,7 @@ async fn dismissing_and_restoring_does_not_clear_the_created_action_guard() {
         let f = fixture().await;
         let (publisher, _) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
@@ -1563,7 +1577,7 @@ async fn a_suggestion_that_already_created_an_action_is_listed_nowhere() {
         let f = fixture().await;
         let (publisher, _) = recording_publisher();
         let p = proposal(
-            &f,
+            f.session.id,
             "Send the org chart",
             vec![f.coachee.id],
             Some(due(3)),
