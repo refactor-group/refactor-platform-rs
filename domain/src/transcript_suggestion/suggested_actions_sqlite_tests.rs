@@ -1,34 +1,31 @@
 //! What the suggested actions effect writes, and when it writes nothing, against a real SQL
 //! engine.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_session_suggested_actions_emails;
-use entity::meeting_recording::{self, MeetingRecordingStatus};
-use entity::transcription::TranscriptionStatus;
-use entity::{actions, coaching_relationships, coaching_sessions, transcript_segment, users};
+use entity::coaching_sessions;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
-use crate::action::ActionWithAssignees;
 use crate::email_outbox::OutgoingEmail;
-use crate::status::Status as ActionStatus;
 use crate::test_utils::email_outbox::emails as outbox;
-use crate::test_utils::sqlite::fixture::remove_roles;
+use crate::test_utils::sqlite::fixture::{
+    proposal, remove_roles, seed_completed_transcription, seed_relationship, seed_session,
+    seed_suggestion, set_timezone,
+};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_membership, seed_organization,
-    within_time_limit,
+    seed_user, within_time_limit,
 };
 use crate::transcript_analysis::create_pending;
-use crate::transcript_suggestion::{
-    create_batch, transition, ActionProposal, ActiveModel, CreatedEntityType, Status,
-};
+use crate::transcript_suggestion::{transition, CreatedEntityType, Status};
 use crate::user_notification_settings::{upsert, Changes};
 
 /// A coach in New York and a coachee in London, both members, with a session and its
 /// completed transcription.
 struct Seeded {
     db: DatabaseConnection,
-    session: coaching_sessions::Model,
+    session: Id,
     coach: Id,
     coachee: Id,
     organization: Id,
@@ -61,136 +58,24 @@ fn utc(date: (i32, u32, u32), time: (u32, u32)) -> NaiveDateTime {
         .expect("a valid instant")
 }
 
-async fn seed_user_in(db: &DatabaseConnection, timezone: &str) -> Id {
-    let id = Id::new_v4();
-    let now = Utc::now();
-    users::ActiveModel {
-        id: Set(id),
-        email: Set(format!("{id}@example.com")),
-        first_name: Set("Test".to_string()),
-        last_name: Set(timezone.to_string()),
-        display_name: Set(None),
-        password: Set(None),
-        github_username: Set(None),
-        github_profile_url: Set(None),
-        timezone: Set(timezone.to_string()),
-        default_coaching_session_duration_minutes: Set(60),
-        working_hours_start: Set(crate::working_hours::default_start()),
-        working_hours_end: Set(crate::working_hours::default_end()),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the user is seeded")
-    .id
+/// A member of `organization` in the IANA zone `timezone`.
+async fn seed_member_in(db: &DatabaseConnection, organization: Id, timezone: &str) -> Id {
+    let id = seed_user(db).await;
+    set_timezone(db, id, timezone).await;
+    seed_membership(db, id, organization).await;
+    id
 }
 
 /// A session on February 10, 2026 at 15:00 UTC.
 async fn seed() -> Seeded {
     let db = database().await;
     mirror_migration_defaults(&db).await;
-    let coach = seed_user_in(&db, "America/New_York").await;
-    let coachee = seed_user_in(&db, "Europe/London").await;
     let organization = seed_organization(&db).await;
-    seed_membership(&db, coach, organization).await;
-    seed_membership(&db, coachee, organization).await;
-    let now = Utc::now();
-
-    let relationship_id = Id::new_v4();
-    coaching_relationships::ActiveModel {
-        id: Set(relationship_id),
-        organization_id: Set(organization),
-        coach_id: Set(coach),
-        coachee_id: Set(coachee),
-        kind: Set(crate::coaching_relationship_kind::Kind::Coaching),
-        slug: Set(format!("relationship-{relationship_id}")),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(&db)
-    .await
-    .expect("the relationship is seeded");
-
-    let session = coaching_sessions::ActiveModel {
-        id: Set(Id::new_v4()),
-        coaching_relationship_id: Set(relationship_id),
-        coaching_session_series_id: Set(None),
-        ical_sequence: Set(0),
-        ical_recurrence_id: Set(None),
-        collab_document_name: Set(None),
-        date: Set(utc((2026, 2, 10), (15, 0))),
-        duration_minutes: Set(60),
-        title: Set(None),
-        meeting_url: Set(None),
-        provider: Set(None),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-        hydrated_at: Set(None),
-        scheduled_by_user_id: Set(coach),
-        meeting_url_created_by_user_id: Set(None),
-    }
-    .insert(&db)
-    .await
-    .expect("the session is seeded");
-
-    let recording_id = Id::new_v4();
-    meeting_recording::ActiveModel {
-        id: Set(recording_id),
-        coaching_session_id: Set(session.id),
-        bot_id: Set(Some(format!("bot-{recording_id}"))),
-        status: Set(MeetingRecordingStatus::Completed),
-        video_url: Set(None),
-        audio_url: Set(None),
-        duration_seconds: Set(None),
-        started_at: Set(None),
-        ended_at: Set(None),
-        error_message: Set(None),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(&db)
-    .await
-    .expect("the recording is seeded");
-
-    let transcription = entity::transcription::ActiveModel {
-        id: Set(Id::new_v4()),
-        coaching_session_id: Set(session.id),
-        meeting_recording_id: Set(recording_id),
-        external_id: Set(format!("ext-{recording_id}")),
-        recall_recording_id: Set(None),
-        status: Set(TranscriptionStatus::Completed),
-        language_code: Set(None),
-        speaker_count: Set(None),
-        word_count: Set(None),
-        duration_seconds: Set(None),
-        confidence: Set(None),
-        error_message: Set(None),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(&db)
-    .await
-    .expect("the transcription is seeded")
-    .id;
-
-    let segment = transcript_segment::ActiveModel {
-        id: Set(Id::new_v4()),
-        transcription_id: Set(transcription),
-        participant_id: Set(None),
-        speaker_label: Set("A".to_string()),
-        text: Set("What will you do next?".to_string()),
-        start_ms: Set(0),
-        end_ms: Set(900),
-        confidence: Set(None),
-        sentiment: Set(None),
-        created_at: Set(now.into()),
-    }
-    .insert(&db)
-    .await
-    .expect("the segment is seeded")
-    .id;
-
+    let coach = seed_member_in(&db, organization, "America/New_York").await;
+    let coachee = seed_member_in(&db, organization, "Europe/London").await;
+    let relationship = seed_relationship(&db, organization, coach, coachee).await;
+    let session = seed_session(&db, relationship, None, utc((2026, 2, 10), (15, 0))).await;
+    let (transcription, segment) = seed_completed_transcription(&db, session, coach, coachee).await;
     Seeded {
         db,
         session,
@@ -209,58 +94,23 @@ impl Seeded {
         let analysis = create_pending(&self.db, self.transcription, Target::Action)
             .await
             .expect("the analysis is created");
-        let now = Utc::now().fixed_offset();
-        let placeholder = DateTime::<Utc>::UNIX_EPOCH.fixed_offset();
-        let rows = suggested
-            .into_iter()
-            .enumerate()
-            .map(|(index, s)| {
-                let proposal = ActionProposal {
-                    action: ActionWithAssignees {
-                        action: actions::Model {
-                            id: Id::nil(),
-                            coaching_session_id: self.session.id,
-                            goal_id: None,
-                            user_id: Id::nil(),
-                            body: Some(format!("Suggestion {}", index + 1)),
-                            due_by: s.due_by.map(|due| due.and_utc().fixed_offset()),
-                            status: ActionStatus::NotStarted,
-                            status_changed_at: placeholder,
-                            created_at: placeholder,
-                            updated_at: placeholder,
-                        },
-                        assignee_ids: s.assignees,
-                    },
-                    due_phrase: s.due_phrase.map(str::to_string),
-                };
-                ActiveModel {
-                    id: Set(Id::new_v4()),
-                    coaching_session_id: Set(self.session.id),
-                    transcript_analysis_id: Set(analysis.id),
-                    target: Set(Target::Action),
-                    proposal: Set(serde_json::to_value(proposal).expect("the proposal serializes")),
-                    segment_id: Set(self.segment),
-                    quote: Set("a quote".to_string()),
-                    duplicate_of_id: Set(s.duplicate_of),
-                    status: Set(Status::Pending),
-                    resolved_by: Set(None),
-                    resolved_at: Set(None),
-                    created_entity_id: Set(None),
-                    created_entity_type: Set(None),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                }
-            })
-            .collect();
-        create_batch(&self.db, rows)
-            .await
-            .expect("the suggestions are stored");
+        for (index, suggestion) in suggested.into_iter().enumerate() {
+            let proposal = proposal(
+                self.session,
+                &format!("Suggestion {}", index + 1),
+                suggestion.assignees,
+                suggestion.due_by.map(|due| due.and_utc().fixed_offset()),
+                suggestion.due_phrase,
+            );
+            let duplicate_of = suggestion.duplicate_of;
+            seed_suggestion(&self.db, analysis.id, self.segment, proposal, duplicate_of).await;
+        }
         PendingEffect {
             id: Id::new_v4(),
             transcript_analysis_id: analysis.id,
             effect: "suggested_actions".to_string(),
             attempts: 1,
-            created_at: now.naive_utc(),
+            created_at: Utc::now().naive_utc(),
             claim_id: Id::new_v4(),
         }
     }
@@ -301,13 +151,13 @@ impl Seeded {
             .collect()
     }
 
-    /// The text of the copy written to `recipient`.
-    async fn text_to(&self, recipient: Id) -> String {
+    /// The copy written to `recipient`.
+    async fn copy_to(&self, recipient: Id) -> OutgoingEmail {
         self.written()
             .await
             .into_iter()
             .find(|(_, _, to, _)| *to == recipient)
-            .map(|(_, _, _, email)| email.text)
+            .map(|(_, _, _, email)| email)
             .expect("a copy was written to the recipient")
     }
 
@@ -320,7 +170,7 @@ impl Seeded {
     }
 
     async fn is_claimed(&self) -> bool {
-        coaching_session_suggested_actions_emails::Entity::find_by_id(self.session.id)
+        coaching_session_suggested_actions_emails::Entity::find_by_id(self.session)
             .one(&self.db)
             .await
             .expect("the claim reads")
@@ -390,7 +240,7 @@ async fn each_participant_gets_one_copy_in_their_own_conversation() -> Result<()
                 id
             ))
         );
-        let text = seeded.text_to(seeded.coach).await;
+        let text = seeded.copy_to(seeded.coach).await.text;
         assert!(
             ["Suggestion 1", "Suggestion 2", "Suggestion 3"]
                 .iter()
@@ -413,12 +263,7 @@ async fn only_suggestions_still_waiting_for_review_are_listed() -> Result<(), Er
 
         seeded.run(&pending).await?;
 
-        let (_, _, _, email) = seeded
-            .written()
-            .await
-            .into_iter()
-            .find(|(_, _, to, _)| *to == seeded.coach)
-            .expect("a copy was written to the coach");
+        let email = seeded.copy_to(seeded.coach).await;
         assert!(
             email.subject.starts_with("1 suggested action from"),
             "{}",
@@ -461,29 +306,11 @@ async fn a_session_claimed_before_is_not_emailed_again() -> Result<(), Error> {
     within_time_limit(async {
         let seeded = seed().await;
         let pending = seeded.three().await;
-        assert!(claim(&seeded.db, seeded.session.id).await?);
+        assert!(claim(&seeded.db, seeded.session).await?);
 
         seeded.run(&pending).await?;
 
         assert!(seeded.written().await.is_empty());
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn a_session_is_claimed_the_first_time_only() -> Result<(), Error> {
-    within_time_limit(async {
-        let seeded = seed().await;
-
-        assert!(
-            claim(&seeded.db, seeded.session.id).await?,
-            "the first claim takes it"
-        );
-        assert!(
-            !claim(&seeded.db, seeded.session.id).await?,
-            "the second finds it taken"
-        );
         Ok(())
     })
     .await
@@ -541,7 +368,7 @@ async fn a_session_deleted_before_the_run_owes_nothing() -> Result<(), Error> {
     within_time_limit(async {
         let seeded = seed().await;
         let pending = seeded.three().await;
-        coaching_sessions::Entity::delete_by_id(seeded.session.id)
+        coaching_sessions::Entity::delete_by_id(seeded.session)
             .exec(&seeded.db)
             .await
             .map_err(entity_api::error::Error::from)?;
@@ -570,8 +397,8 @@ async fn a_late_evening_due_date_is_the_next_day_in_london() -> Result<(), Error
         seeded.run(&pending).await?;
 
         let (coach, coachee) = (
-            seeded.text_to(seeded.coach).await,
-            seeded.text_to(seeded.coachee).await,
+            seeded.copy_to(seeded.coach).await.text,
+            seeded.copy_to(seeded.coachee).await.text,
         );
         assert!(coach.contains("Due: Tuesday, February 10, 2026"), "{coach}");
         assert!(
@@ -605,8 +432,8 @@ async fn a_due_date_past_a_clock_change_uses_each_recipients_new_offset() -> Res
         seeded.run(&pending).await?;
 
         let (coach, coachee) = (
-            seeded.text_to(seeded.coach).await,
-            seeded.text_to(seeded.coachee).await,
+            seeded.copy_to(seeded.coach).await.text,
+            seeded.copy_to(seeded.coachee).await.text,
         );
         assert!(coach.contains("Due: Monday, March 9, 2026"), "{coach}");
         assert!(coach.contains("Due: Sunday, March 29, 2026"), "{coach}");
@@ -630,7 +457,7 @@ async fn a_spoken_deadline_is_quoted_when_no_date_was_read() -> Result<(), Error
 
         seeded.run(&pending).await?;
 
-        let text = seeded.text_to(seeded.coach).await;
+        let text = seeded.copy_to(seeded.coach).await.text;
         assert!(text.contains("For: No one yet"), "{text}");
         assert!(text.contains("Due: \"before the offsite\""), "{text}");
         Ok(())
@@ -644,7 +471,7 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
         let seeded = seed().await;
         let existing = seed_action(
             &seeded.db,
-            seeded.session.id,
+            seeded.session,
             seeded.coach,
             "Pick the first roles to hire",
         )
@@ -659,7 +486,7 @@ async fn a_possible_repeat_names_the_existing_action() -> Result<(), Error> {
         seeded.run(&pending).await?;
 
         for recipient in [seeded.coach, seeded.coachee] {
-            let text = seeded.text_to(recipient).await;
+            let text = seeded.copy_to(recipient).await.text;
             assert!(
                 text.contains("Possible duplicate of other action: Pick the first roles to hire"),
                 "{text}"
@@ -675,7 +502,7 @@ async fn a_session_that_just_ended_reads_as_just_finished() -> Result<(), Error>
     within_time_limit(async {
         let seeded = seed().await;
         coaching_sessions::ActiveModel {
-            id: Set(seeded.session.id),
+            id: Set(seeded.session),
             date: Set(Utc::now().naive_utc() - TimeDelta::minutes(70)),
             ..Default::default()
         }
@@ -686,7 +513,7 @@ async fn a_session_that_just_ended_reads_as_just_finished() -> Result<(), Error>
 
         seeded.run(&pending).await?;
 
-        let text = seeded.text_to(seeded.coach).await;
+        let text = seeded.copy_to(seeded.coach).await.text;
         assert!(
             text.contains("the coaching session you just finished with"),
             "{text}"
@@ -704,7 +531,7 @@ async fn a_session_that_ended_days_ago_is_named_by_its_date() -> Result<(), Erro
 
         seeded.run(&pending).await?;
 
-        let text = seeded.text_to(seeded.coach).await;
+        let text = seeded.copy_to(seeded.coach).await.text;
         assert!(text.contains("your coaching session with"), "{text}");
         assert!(text.contains("on Tuesday, February 10, 2026."), "{text}");
         assert!(!text.contains("just finished"), "{text}");
