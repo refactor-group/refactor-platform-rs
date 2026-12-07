@@ -25,13 +25,6 @@ fn suggested_actions_copy() {
         })
     );
     insta::assert_snapshot!(
-        "suggested_actions_later",
-        copy(&SuggestedActions {
-            just_finished: false,
-            ..suggested_actions()
-        })
-    );
-    insta::assert_snapshot!(
         "suggested_actions_colleague",
         copy(&SuggestedActions {
             parties: Parties {
@@ -51,17 +44,27 @@ fn suggested_actions_copy() {
 #[test]
 fn each_owner_reads_as_the_recipient_sees_it() {
     for (owner, shown) in [
-        (For::You, "For: You"),
-        (For::Other, "For: Alex Smith"),
-        (For::Both, "For: Both of you"),
-        (For::Nobody, "For: No one yet"),
+        (For::You, "For you · Due Fri, Mar 6"),
+        (For::Other, "For Alex · Due Fri, Mar 6"),
+        (For::Both, "For both of you · Due Fri, Mar 6"),
+        (For::Nobody, "Not assigned yet · Due Fri, Mar 6"),
     ] {
         let (html, text) = bodies(&one(|item| item.owner = owner));
 
-        assert!(text.contains(shown), "{owner:?}: {text}");
-        let value = shown.trim_start_matches("For: ");
-        assert!(html.contains(&format!(">{value}<")), "{owner:?}: {html}");
+        assert!(text.contains(&format!("  {shown}\n")), "{owner:?}: {text}");
+        assert!(html.contains(&format!(">{shown}<")), "{owner:?}: {html}");
     }
+}
+
+#[test]
+fn another_with_the_recipients_first_name_is_named_in_full() {
+    let mut email = one(|item| item.owner = For::Other);
+    email.parties.other.first_name = email.parties.recipient.first_name.clone();
+
+    let (html, text) = bodies(&email);
+
+    assert!(text.contains("  For Alex Smith · Due"), "{text}");
+    assert!(html.contains(">For Alex Smith · Due"), "{html}");
 }
 
 #[test]
@@ -70,12 +73,12 @@ fn only_a_flagged_duplicate_names_the_action_it_may_repeat() {
         let (html, text) = bodies(&one(|item| item.duplicate_of = duplicate_of.clone()));
 
         assert_eq!(
-            html.contains(">Possible duplicate of other action<"),
+            html.contains(">Possible duplicate of “Pick the first roles to hire”<"),
             duplicate_of.is_some(),
             "{html}"
         );
         assert_eq!(
-            text.contains("Possible duplicate of other action: Pick the first roles to hire"),
+            text.contains("Possible duplicate of \"Pick the first roles to hire\""),
             duplicate_of.is_some(),
             "{text}"
         );

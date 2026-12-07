@@ -177,6 +177,10 @@ fn the_brand_needs_a_frontend_and_links_under_it() {
         "https://app.example.com/22JHC_Monogram_RGB_small.png"
     );
     assert_eq!(brand.privacy_url, "https://app.example.com/privacy");
+    assert_eq!(
+        brand.notification_settings_url,
+        "https://app.example.com/settings/notifications"
+    );
 }
 
 #[test]
