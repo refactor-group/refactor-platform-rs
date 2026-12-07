@@ -2,9 +2,11 @@
     section 14), which are the frontend's tokens in hex, light / dark:
     well (canvas, details) #f7f7f8 / canvas #121214, details #19191c
     card #ffffff / #1b1b1f, border #e5e7eb / #2c2c33, fill (notice) #f2f3f5 / #26262c,
-    ink (title, values) #0a0a0a / #f4f4f5, ink-2 (body) #525252 / #c4c4cb,
+    ink (title, values, wordmark) #0a0a0a / #f4f4f5, ink-2 (body) #525252 / #c4c4cb,
     muted (labels, secondary, footer) #737373 / #8e8e98,
     brand-tint #eef0fc / #22233a, brand-border #dcdff6 / #34366a, brand #5b5fe8 / #7b7ff0,
+    border-hover (suggestion border) #d4d4d8 / #3f3f46,
+    warning-text (possible duplicate) #92400e / #f2b25a,
     primary #5b5fe8 with white text in both.
     This stylesheet is the only place they appear. -#}
 <!DOCTYPE html>
@@ -22,11 +24,13 @@
   body { margin: 0; padding: 0; width: 100%; background-color: #f7f7f8; }
   table { border-collapse: collapse; }
   img { border: 0; outline: none; text-decoration: none; }
-  .content, .footer, .button { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+  .content, .footer, .button, .wordmark { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
   .canvas { width: 100%; background-color: #f7f7f8; }
   .canvas-cell { padding: 32px 16px; }
   .container { width: 100%; max-width: 600px; }
   .logo { padding: 0 4px 16px 4px; text-align: left; }
+  .logo-mark { vertical-align: middle; }
+  .wordmark { padding: 0 0 0 10px; vertical-align: middle; font-size: 18px; line-height: 28px; font-weight: 500; color: #0a0a0a; }
   .frame { border-collapse: separate; }
   .content { padding: 32px 32px 16px 32px; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; font-size: 15px; line-height: 24px; color: #525252; }
   .content p { margin: 0 0 16px 0; }
@@ -41,8 +45,12 @@
   .details, .notice, .now, .button-table { border-collapse: separate; }
   .details, .change { margin: 4px 0 24px 0; }
   .details-cell { padding: 16px 16px 4px 16px; background-color: #f7f7f8; border-radius: 12px; }
-  .suggestion { border-collapse: separate; margin: 0 0 12px 0; }
-  .suggestion-cell { padding: 14px 16px 2px 16px; background-color: #f7f7f8; border: 1px dashed #b6b6b6; border-radius: 12px; }
+  .suggestion { border-collapse: separate; margin: 0 0 10px 0; }
+  .suggestion-last { margin: 0 0 24px 0; }
+  .suggestion-cell { padding: 14px 16px; background-color: #f7f7f8; border: 1px dashed #d4d4d8; border-radius: 12px; }
+  .content .suggestion-title { margin: 0; font-size: 15px; line-height: 21px; font-weight: 500; color: #0a0a0a; }
+  .content .suggestion-meta { margin: 2px 0 0 0; font-size: 13px; line-height: 20px; color: #737373; }
+  .content .suggestion-duplicate { margin: 6px 0 0 0; font-size: 13px; line-height: 20px; color: #92400e; }
   .notice { margin: 4px 0 16px 0; }
   .notice-cell { padding: 12px 14px; background-color: #f2f3f5; border-radius: 12px; font-size: 14px; line-height: 22px; color: #525252; }
   .content .notice-cell p { margin: 0; }
@@ -65,10 +73,11 @@
   @media (prefers-color-scheme: dark) {
     body, .canvas { background-color: #121214 !important; }
     .content { background-color: #1b1b1f !important; border-color: #2c2c33 !important; color: #c4c4cb !important; }
-    .content .title, .content strong, .content .value { color: #f4f4f5 !important; }
-    .content .label, .content .tag, .content .secondary, .footer { color: #8e8e98 !important; }
+    .wordmark, .content .title, .content strong, .content .value, .content .suggestion-title { color: #f4f4f5 !important; }
+    .content .label, .content .tag, .content .secondary, .content .suggestion-meta, .footer { color: #8e8e98 !important; }
     .details-cell { background-color: #19191c !important; }
-    .suggestion-cell { background-color: #19191c !important; border-color: #5c5c5f !important; }
+    .suggestion-cell { background-color: #19191c !important; border-color: #3f3f46 !important; }
+    .content .suggestion-duplicate { color: #f2b25a !important; }
     .notice-cell { background-color: #26262c !important; color: #c4c4cb !important; }
     .now-cell { background-color: #22233a !important; border-color: #34366a !important; }
     .now-cell .tag, .content .link { color: #7b7ff0 !important; }
@@ -84,7 +93,14 @@
 <!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
 <table role="presentation" class="container" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
-<td class="logo" align="left"><img src="{{ brand.logo_url }}" alt="Refactor Coach" width="40" height="40"></td>
+<td class="logo" align="left">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0">
+<tr>
+<td class="logo-mark"><img src="{{ brand.logo_url }}" alt="" width="40" height="40"></td>
+<td class="wordmark">Refactor Coach</td>
+</tr>
+</table>
+</td>
 </tr>
 <tr>
 <td>

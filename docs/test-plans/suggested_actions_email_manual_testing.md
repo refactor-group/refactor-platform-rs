@@ -190,18 +190,18 @@ Load the fixture with the backend stopped, then start it.
   `transcript_analysis_effects` row left.
 - **Expect** two captures in `/tmp/resend_capture.jsonl`, subject
   `3 suggested actions from your session with <other full name>`.
-- **Expect** in each capture's `text`, in this order: `Action: Draft the hiring plan`,
-  `Action: Send the interview rubric`, `Action: Agree on the first two roles`.
-- **Expect** in the coachee's copy (London): `For: You` and `Due: Friday, December 11, 2026`
-  under the first; `For: <coach full name>` under the second; `For: Both of you` and
-  `Possible duplicate of other action: Pick the first roles to hire [manual_test]` under the third.
+- **Expect** in each capture's `text`, in this order: `- Draft the hiring plan`,
+  `- Send the interview rubric`, `- Agree on the first two roles`.
+- **Expect** in the coachee's copy (London): `For you · Due Fri, Dec 11` under the first;
+  `For <coach first name> · Due ...` under the second; `For both of you · Due ...` and
+  `Possible duplicate of "Pick the first roles to hire [manual_test]"` under the third.
   The second and third are due on the date the review panel shows for them (`default_due` in
-  the suggestions list), never a quoted phrase or `No due date`.
-- **Expect** in the coach's copy (New York): `For: <coachee full name>` and
-  `Due: Thursday, December 10, 2026` under the first; `For: You` under the second; the same
-  third item.
+  the suggestions list).
+- **Expect** in the coach's copy (New York): `For <coachee first name> · Due Thu, Dec 10`
+  under the first; `For you · Due ...` under the second; the same third item.
 - **Expect** both to link `http://localhost:3000/coaching-sessions/<session>?tab=actions&review=suggestions`
-  and to end with `You can turn these emails off in Settings, Notifications.`
+  and to end with `You can turn these emails off in Notification settings:` and
+  `http://localhost:3000/settings/notifications`.
 
 ### B. Wake after commit (optional, paid)
 

@@ -11,9 +11,6 @@ pub struct SuggestedActions {
     pub title: Option<String>,
     /// When the session started, in the recipient's zone.
     pub when: When,
-    /// The session ended within the last day, so the copy says "you just finished" rather
-    /// than naming its date.
-    pub just_finished: bool,
     /// Oldest first; never empty.
     pub items: Vec<Item>,
     pub url: String,
@@ -67,19 +64,32 @@ impl SuggestedActions {
     /// What to do with the suggestions, worded for one or several.
     pub fn review_note(&self) -> &'static str {
         match self.items.len() {
-            1 => "Review it, edit anything misinterpreted, then accept or dismiss it.",
-            _ => "Review each one, edit anything misinterpreted, then accept or dismiss it.",
+            1 => "Review it, then accept or dismiss it.",
+            _ => "Review each one, then accept or dismiss it.",
         }
     }
 
-    /// That nothing is assigned until accepted, worded for one suggestion or several.
+    /// That nothing is an action until accepted, worded for one suggestion or several.
     pub fn acceptance_note(&self) -> String {
         let other = &self.parties.other.first_name;
         match self.items.len() {
-            1 => format!("It doesn't become an assigned action until you or {other} accepts it."),
-            _ => format!(
-                "None of these become assigned actions until you or {other} accepts each one."
-            ),
+            1 => format!("It doesn't become an action until you or {other} accepts it."),
+            _ => format!("Nothing becomes an action until you or {other} accepts it."),
+        }
+    }
+
+    /// Whom `item` is for, as its meta line starts: "For you", "For Alex", or the full name
+    /// when both share a first name.
+    pub fn owner(&self, item: &Item) -> String {
+        let other = &self.parties.other;
+        match item.owner {
+            For::You => "For you".to_string(),
+            For::Other if other.first_name == self.parties.recipient.first_name => {
+                format!("For {}", other.full_name)
+            }
+            For::Other => format!("For {}", other.first_name),
+            For::Both => "For both of you".to_string(),
+            For::Nobody => "Not assigned yet".to_string(),
         }
     }
 }

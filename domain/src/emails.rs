@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::coaching_relationship::notify_member_ids;
 use entity_api::error::Error as EntityApiError;
@@ -706,11 +706,9 @@ impl RecipientCopy {
         actions: &[SuggestedAction],
         url: String,
     ) -> SuggestedActions {
-        let ended = session.date + TimeDelta::minutes(session.duration_minutes.into());
         SuggestedActions {
             title: session.title.clone(),
             when: self.when(session.date),
-            just_finished: Utc::now().naive_utc() - ended < JUST_FINISHED_WITHIN,
             items: actions.iter().map(|action| self.item(action)).collect(),
             parties: self.parties,
             url,
@@ -1014,9 +1012,6 @@ const SESSION_PAGE_PATH: &str = "/coaching-sessions/{session_id}";
 
 /// Where an action-assigned email opens: its session's actions tab.
 const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
-
-/// A session that ended this recently reads as "you just finished" in the suggested actions email.
-const JUST_FINISHED_WITHIN: TimeDelta = TimeDelta::days(1);
 
 /// Where a suggested actions email opens: its session's suggestions, on the actions tab.
 const SUGGESTIONS_PAGE_PATH: &str =

@@ -50,6 +50,7 @@ const LOGO_PATH: &str = "/22JHC_Monogram_RGB_small.png";
 
 /// The frontend's privacy policy page.
 const PRIVACY_PATH: &str = "/privacy";
+const NOTIFICATION_SETTINGS_PATH: &str = "/settings/notifications";
 
 /// What every email shares: who it is from, where replies go, and the layout's links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,8 @@ pub struct Brand {
     pub logo_url: String,
     pub company_url: &'static str,
     pub privacy_url: String,
+    /// Where the recipient turns emails on or off.
+    pub notification_settings_url: String,
 }
 
 impl Brand {
@@ -79,6 +82,7 @@ impl Brand {
             logo_url: format!("{base}{LOGO_PATH}"),
             company_url: COMPANY_URL,
             privacy_url: format!("{base}{PRIVACY_PATH}"),
+            notification_settings_url: format!("{base}{NOTIFICATION_SETTINGS_PATH}"),
         }
     }
 

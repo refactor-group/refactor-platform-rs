@@ -61,7 +61,8 @@ paths, so each email names its own. The subject is built in Rust; the preheader 
 `Brand` holds what every email shares: the `From:` (`Refactor Coach
 <hello@mail.myrefactor.com>`), the reply-to and support address (`hello@refactorcoach.com`),
 and the links under `FRONTEND_BASE_URL`: the logo (`/22JHC_Monogram_RGB_small.png`, a
-frontend public asset) and the privacy policy (`/privacy`). It needs no environment
+frontend public asset), the privacy policy (`/privacy`) and the notification settings
+(`/settings/notifications`). It needs no environment
 variable of its own; without `FRONTEND_BASE_URL` composed emails are skipped and logged.
 
 ## Layout
@@ -83,8 +84,9 @@ Cancellations put their statement in a neutral notice and have no button. The fo
 below the card says why the person received the email, with the organization's name,
 plus the contact address and the company and privacy links.
 
-Two deliberate departures from section 14: the R monogram logo sits above the card in
-place of the text wordmark, and a reschedule shows the **Now** panel on the brand tint
+Above the card sits the R monogram with the "Refactor Coach" wordmark beside it, set as the
+app sets it (18px, weight 500, Ink), on every email. One deliberate departure from section
+14: a reschedule shows the **Now** panel on the brand tint
 first, then a quiet **Before** with only what changed (the spec puts "Was" first). The
 other person is always named in full. The plain text follows the same structure: the
 title, `Label: value` lines, `Now:` and `Before:` headings, and the footer.
@@ -158,6 +160,9 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   [Effects](transcript_suggestions.md#effects)). Each copy lists the suggestions still waiting
   for review, as that recipient reads them, links to
   `/coaching-sessions/{session_id}?tab=actions&review=suggestions` and carries no calendar part.
+  Each suggestion is a dashed block (section 14's suggestion block): its text, one meta line
+  (`For you · Due Fri, Mar 6`) and, when flagged, an amber possible-duplicate line. The
+  settings line links to the notification settings.
 - **Added to organization**: the grant of a role to an existing user writes their email in
   its transaction, after the membership, relationship and audit writes. Everything it names
   is already read on that transaction (the organization, the locked user, and how many

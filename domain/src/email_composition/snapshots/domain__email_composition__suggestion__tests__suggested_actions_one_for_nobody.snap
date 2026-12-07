@@ -1,6 +1,6 @@
 ---
 source: domain/src/email_composition/suggestion_tests.rs
-expression: "copy(&SuggestedActions\n{\n    items: vec![Item { owner: For::Nobody, ..one_item().items[0].clone() }],\n    ..one_item()\n})"
+expression: "copy(&one(|item| item.owner = For::Nobody))"
 ---
 Subject: 1 suggested action from your session with Alex Smith
 Preheader: Review the suggested action, then accept or dismiss it.
@@ -9,16 +9,16 @@ Suggested actions from your session
 
 Hi Jane,
 
-Below you'll find 1 suggested action from the coaching session you just finished with Alex Smith. Review it, edit anything misinterpreted, then accept or dismiss it. It doesn't become an assigned action until you or Alex accepts it.
+Your coaching session with Alex Smith on Wed, Mar 4 produced 1 suggested action. Review it, then accept or dismiss it. It doesn't become an action until you or Alex accepts it.
 
-Action: Draft the hiring plan
-For: No one yet
-Due: Friday, March 6, 2026
+- Draft the hiring plan
+  Not assigned yet · Due Fri, Mar 6
 
 Review suggestions:
 https://app.example.com/coaching-sessions/1?tab=actions&review=suggestions
 
-You can turn these emails off in Settings, Notifications.
+You can turn these emails off in Notification settings:
+https://app.example.com/settings/notifications
 
 ---
 
