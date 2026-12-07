@@ -15,7 +15,10 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use axum_login::{
-    tower_sessions::{MemoryStore, SessionManagerLayer},
+    tower_sessions::{
+        session::{Id as SessionId, Record},
+        session_store, SessionManagerLayer, SessionStore,
+    },
     AuthManagerLayerBuilder,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -77,6 +80,8 @@ const TIPTAP_DOCUMENT: &str = r"^/api/documents/[^/?]+\?format=json$";
 pub(crate) struct TestApp {
     app: Router,
     db: Arc<DatabaseConnection>,
+    sse: Arc<sse::Manager>,
+    sessions: SessionBlobs,
     pub(crate) fixture: Fixture,
     cookies: HashMap<Caller, String>,
     stand_ins: StandIns,
@@ -333,9 +338,13 @@ impl TestApp {
         let fixture = seed_fixture(&db).await;
         let stand_ins = StandIns::start().await;
         store_img1(&stand_ins, &fixture).await;
+        let sse = Arc::new(sse::Manager::default());
+        let sessions = SessionBlobs::default();
         Self {
-            app: app(&db, &stand_ins),
+            app: app(&db, &stand_ins, &sse, &sessions),
             db,
+            sse,
+            sessions,
             fixture,
             cookies: HashMap::new(),
             stand_ins,
@@ -649,8 +658,13 @@ async fn store_img1(stand_ins: &StandIns, fixture: &Fixture) {
 
 /// The production route table behind the auth and session layers `init_server` adds.
 /// The session store is in memory; production's lives in Postgres.
-fn app(db: &Arc<DatabaseConnection>, stand_ins: &StandIns) -> Router {
-    let sse_manager = Arc::new(sse::Manager::default());
+fn app(
+    db: &Arc<DatabaseConnection>,
+    stand_ins: &StandIns,
+    sse_manager: &Arc<sse::Manager>,
+    sessions: &SessionBlobs,
+) -> Router {
+    let sse_manager = Arc::clone(sse_manager);
     let events = domain::events::EventPublisher::new().with_handler(Arc::new(
         sse::SseDomainEventHandler::new(sse_manager.clone()),
     ));
@@ -662,12 +676,80 @@ fn app(db: &Arc<DatabaseConnection>, stand_ins: &StandIns) -> Router {
         None,
         Some(stand_ins.store.clone()),
     );
-    let session_layer = SessionManagerLayer::new(MemoryStore::default())
+    let session_layer = SessionManagerLayer::new(sessions.clone())
         .with_secure(false)
         .with_expiry(Expiry::OnInactivity(Duration::days(1)))
         .with_always_save(true);
     let auth_layer = AuthManagerLayerBuilder::new(Backend::new(db), session_layer).build();
     crate::router::define_routes(app_state).layer(auth_layer)
+}
+
+/// An in-memory session store that keeps each record as MessagePack, the bytes production's
+/// Postgres store writes, so tests can read sessions the way the active-users job does.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SessionBlobs(Arc<Mutex<HashMap<SessionId, Vec<u8>>>>);
+
+impl SessionBlobs {
+    /// Every unexpired session, as stored.
+    pub(crate) fn unexpired(&self) -> Vec<Vec<u8>> {
+        let now = time::OffsetDateTime::now_utc();
+        self.0
+            .lock()
+            .expect("the session map is not poisoned")
+            .values()
+            .filter(|blob| decode(blob).is_ok_and(|record| record.expiry_date > now))
+            .cloned()
+            .collect()
+    }
+}
+
+fn decode(blob: &[u8]) -> session_store::Result<Record> {
+    rmp_serde::from_slice(blob).map_err(|e| session_store::Error::Decode(e.to_string()))
+}
+
+#[async_trait]
+impl SessionStore for SessionBlobs {
+    async fn save(&self, record: &Record) -> session_store::Result<()> {
+        let blob =
+            rmp_serde::to_vec(record).map_err(|e| session_store::Error::Encode(e.to_string()))?;
+        self.0
+            .lock()
+            .expect("the session map is not poisoned")
+            .insert(record.id, blob);
+        Ok(())
+    }
+
+    async fn load(&self, id: &SessionId) -> session_store::Result<Option<Record>> {
+        let blob = self
+            .0
+            .lock()
+            .expect("the session map is not poisoned")
+            .get(id)
+            .cloned();
+        let Some(blob) = blob else { return Ok(None) };
+        let record = decode(&blob)?;
+        Ok((record.expiry_date > time::OffsetDateTime::now_utc()).then_some(record))
+    }
+
+    async fn delete(&self, id: &SessionId) -> session_store::Result<()> {
+        self.0
+            .lock()
+            .expect("the session map is not poisoned")
+            .remove(id);
+        Ok(())
+    }
+}
+
+impl TestApp {
+    /// The registry of open event streams.
+    pub(crate) fn sse(&self) -> &sse::Manager {
+        &self.sse
+    }
+
+    /// Every unexpired session, as production stores it.
+    pub(crate) fn session_blobs(&self) -> Vec<Vec<u8>> {
+        self.sessions.unexpired()
+    }
 }
 
 async fn login(app: &Router, caller: Caller) -> String {

@@ -198,6 +198,7 @@ drains over several ticks instead of in one burst of work.
 | `transcript-analysis-effects` | 60s, and on each wake | Immediately | Runs the effects completed transcript scans owe, in batches of 10 until a batch comes back short; see [Effects](transcript_suggestions.md#effects). Always scheduled, so effects owed while `ASSEMBLY_AI_API_KEY` was set still run. |
 | `transcript-analysis-effects-purge` | 1h | After interval | Deletes failed `transcript_analysis_effects` rows 90 days after they failed. |
 | `coaching-session-pending-reschedule` | 15s | Immediately | Emails a single session's net reschedule once it settles (`SESSION_RESCHEDULE_SETTLE_SECONDS`, default 60, capped by `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS`, default 300). Writes the composed email to the email outbox, restamps each member's notice and settles the row in one transaction. Always scheduled: without `FRONTEND_BASE_URL` it drops due rows unsent, since a pending row suppresses the session's reminder. Also settles invites owed after a kind switch, a session's or a series', writing each to the email outbox with its `SEQUENCE` bump. |
+| `active-users` | 5m | After interval | Logs `[active-users] active=N inactive=N sse_connections=N` for the observability dashboard: distinct signed-in users (unexpired sessions) with and without an open SSE connection. Lives in `web`, not `domain/src/jobs/`, because it reads the SSE registry. Waits one interval so tabs reconnect after a restart before the first count. The line's format is shared with `refactor-platform-observability`. |
 
 The session-store expiry task in `web::init_server` stays hand-rolled: it is
 `tower_sessions`' own `continuously_delete_expired` helper, not one of our jobs.
@@ -222,4 +223,5 @@ The session-store expiry task in `web::init_server` stays hand-rolled: it is
 | `domain/src/jobs/transcript_analysis_effects.rs` | Transcript analysis effects sweep and purge |
 | `entity_api/src/coaching_session_pending_reschedule.rs` | `claim_due` / `complete` / `release` (lease-based claim) |
 | `entity_api/src/coaching_session.rs` | `claim_due_reminders` / `lock_reminder_claim` / `release_reminder_claim` |
+| `web/src/active_users.rs` | Signed-in active/inactive user count for the dashboard |
 | `web/src/lib.rs` | Registers the jobs at server start |

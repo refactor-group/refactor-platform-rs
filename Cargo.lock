@@ -6285,6 +6285,7 @@ dependencies = [
  "password-auth",
  "regex",
  "reqwest",
+ "rmp-serde",
  "sea-orm",
  "secrecy",
  "serde",

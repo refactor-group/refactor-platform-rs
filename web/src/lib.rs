@@ -36,6 +36,7 @@ use tokio::signal::{self, unix::SignalKind};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+mod active_users;
 mod controller;
 mod error;
 pub(crate) mod extractors;
@@ -206,6 +207,9 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
         }
         None => info!("ASSEMBLY_AI_API_KEY not set, transcript suggestions disabled"),
     }
+    scheduler.spawn(active_users::ActiveUsers::new(Arc::clone(
+        &app_state.sse_manager,
+    )));
     let job_handles = scheduler.into_handles();
 
     // Background sweep of the user_lookup_attempts throttle table. Unlike the audit
