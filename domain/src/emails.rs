@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::coaching_relationship::notify_member_ids;
 use entity_api::error::Error as EntityApiError;
@@ -27,6 +27,7 @@ use crate::{
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
         },
+        suggestion::{For, Item, SuggestedActions},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
     email_outbox::{self, Attachment, Envelope, Subject, TokenEnvelope},
@@ -39,7 +40,7 @@ use crate::{
     organizations,
     text::capitalized,
     token_purpose::TokenPurpose,
-    user, users,
+    user, user_notification_settings, users,
     users::Role,
     Id,
 };
@@ -696,6 +697,45 @@ impl RecipientCopy {
             url,
         }
     }
+
+    /// The suggested actions email listing `actions`, suggested from `session` and reviewed
+    /// at `url`. Each due date is shown in the recipient's zone.
+    pub(crate) fn suggested_actions(
+        self,
+        session: &coaching_sessions::Model,
+        actions: &[SuggestedAction],
+        url: String,
+    ) -> SuggestedActions {
+        let ended = session.date + TimeDelta::minutes(session.duration_minutes.into());
+        SuggestedActions {
+            title: session.title.clone(),
+            when: self.when(session.date),
+            just_finished: Utc::now().naive_utc() - ended < JUST_FINISHED_WITHIN,
+            items: actions.iter().map(|action| self.item(action)).collect(),
+            parties: self.parties,
+            url,
+        }
+    }
+
+    /// `action` as the recipient reads it.
+    fn item(&self, action: &SuggestedAction) -> Item {
+        let mine = action.assignee_ids.contains(&self.recipient_id);
+        let theirs = action
+            .assignee_ids
+            .iter()
+            .any(|id| *id != self.recipient_id);
+        Item {
+            body: action.body.clone(),
+            owner: match (mine, theirs) {
+                (true, true) => For::Both,
+                (true, false) => For::You,
+                (false, true) => For::Other,
+                (false, false) => For::Nobody,
+            },
+            due: self.when(action.due),
+            duplicate_of: action.duplicate_of.clone(),
+        }
+    }
 }
 
 /// One participant's facts about a session, formatted for them, that each session email is
@@ -804,6 +844,34 @@ fn recipient_envelopes<E: Email>(
             )
         })
         .collect()
+}
+
+/// The email for each of `parties`' participants that `reach` names, each in their own
+/// conversation, so they never wait behind a session's invites.
+fn personal_envelopes<E: Email>(
+    composing: &Composing,
+    parties: &InviteParties,
+    relationship_id: Id,
+    reach: &[Id],
+    email_for: impl Fn(RecipientCopy) -> E,
+) -> Vec<Envelope> {
+    recipient_envelopes(
+        &composing.brand,
+        &Audience {
+            participants: &parties.participants(),
+            member_ids: reach,
+        },
+        &parties.organization,
+        relationship_id,
+        &[],
+        email_for,
+    )
+    .into_iter()
+    .map(|envelope| Envelope {
+        subject: Subject::User(envelope.recipient_id),
+        ..envelope
+    })
+    .collect()
 }
 
 /// The session-cancelled email for each participant `audience` may reach, carrying the
@@ -946,6 +1014,13 @@ const SESSION_PAGE_PATH: &str = "/coaching-sessions/{session_id}";
 
 /// Where an action-assigned email opens: its session's actions tab.
 const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
+
+/// A session that ended this recently reads as "you just finished" in the suggested actions email.
+const JUST_FINISHED_WITHIN: TimeDelta = TimeDelta::days(1);
+
+/// Where a suggested actions email opens: its session's suggestions, on the actions tab.
+const SUGGESTIONS_PAGE_PATH: &str =
+    "/coaching-sessions/{session_id}?tab=actions&review=suggestions";
 
 /// Where an added-to-organization email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
@@ -1317,24 +1392,79 @@ impl AssignmentNotice {
             debug!("Skipping the action assigned email to {id}: not a member of the organization")
         });
         let url = notice.composing.page.session(action.coaching_session_id);
-        let emails = recipient_envelopes(
-            &notice.composing.brand,
-            &Audience {
-                participants: &notice.parties.participants(),
-                member_ids: &reach,
-            },
-            &notice.parties.organization,
+        let emails = personal_envelopes(
+            &notice.composing,
+            &notice.parties,
             notice.relationship_id,
-            &[],
+            &reach,
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
-        )
-        .into_iter()
-        // Their own conversation, so they never wait behind a session's invites.
-        .map(|envelope| Envelope {
-            subject: Subject::User(envelope.recipient_id),
-            ..envelope
+        );
+        write(txn, emails).await.map(|_| ())
+    }
+}
+
+/// One action suggested from a session, as the suggested actions email lists it.
+pub(crate) struct SuggestedAction {
+    pub(crate) body: String,
+    /// Whom it is for; empty when nobody was named.
+    pub(crate) assignee_ids: Vec<Id>,
+    /// When it is due, naive UTC: the date read from it, else the default the app shows.
+    pub(crate) due: NaiveDateTime,
+    /// What the existing action it may repeat says.
+    pub(crate) duplicate_of: Option<String>,
+}
+
+/// What a session's suggested actions emails name, loaded in the transaction that writes them.
+pub(crate) struct SuggestedActionsNotice {
+    composing: Composing,
+    parties: InviteParties,
+    relationship_id: Id,
+    /// The participants still in the organization with the email turned on.
+    reach: Vec<Id>,
+}
+
+impl SuggestedActionsNotice {
+    /// Loads what the emails about a session in `relationship_id` name, on `txn`.
+    pub(crate) async fn load(
+        txn: &DatabaseTransaction,
+        config: &Config,
+        relationship_id: Id,
+    ) -> Result<Self, Error> {
+        let composing = Composing::at(config, SUGGESTIONS_PAGE_PATH)?;
+        let relationship = coaching_relationship::find_by_id(txn, relationship_id).await?;
+        let parties = InviteParties::load(txn, &relationship).await?;
+        let members = notify_member_ids(txn, &relationship).await?;
+        let reach = user_notification_settings::find_by_user_ids(txn, &members)
+            .await?
+            .into_iter()
+            .filter(|settings| settings.suggested_actions_email_enabled)
+            .map(|settings| settings.user_id)
+            .collect();
+        Ok(Self {
+            composing,
+            parties,
+            relationship_id,
+            reach,
         })
-        .collect();
+    }
+
+    /// Writes the suggested actions email listing `actions`, suggested from `session`, to each
+    /// participant it may reach, in each one's own conversation. A copy that fails to render
+    /// is logged and costs only that email; only the write fails `txn`.
+    pub(crate) async fn enqueue(
+        &self,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        actions: &[SuggestedAction],
+    ) -> Result<(), Error> {
+        let url = self.composing.page.session(session.id);
+        let emails = personal_envelopes(
+            &self.composing,
+            &self.parties,
+            self.relationship_id,
+            &self.reach,
+            |copy| copy.suggested_actions(session, actions, url.clone()),
+        );
         write(txn, emails).await.map(|_| ())
     }
 }

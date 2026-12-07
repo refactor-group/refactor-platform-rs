@@ -17,10 +17,11 @@ use entity::{
     cancelled_coaching_sessions, coaching_relationships, coaching_session_images,
     coaching_session_notices, coaching_session_pending_invites,
     coaching_session_pending_reschedules, coaching_session_reminders, coaching_session_series,
-    coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
-    cost_pricing_config, email_outbox, goals, magic_link_tokens, meeting_recording,
-    oauth_connections, organizations, password_reset_attempts, platform_cost_metrics,
-    transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
+    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
+    coaching_sessions, coaching_sessions_goals, cost_pricing_config, email_outbox, goals,
+    magic_link_tokens, meeting_recording, oauth_connections, organizations,
+    password_reset_attempts, platform_cost_metrics, transcript_analysis,
+    transcript_analysis_effects, transcript_participant, transcript_segment, transcript_suggestion,
     transcription, user_lookup_attempts, user_notification_settings, user_role_changes, user_roles,
     users, Id,
 };
@@ -91,6 +92,7 @@ pub async fn database() -> DatabaseConnection {
         .register(coaching_session_pending_reschedules::Entity)
         .register(coaching_session_reminders::Entity)
         .register(coaching_session_series::Entity)
+        .register(coaching_session_suggested_actions_emails::Entity)
         .register(coaching_session_topics::Entity)
         .register(coaching_session_views::Entity)
         .register(coaching_sessions::Entity)
@@ -105,6 +107,7 @@ pub async fn database() -> DatabaseConnection {
         .register(password_reset_attempts::Entity)
         .register(platform_cost_metrics::Entity)
         .register(transcript_analysis::Entity)
+        .register(transcript_analysis_effects::Entity)
         .register(transcript_participant::Entity)
         .register(transcript_segment::Entity)
         .register(transcript_suggestion::Entity)
@@ -164,6 +167,8 @@ const MIGRATION_INDEXES: &[&str] = &[
      ON coaching_session_pending_invites (coaching_session_id, user_id)",
     "CREATE UNIQUE INDEX refactor_platform.uq_coaching_session_pending_invites_series_user \
      ON coaching_session_pending_invites (coaching_session_series_id, user_id)",
+    "CREATE UNIQUE INDEX refactor_platform.transcript_analysis_effects_analysis_effect_unique \
+     ON transcript_analysis_effects (transcript_analysis_id, effect)",
     "CREATE UNIQUE INDEX refactor_platform.idx_meeting_recordings_active_per_session \
      ON meeting_recordings (coaching_session_id) \
      WHERE status NOT IN ('completed', 'failed', 'cancelled')",

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use log::warn;
 use sea_orm::prelude::DateTimeWithTimeZone;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
 use utoipa::ToSchema;
@@ -279,7 +279,7 @@ pub fn may_act(reviewer: Reviewer, stored: &[Id], requested: Option<&[Id]>) -> b
 /// The next session's start when it has not started yet, otherwise seven days after the later of
 /// this session's start and `now`.
 pub async fn default_due(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     session: &coaching_sessions::Model,
     now: DateTime<Utc>,
 ) -> Result<DefaultDue, Error> {
@@ -824,7 +824,7 @@ async fn duplicates_of(
         .collect())
 }
 
-fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
+pub(super) fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
     serde_json::from_value(suggestion.proposal.clone()).map_err(|e| {
         internal(format!(
             "Suggestion {} has an unreadable proposal: {e}",

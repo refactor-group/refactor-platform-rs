@@ -8,7 +8,10 @@ use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone
 use chrono_tz::Tz;
 use entity::meeting_recording::{self, MeetingRecordingStatus};
 use entity::transcription::TranscriptionStatus;
-use entity::{actions, coaching_relationships, coaching_sessions, transcript_analysis, users};
+use entity::{
+    actions, coaching_relationships, coaching_sessions, transcript_analysis,
+    transcript_analysis_effects, users,
+};
 use meeting_ai::types::analysis::{Completion, Request, Usage};
 use meeting_ai::types::transcription::{
     Participant as SpeakerIn, Segment as SegmentIn, Status as TranscriptStatus, Transcription,
@@ -17,15 +20,19 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
 use serde_json::json;
+use service::config::Config;
 
 use super::*;
 use crate::coaching_relationship_kind::Kind;
 use crate::events::EventHandler;
 use crate::status::Status as ActionStatus;
-use crate::test_utils::sqlite::{database, seed_organization, within_time_limit};
+use crate::test_utils::sqlite::{
+    database, mirror_migration_defaults, seed_organization, within_time_limit,
+};
 use crate::transcript_analysis::{claim, create_pending, Status as AnalysisStatus};
 use crate::transcript_attribution::Attribution;
 use crate::transcript_participant::MatchSource;
+use crate::transcript_suggestion::suggested_actions::SuggestedActions;
 use crate::transcript_suggestion::{ActionProposal, Actions, Model, Target};
 use crate::transcription::persist_completion;
 
@@ -159,6 +166,8 @@ async fn fixture() -> Fixture {
 
 async fn fixture_with(setup: Setup) -> Fixture {
     let db = database().await;
+    // Recording an effect upserts on a unique index only the migration declares.
+    mirror_migration_defaults(&db).await;
     let coach = seed_user_in(&db, COACH_NAME, setup.coach_timezone).await;
     let coachee = seed_user_in(&db, "Casey Coachee", setup.coachee_timezone).await;
     let now = Utc::now();
@@ -396,7 +405,7 @@ async fn a_run_stores_the_verified_suggestion_and_completes_the_analysis() {
         let model = FakeModel::answering(two_suggestions());
         let (publisher, _) = recording_publisher();
 
-        let outcome = run::<Actions>(&f.db, &model, &publisher, &analysis)
+        let outcome = run::<Actions>(&f.db, &model, &publisher, &Effects::new(vec![]), &analysis)
             .await
             .expect("the run succeeds");
         assert_eq!(outcome, Outcome::Stored(1));
@@ -449,12 +458,13 @@ async fn a_run_whose_claim_was_retaken_stores_nothing() {
         let model = FakeModel::answering(two_suggestions());
         let (publisher, recorder) = recording_publisher();
 
-        let outcome = run::<Actions>(&f.db, &model, &publisher, &analysis)
+        let outcome = run::<Actions>(&f.db, &model, &publisher, &wanting_suggestions(), &analysis)
             .await
             .expect("the run succeeds");
 
         assert_eq!(outcome, Outcome::Superseded);
         assert!(stored_suggestions(&f.db).await.is_empty());
+        assert!(recorded_effects(&f.db).await.is_empty());
         assert_eq!(
             reread_analysis(&f.db, analysis.id).await.status,
             AnalysisStatus::Processing
@@ -473,7 +483,7 @@ async fn a_transcript_without_segments_completes_without_calling_the_model() {
         let model = FakeModel::answering(two_suggestions());
         let (publisher, recorder) = recording_publisher();
 
-        let outcome = run::<Actions>(&db, &model, &publisher, &analysis)
+        let outcome = run::<Actions>(&db, &model, &publisher, &Effects::new(vec![]), &analysis)
             .await
             .expect("the run succeeds");
 
@@ -499,6 +509,7 @@ async fn every_completed_run_announces_once_with_or_without_suggestions() {
             &f.db,
             &FakeModel::answering(two_suggestions()),
             &publisher,
+            &Effects::new(vec![]),
             &analysis,
         )
         .await
@@ -526,6 +537,7 @@ async fn every_completed_run_announces_once_with_or_without_suggestions() {
             &other.db,
             &FakeModel::answering(nothing_valid),
             &publisher,
+            &Effects::new(vec![]),
             &analysis,
         )
         .await
@@ -562,7 +574,7 @@ async fn anchors_of_a_run(kind: Kind) -> (String, Option<DateTime<FixedOffset>>)
     }]}));
     let (publisher, _) = recording_publisher();
 
-    run::<Actions>(&f.db, &model, &publisher, &analysis)
+    run::<Actions>(&f.db, &model, &publisher, &Effects::new(vec![]), &analysis)
         .await
         .expect("the run succeeds");
 
@@ -634,7 +646,7 @@ async fn people_read_by_the_model(kind: Kind) -> Vec<String> {
     let model = FakeModel::answering(json!({ "suggestions": [] }));
     let (publisher, _) = recording_publisher();
 
-    run::<Actions>(&f.db, &model, &publisher, &analysis)
+    run::<Actions>(&f.db, &model, &publisher, &Effects::new(vec![]), &analysis)
         .await
         .expect("the run succeeds");
 
@@ -664,6 +676,72 @@ async fn a_coaching_session_keeps_the_display_names() {
             people_read_by_the_model(Kind::Coaching).await,
             ["Coach: Alex", "Coachee: Alex"]
         );
+    })
+    .await;
+}
+
+/// The real effects, with the suggested actions email composable.
+fn wanting_suggestions() -> Effects {
+    let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+    let effect = SuggestedActions::from_config(&config).expect("the effect composes");
+    Effects::new(vec![Arc::new(effect)])
+}
+
+async fn recorded_effects(db: &DatabaseConnection) -> Vec<transcript_analysis_effects::Model> {
+    transcript_analysis_effects::Entity::find()
+        .all(db)
+        .await
+        .expect("the effects are read")
+}
+
+#[tokio::test]
+async fn a_scan_with_suggestions_records_the_effect_that_wants_it() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let analysis = claimed_analysis(&f.db, f.transcription.id).await;
+        let (publisher, _) = recording_publisher();
+
+        let outcome = run::<Actions>(
+            &f.db,
+            &FakeModel::answering(two_suggestions()),
+            &publisher,
+            &wanting_suggestions(),
+            &analysis,
+        )
+        .await
+        .expect("the run succeeds");
+        assert_eq!(outcome, Outcome::Stored(1));
+
+        let effects = recorded_effects(&f.db).await;
+        assert_eq!(effects.len(), 1, "one row for the one interested effect");
+        assert_eq!(effects[0].effect, "suggested_actions");
+        assert_eq!(effects[0].transcript_analysis_id, analysis.id);
+        assert_eq!(effects[0].attempts, 0);
+        assert_eq!(effects[0].claim_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_scan_with_no_suggestions_records_no_effect() {
+    within_time_limit(async {
+        let f = fixture().await;
+        let analysis = claimed_analysis(&f.db, f.transcription.id).await;
+        let (publisher, _) = recording_publisher();
+        let nothing_valid = json!({ "suggestions": [candidate("s9", "Book a follow-up", None)] });
+
+        let outcome = run::<Actions>(
+            &f.db,
+            &FakeModel::answering(nothing_valid),
+            &publisher,
+            &wanting_suggestions(),
+            &analysis,
+        )
+        .await
+        .expect("the run succeeds");
+
+        assert_eq!(outcome, Outcome::Stored(0));
+        assert!(recorded_effects(&f.db).await.is_empty());
     })
     .await;
 }

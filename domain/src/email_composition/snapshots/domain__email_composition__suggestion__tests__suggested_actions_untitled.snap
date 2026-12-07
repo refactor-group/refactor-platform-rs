@@ -1,0 +1,41 @@
+---
+source: domain/src/email_composition/suggestion_tests.rs
+expression: copy(&suggested_actions())
+---
+Subject: 3 suggested actions from your session with Alex Smith
+Preheader: Review each suggested action, then accept or dismiss it.
+
+Suggested actions from your session
+
+Hi Jane,
+
+Below you'll find 3 suggested actions from the coaching session you just finished with Alex Smith. Review each one, edit anything misinterpreted, then accept or dismiss it. None of these become assigned actions until you or Alex accepts each one.
+
+Action: Draft the hiring plan
+For: You
+Due: Friday, March 6, 2026
+
+Action: Send the interview rubric
+For: Alex Smith
+Due: Wednesday, March 11, 2026
+
+Action: Agree on the first two roles
+For: Both of you
+Due: Wednesday, March 11, 2026
+Possible duplicate of other action: Pick the first roles to hire
+
+Review suggestions:
+https://app.example.com/coaching-sessions/1?tab=actions&review=suggestions
+
+You can turn these emails off in Settings, Notifications.
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

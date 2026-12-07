@@ -29,6 +29,10 @@ the transaction the email announces and drained by its own sweep. An event email
 true after later edits, so the staleness argument above does not apply to it, while work
 derived from state stays a sweep. See [`email_outbox.md`](email_outbox.md).
 
+The effects a completed transcript scan owes are the second enqueued kind, claimed under a
+lease through the same `entity_api::lease`. See the Effects section of
+[`transcript_suggestions.md`](transcript_suggestions.md#effects).
+
 ## Interface
 
 ```rust
@@ -70,7 +74,10 @@ flowchart LR
         PR["password_reset::Sweep\n(daily, AfterInterval)"]
         SR["session_reminder::Sweep\n(15 min, Immediately)"]
         PRS["coaching_session_pending_reschedule::Sweep\n(15 s, Immediately)"]
+        TAE["transcript_analysis_effects::Sweep\n(60 s + wake, Immediately)"]
+        TAP["transcript_analysis_effects::Purge\n(1 h, AfterInterval)"]
     end
+    SCAN["transcript scan commit\n(Effects::wake)"]
     DB[("Postgres")]
 
     S -->|spawn| PR
@@ -81,6 +88,11 @@ flowchart LR
     SR -->|"send via Resend"| R["Resend"]
     PRS -->|"claim due rows and owed invites\n(lease, SKIP LOCKED)"| DB
     PRS -->|"write reschedules and owed invites\nto the email outbox"| DB
+    S -->|spawn| TAE
+    S -->|spawn| TAP
+    SCAN -.->|wakes| TAE
+    TAE -->|"claim due effects\n(lease, SKIP LOCKED);\nrun each with its completion"| DB
+    TAP -->|"DELETE failed after 90d"| DB
 ```
 
 ## Idempotency and multiple replicas
@@ -183,6 +195,8 @@ drains over several ticks instead of in one burst of work.
 | `session-reminder` | `SESSION_REMINDER_POLL_MINUTES` (default 15) | Immediately | Writes the composed reminder of an upcoming session to the email outbox for each participant the relationship's kind reminds (a coaching relationship's coachee, both colleagues), keeping its claim in the same transaction. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset or `SESSION_REMINDER_LEAD_HOURS` is out of range. |
 | `email-outbox` | 1s | Immediately | Delivers due `email_outbox` rows, rendered emails, through the configured provider (Resend) under each row's idempotency key, retrying with backoff and failing rows past 20 hours. Always scheduled. In production the server refuses to start without a provider; elsewhere the sweep fails due rows unsent. See [`email_outbox.md`](email_outbox.md). |
 | `email-outbox-purge` | 1h | After interval | Deletes sent `email_outbox` rows after 7 days and failed rows after 90. |
+| `transcript-analysis-effects` | 60s, and on each wake | Immediately | Runs the effects completed transcript scans owe, in batches of 10 until a batch comes back short; see [Effects](transcript_suggestions.md#effects). Always scheduled, so effects owed while `ASSEMBLY_AI_API_KEY` was set still run. |
+| `transcript-analysis-effects-purge` | 1h | After interval | Deletes failed `transcript_analysis_effects` rows 90 days after they failed. |
 | `coaching-session-pending-reschedule` | 15s | Immediately | Emails a single session's net reschedule once it settles (`SESSION_RESCHEDULE_SETTLE_SECONDS`, default 60, capped by `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS`, default 300). Writes the composed email to the email outbox, restamps each member's notice and settles the row in one transaction. Always scheduled: without `FRONTEND_BASE_URL` it drops due rows unsent, since a pending row suppresses the session's reminder. Also settles invites owed after a kind switch, a session's or a series', writing each to the email outbox with its `SEQUENCE` bump. |
 
 The session-store expiry task in `web::init_server` stays hand-rolled: it is
@@ -205,6 +219,7 @@ The session-store expiry task in `web::init_server` stays hand-rolled: it is
 | `domain/src/jobs/password_reset.rs` | Password-reset attempt retention sweep |
 | `domain/src/jobs/coaching_session_pending_reschedule.rs` | Settled-reschedule email sweep |
 | `domain/src/jobs/email_outbox.rs` | Email outbox delivery sweep and purge |
+| `domain/src/jobs/transcript_analysis_effects.rs` | Transcript analysis effects sweep and purge |
 | `entity_api/src/coaching_session_pending_reschedule.rs` | `claim_due` / `complete` / `release` (lease-based claim) |
 | `entity_api/src/coaching_session.rs` | `claim_due_reminders` / `lock_reminder_claim` / `release_reminder_claim` |
 | `web/src/lib.rs` | Registers the jobs at server start |

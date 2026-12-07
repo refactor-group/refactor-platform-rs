@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDateTime, TimeDelta};
-use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
@@ -17,7 +16,7 @@ use sea_orm::{
 
 use crate::advisory_lock::{advisory_xact_lock, fold};
 use crate::error::Error;
-use crate::lease::{self, Leased};
+use crate::lease::{self, Leased, LeasedUntil};
 use crate::Id;
 use entity::email_outbox::{ActiveModel, Column, Entity};
 
@@ -65,7 +64,7 @@ pub async fn insert(
     if rows.is_empty() {
         return Ok(());
     }
-    let stamp = utc(now);
+    let stamp = lease::utc(now);
     let models = rows
         .into_iter()
         .enumerate()
@@ -125,7 +124,7 @@ pub async fn claim(
         vec![
             (Column::LeaseUntil, Expr::value(now + lease)),
             (Column::Attempts, Expr::col(Column::Attempts).add(1)),
-            (Column::UpdatedAt, Expr::value(utc(now))),
+            (Column::UpdatedAt, Expr::value(lease::utc(now))),
         ],
         limit,
     )
@@ -173,10 +172,10 @@ pub async fn release(
     not_before: NaiveDateTime,
     error: &str,
 ) -> Result<bool, Error> {
-    let released = unclaim(Entity::update_many())
+    let released = lease::unclaim(Entity::update_many())
         .col_expr(Column::NotBefore, Expr::value(not_before))
         .col_expr(Column::LastError, Expr::value(error))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(lease::utc(now)))
         .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
@@ -201,13 +200,13 @@ pub async fn supersede(
         .add(Column::RecipientUserId.eq(row.recipient_user_id));
     let superseded = finishing(now, State::Failed, Some(error))
         .filter(conversation.clone())
-        .filter(unleased(now))
+        .filter(lease::unleased::<Entity>(now))
         .exec(db)
         .await?;
     // Every row still pending is held, including one claimed since the update above.
     Entity::update_many()
         .col_expr(Column::Deadline, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(lease::utc(now)))
         .filter(conversation)
         .exec(db)
         .await?;
@@ -224,7 +223,7 @@ pub async fn purge(
     let finished = |state: State, before: NaiveDateTime| {
         Condition::all()
             .add(Column::State.eq(state))
-            .add(Column::FinishedAt.lt(utc(before)))
+            .add(Column::FinishedAt.lt(lease::utc(before)))
     };
     Entity::delete_many()
         .filter(
@@ -255,28 +254,18 @@ async fn finish(
 
 /// An update moving rows to a finished `state` at `now`, dropping their body and claim.
 fn finishing(now: NaiveDateTime, state: State, error: Option<&str>) -> UpdateMany<Entity> {
-    let finished = unclaim(Entity::update_many())
+    let finished = lease::unclaim(Entity::update_many())
         .col_expr(Column::State, Expr::value(state))
         .col_expr(
             Column::Request,
             Expr::value(Option::<serde_json::Value>::None),
         )
-        .col_expr(Column::FinishedAt, Expr::value(utc(now)))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)));
+        .col_expr(Column::FinishedAt, Expr::value(lease::utc(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(lease::utc(now)));
     match error {
         Some(error) => finished.col_expr(Column::LastError, Expr::value(error)),
         None => finished,
     }
-}
-
-/// Clears the claim and its lease.
-fn unclaim(update: UpdateMany<Entity>) -> UpdateMany<Entity> {
-    update
-        .col_expr(Column::ClaimId, Expr::value(Option::<Id>::None))
-        .col_expr(
-            Column::LeaseUntil,
-            Expr::value(Option::<NaiveDateTime>::None),
-        )
 }
 
 /// Pending, past its `not_before`, and unclaimed or its lease has lapsed.
@@ -284,14 +273,7 @@ fn due(now: NaiveDateTime) -> Condition {
     Condition::all()
         .add(Column::State.eq(State::Pending))
         .add(Column::NotBefore.lte(now))
-        .add(unleased(now))
-}
-
-/// Unclaimed, or its lease has lapsed.
-fn unleased(now: NaiveDateTime) -> Condition {
-    Condition::any()
-        .add(Column::LeaseUntil.is_null())
-        .add(Column::LeaseUntil.lte(now))
+        .add(lease::unleased::<Entity>(now))
 }
 
 /// No pending row ahead of this one in `ORDER` exists for the same subject and recipient,
@@ -337,9 +319,10 @@ impl Leased for Entity {
     }
 }
 
-/// A naive UTC time as a stored timestamp with zone.
-fn utc(at: NaiveDateTime) -> DateTimeWithTimeZone {
-    at.and_utc().fixed_offset()
+impl LeasedUntil for Entity {
+    fn lease_until_column() -> Column {
+        Column::LeaseUntil
+    }
 }
 
 #[cfg(all(test, feature = "mock"))]

@@ -363,6 +363,35 @@ Table refactor_platform.transcript_suggestions {
   }
 }
 
+// One row per session ever sent the suggested actions email; inserting it is the claim.
+Table refactor_platform.coaching_session_suggested_actions_emails {
+  coaching_session_id uuid [primary key, not null, note: 'The session whose email was claimed']
+  created_at timestamptz [not null, default: `now()`]
+}
+
+// One row per effect owed after a completed scan, written in the scan's transaction and run by
+// the transcript-analysis-effects job. A row that ran is deleted.
+// CHECK transcript_analysis_effects_state: state IN ('pending', 'failed')
+Table refactor_platform.transcript_analysis_effects {
+  id uuid [primary key, not null]
+  transcript_analysis_id uuid [not null, note: 'The completed analysis that owes the effect']
+  effect text [not null, note: 'The effect\'s stable name']
+  state text [not null, default: 'pending', note: 'pending or failed']
+  attempts smallint [not null, default: 0, note: 'Claims so far; a release for an unknown effect gives its attempt back']
+  not_before timestamp [not null, note: 'Earliest next run, naive UTC']
+  claim_id uuid [note: 'Which claim holds the row']
+  lease_until timestamp [note: 'When the claim lapses, naive UTC']
+  last_error text [note: 'Error kind of the last failure; never its message']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  finished_at timestamptz [note: 'When the row failed for good; the purge keys on it']
+
+  Indexes {
+    (transcript_analysis_id, effect) [unique, name: "transcript_analysis_effects_analysis_effect_unique"]
+    not_before [name: "transcript_analysis_effects_pending_idx", note: 'WHERE state = \'pending\'']
+  }
+}
+
 enum refactor_platform.status {
   not_started
   in_progress
@@ -496,3 +525,9 @@ Ref: refactor_platform.transcript_suggestions.coaching_session_id > refactor_pla
 Ref: refactor_platform.transcript_suggestions.transcript_analysis_id > refactor_platform.transcript_analyses.id [delete: cascade]
 Ref: refactor_platform.transcript_suggestions.segment_id > refactor_platform.transcript_segments.id [delete: cascade]
 Ref: refactor_platform.transcript_suggestions.resolved_by > refactor_platform.users.id [delete: set null]
+
+// coaching_session_suggested_actions_emails relationships
+Ref: refactor_platform.coaching_session_suggested_actions_emails.coaching_session_id - refactor_platform.coaching_sessions.id [delete: cascade]
+
+// transcript_analysis_effects relationships
+Ref: refactor_platform.transcript_analysis_effects.transcript_analysis_id > refactor_platform.transcript_analyses.id [delete: cascade]

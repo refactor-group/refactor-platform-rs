@@ -24,6 +24,7 @@ use crate::jobs::{Context, FirstRun, Job, Outcome};
 use crate::transcript_analysis::{
     self, claim, fail, fail_abandoned, find_claimable, release_for_retry,
 };
+use crate::transcript_suggestion::effect::Effects;
 use crate::transcript_suggestion::extract::{self, RunError};
 use crate::transcript_suggestion::{Actions, Target};
 use crate::transcription;
@@ -43,11 +44,17 @@ const ABANDONED: &str = "worker stopped on the last attempt";
 pub struct Sweep {
     provider: Arc<dyn analysis::Provider>,
     publisher: EventPublisher,
+    /// Shared with the effects job, which this sweep wakes.
+    effects: Arc<Effects>,
 }
 
 impl Sweep {
     /// Builds the sweep from config, or `None` when no AssemblyAI key is configured.
-    pub fn from_config(config: &Config, publisher: EventPublisher) -> Option<Self> {
+    pub fn from_config(
+        config: &Config,
+        publisher: EventPublisher,
+        effects: Arc<Effects>,
+    ) -> Option<Self> {
         let api_key = config.assembly_ai_api_key()?;
         let provider = llm_gateway::Provider::new(
             &api_key,
@@ -64,6 +71,7 @@ impl Sweep {
         Some(Self {
             provider: Arc::new(provider),
             publisher,
+            effects,
         })
     }
 
@@ -71,8 +79,14 @@ impl Sweep {
     async fn process(&self, ctx: &Context, analysis: &transcript_analysis::Model) -> bool {
         let result = match analysis.target {
             Target::Action => {
-                extract::run::<Actions>(&ctx.db, self.provider.as_ref(), &self.publisher, analysis)
-                    .await
+                extract::run::<Actions>(
+                    &ctx.db,
+                    self.provider.as_ref(),
+                    &self.publisher,
+                    &self.effects,
+                    analysis,
+                )
+                .await
             }
         };
 
@@ -183,7 +197,7 @@ fn failure_message(error: &RunError) -> String {
     match error {
         RunError::Provider(e) => format!("provider error: {}", provider_error_kind(e)),
         RunError::Verification(_) => "model output failed verification".to_string(),
-        RunError::Domain(e) => format!("domain error: {:?}", e.error_kind),
+        RunError::Domain(e) => format!("domain error: {}", e.error_kind.label()),
     }
 }
 

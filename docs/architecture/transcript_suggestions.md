@@ -28,7 +28,7 @@ flowchart TD
 4. **Model call.** `gateway::assembly_ai::llm_gateway` posts to `{base_url}/chat/completions` with a strict `json_schema` response format, a 10 second connect timeout and a 180 second request timeout. The model defaults to `claude-sonnet-4-6`.
 5. **Verification.** See [Verification](#verification).
 6. **Store.** One transaction completes the claim (recording model and token counts) and inserts the suggestion rows. Token cost is recorded afterwards when a pricing row exists.
-7. **Notify.** When an analysis ends, completed (with or without suggestions) or failed for good, `DomainEvent::TranscriptSuggestionsChanged` goes to the session's coach and coachee, so an open page refetches its suggestions and scan state. `extract::run` sends it for every completed run, including one with no suggestions or no transcript lines; the sweep sends it only when it fails an analysis for good, which a run cannot know. Delivery is ephemeral like every SSE event, so the page also re-reads a running scan's state on a timer.
+7. **Notify.** When an analysis ends, completed (with or without suggestions) or failed for good, `DomainEvent::TranscriptSuggestionsChanged` goes to the session's coach and coachee, so an open page refetches its suggestions and scan state. `extract::run` sends it for every completed run, including one with no suggestions or no transcript lines; the sweep sends it only when it fails an analysis for good, which a run cannot know. Delivery is ephemeral like every SSE event, so the page also re-reads a running scan's state on a timer. Durable work owed after a completed scan, such as the suggested actions email, is recorded in the store transaction and run later; see [Effects](#effects).
 
 A transcript with no segments completes its analysis with model `none` and no suggestions, without calling the model.
 
@@ -62,6 +62,55 @@ Two tables; see `docs/db/refactor_platform_rs.dbml`.
 - `assignees` and `check`, which the review layer uses for permission and edit validation.
 
 `Actions` is the one implementation. `extract::run::<S>` and `verify_output::<S>` are generic over it, so adding agreements or topics means a new `Target` variant (with a migration for the enum value) and a new `Suggestible` implementation, with the sweep dispatching on `analysis.target`.
+
+## Effects
+
+Work owed after a completed scan is an effect (`transcript_suggestion::effect`). Like a React effect it runs after the commit, kept out of the commit itself, with `wants` as its dependency check; unlike one it is durable and retried.
+
+- **Enqueue.** In the store transaction, after the suggestion rows, `Effects::enqueue` inserts one `transcript_analysis_effects` row for each registered `Effect` whose `wants` holds. A scan that rolls back owes nothing; one that commits always owes it. The row is unique per `(transcript_analysis_id, effect)`.
+- **Wake.** After the commit, `Effects::wake` calls `Notify::notify_one`, which runs the `transcript-analysis-effects` job at once. The job also runs at startup and every 60 seconds, for retries, lapsed leases and rows another replica wrote.
+- **Run.** The job claims due rows under a lease (`entity_api::lease`) and runs each `Effect::run` in a transaction that also deletes the row, only while its claim holds. An error rolls back and releases the row with backoff; the fifth attempt fails it with an ERROR line, and `transcript-analysis-effects-purge` deletes it 90 days later. `last_error` holds the error's kind only. A row naming an effect this build does not know is released without spending an attempt, waiting as long as it has been owed (30 seconds to 30 minutes), and failed once it is over a day old.
+- **Cancel.** Deleting a session cascades to its transcription, analysis, suggestions and pending effects, so nothing owed for it runs; a run that finds the session already gone completes with nothing owed.
+
+`SuggestedActions` (`transcript_suggestion::suggested_actions`) is the one effect. It wants an action scan that stored at least one suggestion. Its run claims the session once ever in `coaching_session_suggested_actions_emails`, then writes the suggested actions email to the email outbox for each participant still in the organization whose `suggested_actions_email_enabled` setting is on, each in their own `user/{id}` conversation. The claim is taken even when nobody receives a copy, so a later recording of the same session never emails. Each suggestion's due date is the one the review panel shows: its own date, else the [default due date](#due-dates) computed when the email is written. It is left out, with one startup warning, when `FRONTEND_BASE_URL` is unset.
+
+```mermaid
+flowchart TD
+    subgraph scan["transcript-suggestions job: extract::store"]
+        direction TB
+        V["Verified suggestions"] --> T1
+        subgraph t1["scan transaction"]
+            T1["complete the analysis\n+ insert suggestions"] --> EQ["Effects::enqueue\none pending effect per Effect\nwhose wants() is true"]
+        end
+        EQ --> C["commit"]
+        C -->|"effects enqueued"| W["Effects::wake\n(Notify::notify_one)"]
+        C --> SSE["SSE notify\n(unchanged)"]
+    end
+
+    TO[("transcript_analysis_effects\npending rows")]
+    EQ -.->|insert| TO
+
+    subgraph job["transcript-analysis-effects job"]
+        direction TB
+        R{{"runs on: wake, startup,\n60 s tick"}} --> CL["claim due rows\n(SKIP LOCKED, lease)\nuntil a batch is short"]
+        subgraph t2["job transaction, per row"]
+            CL --> H["Effect::run(&txn, &pending)"]
+            H --> CP["complete the row\n(only while the claim holds)"]
+        end
+        H -.->|error| RL["roll back; release\nwith backoff"]
+        RL -.->|"5th failure"| F["state = failed\nERROR log"]
+    end
+
+    W -.->|"wakes"| R
+    TO -.->|claim| CL
+
+    subgraph sa["SuggestedActions effect"]
+        CS["claim the session once\n(coaching_session_suggested_actions_emails)"] --> EN["email_outbox::enqueue\nper member with the setting on\n(Subject::User)"]
+    end
+    H --> CS
+    EN --> OB[("email_outbox")]
+    OB --> ES["email-outbox job\nsends via Resend"]
+```
 
 ## Reliability
 

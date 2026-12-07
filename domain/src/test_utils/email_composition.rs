@@ -3,10 +3,12 @@
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
+use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
     Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled,
-    SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled, Welcome, When,
+    SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled, SuggestedActions,
+    Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -160,6 +162,38 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
+/// Three actions suggested from an untitled session: one for Jane due on the date it named,
+/// one for Alex and one for both due on the default date, the last maybe repeating an action.
+pub(crate) fn suggested_actions() -> SuggestedActions {
+    SuggestedActions {
+        parties: parties(),
+        title: None,
+        when: march_4(),
+        just_finished: true,
+        items: vec![
+            Item {
+                body: "Draft the hiring plan".into(),
+                owner: For::You,
+                due: when("Friday, March 6, 2026", "Fri, Mar 6", "12:00 PM"),
+                duplicate_of: None,
+            },
+            Item {
+                body: "Send the interview rubric".into(),
+                owner: For::Other,
+                due: when("Wednesday, March 11, 2026", "Wed, Mar 11", "3:00 PM"),
+                duplicate_of: None,
+            },
+            Item {
+                body: "Agree on the first two roles".into(),
+                owner: For::Both,
+                due: when("Wednesday, March 11, 2026", "Wed, Mar 11", "3:00 PM"),
+                duplicate_of: Some("Pick the first roles to hire".into()),
+            },
+        ],
+        url: format!("{SESSION_URL}?tab=actions&review=suggestions"),
+    }
+}
+
 pub(crate) fn added_to_organization() -> AddedToOrganization {
     let Parties {
         recipient,
@@ -225,6 +259,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         ),
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
+        composed(&suggested_actions(), brand),
         composed(&added_to_organization(), brand),
         composed(&welcome(), brand),
         composed(&password_reset(), brand),

@@ -1,0 +1,22 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}{{ email.preheader() }}{% endblock %}
+
+{% block title %}Suggested actions from your session{% endblock %}
+
+{% block content -%}
+<p>Below you'll find {{ email.suggestion_count() }} from {% if let Some(title) = email.title %}<strong>{{ title }}</strong>, {% endif %}{% if email.just_finished %}the {{ email.parties.session_label }} you just finished with <strong>{{ email.parties.other.full_name }}</strong>{% else %}your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.date }}{% endif %}. {{ email.review_note() }} {{ email.acceptance_note() }}</p>
+{% for item in email.items -%}
+{% call m::suggestion() -%}
+{% call m::row("Action") %}{{ item.body }}{% endcall %}
+{% call m::row("For") %}{% match item.owner %}{% when For::You %}You{% when For::Other %}{{ email.parties.other.full_name }}{% when For::Both %}Both of you{% when For::Nobody %}No one yet{% endmatch %}{% endcall %}
+{% call m::row("Due") %}{{ item.due.date }}{% endcall %}
+{% if let Some(existing) = item.duplicate_of -%}
+{% call m::row("Possible duplicate of other action") %}{{ existing }}{% endcall %}
+{%- endif %}
+{%- endcall %}
+{% endfor -%}
+{% call m::button(email.url, "Review suggestions") %}{% endcall %}
+<p class="secondary">You can turn these emails off in Settings, Notifications.</p>
+{% endblock %}

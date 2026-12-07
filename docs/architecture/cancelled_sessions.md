@@ -27,6 +27,10 @@ what `DELETE ... RETURNING` removed, so no caller can delete without one:
 
 A row deleted outside these, by hand or by a migration, leaves no record and answers 404.
 
+Deleting the session cascades to its transcription, transcript analyses, suggestions and the
+effects they still owe, so a session cancelled before its suggested actions email goes out
+gets no email; see [transcript_suggestions.md](transcript_suggestions.md#effects).
+
 ## Who is told
 
 The access extractors look the id up live first, then in the records
