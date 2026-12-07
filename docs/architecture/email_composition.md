@@ -73,10 +73,11 @@ padded so clients don't pull body text into the inbox preview, and `color-scheme
 metadata. The plain-text part is written by hand per email, with each link as a bare URL
 on its own line.
 
-It follows refactor-platform-fe's `docs/design-system.md`, and its email spec (section 14)
-in particular: a Well canvas behind one white card (1px border, 16px radius, 32px
-padding), Inter where it is installed and the system stack elsewhere (no web font is
-loaded), and the spec's type scale. Inside the card come a short sentence-case title,
+The colors are the frontend's tokens, which refactor-platform-fe's `docs/design-system.md`
+lists under "Using the system outside the app". The layout follows the email spec in the
+Claude Design project's `design-system.md` (section 14): a Well canvas behind one white card
+(1px border, 16px radius, 32px padding), Inter where it is installed and the system stack
+elsewhere (no web font is loaded), and the spec's type scale. Inside the card come a short sentence-case title,
 "Hi {first name},", one or two sentences, a details block of label-over-value rows (When,
 With, Length, and Where when there is a meeting link), one pill button labelled as the
 app labels it ("Open session"), and a secondary line naming the calendar attachment.
@@ -160,7 +161,7 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   [Effects](transcript_suggestions.md#effects)). Each copy lists the suggestions still waiting
   for review, as that recipient reads them, links to
   `/coaching-sessions/{session_id}?tab=actions&review=suggestions` and carries no calendar part.
-  Each suggestion is a dashed block (section 14's suggestion block): its text, one meta line
+  Each suggestion is a dashed block (the design project's suggestion block): its text, one meta line
   (`For you · Due Fri, Mar 6`) and, when flagged, an amber possible-duplicate line. The
   settings line links to the notification settings.
 - **Added to organization**: the grant of a role to an existing user writes their email in
