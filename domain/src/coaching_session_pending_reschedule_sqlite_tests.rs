@@ -5,7 +5,9 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use entity_api::coaching_session_pending_reschedule::{
     self, Claimed, Completed, Recorded, Released, Schedule, Timing, MAX_ATTEMPTS,
 };
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set,
+};
 
 use crate::test_utils::sqlite::{database, seed_coaching_session, within_time_limit};
 use crate::{coaching_session_pending_reschedules, coaching_sessions, Id};
@@ -584,6 +586,45 @@ async fn the_last_allowed_failure_gives_up() {
             vec![Released::Retrying, Released::Retrying, Released::GaveUp]
         );
         assert_eq!(find(&db, session_id).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_last_failure_gives_up_before_another_sweep_can_claim_the_change() {
+    within_time_limit(async {
+        let db = database().await;
+        let session_id = later_session(&db).await;
+
+        record(&db, session_id, a(), b(), now()).await;
+        for _ in 1..MAX_ATTEMPTS {
+            let claimed = claim(&db, now() + secs(60), Id::new_v4()).await;
+            coaching_session_pending_reschedule::release(&db, &claimed[0])
+                .await
+                .expect("release runs");
+        }
+        // Stands in for another sweep claiming the row the moment its claim is cleared.
+        db.execute_unprepared(
+            "CREATE TRIGGER refactor_platform.another_sweep \
+             AFTER UPDATE ON coaching_session_pending_reschedules \
+             WHEN NEW.claim_id IS NULL \
+             BEGIN UPDATE coaching_session_pending_reschedules \
+             SET claim_id = NEW.coaching_session_id, claimed_at = OLD.claimed_at \
+             WHERE coaching_session_id = NEW.coaching_session_id; END",
+        )
+        .await
+        .expect("the trigger is created");
+        let last = claim(&db, now() + secs(60), Id::new_v4()).await;
+
+        let released = coaching_session_pending_reschedule::release(&db, &last[0])
+            .await
+            .expect("release runs");
+
+        assert_eq!(released, Released::GaveUp);
+        assert_eq!(find(&db, session_id).await, None);
+        assert!(claim(&db, now() + secs(60) + timing().lease, Id::new_v4())
+            .await
+            .is_empty());
     })
     .await;
 }

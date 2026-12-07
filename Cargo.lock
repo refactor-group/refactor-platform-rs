@@ -1469,6 +1469,7 @@ dependencies = [
  "entity",
  "futures",
  "hex",
+ "insta",
  "log",
  "password-auth",
  "sea-orm",

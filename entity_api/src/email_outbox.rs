@@ -9,14 +9,15 @@ use std::collections::BTreeSet;
 
 use chrono::{NaiveDateTime, TimeDelta};
 use sea_orm::prelude::DateTimeWithTimeZone;
-use sea_orm::sea_query::{Alias, Expr, ExprTrait, LockBehavior, LockType, Query};
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityName, EntityTrait, Order,
-    QueryFilter, QueryTrait, UpdateMany,
+    QueryFilter, UpdateMany,
 };
 
 use crate::advisory_lock::{advisory_xact_lock, fold};
 use crate::error::Error;
+use crate::lease::{self, Leased};
 use crate::Id;
 use entity::email_outbox::{ActiveModel, Column, Entity};
 
@@ -116,30 +117,19 @@ pub async fn claim(
     limit: u64,
     claim_id: Id,
 ) -> Result<Vec<Claimed>, Error> {
-    let eligible = Condition::all().add(due(now)).add(first_in_line(now));
-    let oldest = Query::select()
-        .column(Column::Id)
-        .from(Entity.table_ref())
-        .cond_where(eligible.clone())
-        .order_by_columns(ORDER.map(|column| (column, Order::Asc)))
-        .limit(limit)
-        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .to_owned();
-    let claim = Entity::update_many()
-        .col_expr(Column::ClaimId, Expr::value(claim_id))
-        .col_expr(Column::LeaseUntil, Expr::value(now + lease))
-        .col_expr(Column::Attempts, Expr::col(Column::Attempts).add(1))
-        .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
-        .filter(Column::Id.in_subquery(oldest))
-        .filter(eligible)
-        .into_query()
-        .returning_all()
-        .to_owned();
-
-    let claimed = Entity::find()
-        .from_raw_sql(db.get_database_backend().build(&claim))
-        .all(db)
-        .await?;
+    let claimed = lease::claim::<Entity>(
+        db,
+        Condition::all().add(due(now)).add(first_in_line(now)),
+        &ORDER.map(|column| (column, Order::Asc)),
+        claim_id,
+        vec![
+            (Column::LeaseUntil, Expr::value(now + lease)),
+            (Column::Attempts, Expr::col(Column::Attempts).add(1)),
+            (Column::UpdatedAt, Expr::value(utc(now))),
+        ],
+        limit,
+    )
+    .await?;
 
     Ok(claimed
         .into_iter()
@@ -187,7 +177,7 @@ pub async fn release(
         .col_expr(Column::NotBefore, Expr::value(not_before))
         .col_expr(Column::LastError, Expr::value(error))
         .col_expr(Column::UpdatedAt, Expr::value(utc(now)))
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
     Ok(released.rows_affected > 0)
@@ -257,7 +247,7 @@ async fn finish(
     error: Option<&str>,
 ) -> Result<bool, Error> {
     let finished = finishing(now, state, error)
-        .filter(held(claimed))
+        .filter(lease::held::<Entity>(claimed.id, claimed.claim_id))
         .exec(db)
         .await?;
     Ok(finished.rows_affected > 0)
@@ -337,11 +327,14 @@ fn conversation_lock_key(subject_key: &str, recipient_user_id: Id) -> i32 {
     fold(hash ^ upper ^ lower)
 }
 
-/// The row `claimed` names, still under its claim.
-fn held(claimed: &Claimed) -> Condition {
-    Condition::all()
-        .add(Column::Id.eq(claimed.id))
-        .add(Column::ClaimId.eq(claimed.claim_id))
+impl Leased for Entity {
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn claim_id_column() -> Column {
+        Column::ClaimId
+    }
 }
 
 /// A naive UTC time as a stored timestamp with zone.
