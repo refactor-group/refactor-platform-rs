@@ -2,7 +2,7 @@
 
 pub use entity::meeting_recording::{MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
-    claim_stalled, find_by_bot_id, find_by_id, find_latest_by_coaching_session,
+    claim_stalled, fail_completed, find_by_bot_id, find_by_id, find_latest_by_coaching_session,
     try_claim_completed, update_status, RecordingArtifacts,
 };
 
@@ -401,7 +401,7 @@ impl Settler {
                 .map(|_| ())
             }
             Verdict::NothingRecorded(reason) => {
-                if recording_api::fail_unless_ended(db, recording.id, reason.clone(), left_at)
+                if recording_api::fail_unless_ended(db, recording.id, Some(reason.clone()), left_at)
                     .await?
                     .is_some()
                 {

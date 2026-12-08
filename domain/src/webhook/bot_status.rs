@@ -45,7 +45,8 @@ pub async fn handle(
         _ => None,
     };
 
-    let updated = recording_api::update_status(
+    // None when another webhook ended the recording after the read above.
+    let Some(updated) = recording_api::update_status(
         db,
         recording.id,
         status,
@@ -55,7 +56,10 @@ pub async fn handle(
             ..Default::default()
         },
     )
-    .await?;
+    .await?
+    else {
+        return Ok(None);
+    };
 
     recording_api::publish_updated(db, event_publisher, updated.coaching_session_id).await;
 

@@ -449,3 +449,27 @@ async fn a_latest_transcription_without_segments_has_no_speakers() -> Result<(),
     })
     .await
 }
+
+#[tokio::test]
+async fn starting_a_transcript_for_a_recording_that_has_one_returns_it_without_the_provider() {
+    within_time_limit(async {
+        let db = database().await;
+        let seeded = crate::test_utils::sqlite::seed_transcription(&db, 0).await;
+        let existing = find_by_id(&db, seeded.transcription_id)
+            .await?
+            .expect("the transcription exists");
+        let recording = meeting_recording::Entity::find_by_id(existing.meeting_recording_id)
+            .one(&db)
+            .await
+            .expect("the recording reads")
+            .expect("the recording exists");
+
+        // No provider: reaching it would fail the start.
+        let started = start(&db, None, &recording, "rec-1").await?;
+
+        assert_eq!(started.id, existing.id);
+        Ok::<(), Error>(())
+    })
+    .await
+    .expect("the start returns the existing transcription");
+}

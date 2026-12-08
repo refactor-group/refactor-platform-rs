@@ -4,10 +4,8 @@ use entity::Id;
 use log::debug;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
-    entity::prelude::*,
-    ActiveValue::{Set, Unchanged},
-    Condition, DatabaseConnection, IntoActiveModel, Order, QueryOrder, QuerySelect, QueryTrait,
-    SqlErr, TransactionError, TransactionTrait, TryIntoModel,
+    entity::prelude::*, ActiveValue::Set, Condition, DatabaseConnection, IntoActiveModel, Order,
+    QueryOrder, QuerySelect, QueryTrait, SqlErr, TransactionError, TransactionTrait,
 };
 
 /// Statuses a recording never leaves.
@@ -185,17 +183,33 @@ pub async fn fail_abandoned_claims(
 pub async fn fail_unless_ended(
     db: &DatabaseConnection,
     id: Id,
-    error_message: String,
+    error_message: Option<String>,
     ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<Option<Model>, Error> {
     end_unless_ended(
         db,
         id,
         MeetingRecordingStatus::Failed,
-        Some(error_message),
+        error_message,
         ended_at,
     )
     .await
+}
+
+/// Marks a `Completed` recording `Failed` with `error_message`, for a completion whose
+/// transcript could not be started. A recording in any other status is left alone.
+pub async fn fail_completed(
+    db: &DatabaseConnection,
+    id: Id,
+    error_message: String,
+) -> Result<(), Error> {
+    Entity::update_many()
+        .set(failed_update(error_message))
+        .filter(Column::Id.eq(id))
+        .filter(Column::Status.eq(MeetingRecordingStatus::Completed))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 /// Claims up to `limit` recordings with a bot that have not ended and have not changed
@@ -360,47 +374,66 @@ pub struct RecordingArtifacts {
     pub error_message: Option<String>,
 }
 
-/// Updates recording status and optional artifact fields.
+/// Moves a recording that has not ended to `status`, with optional artifact fields;
+/// returns it, or `None` when it had already ended.
+///
+/// The row is locked while it is read and written, so a webhook arriving alongside the one
+/// that ends the recording cannot write over its final status.
 pub async fn update_status(
     db: &DatabaseConnection,
     id: Id,
     status: MeetingRecordingStatus,
     artifacts: RecordingArtifacts,
-) -> Result<Model, Error> {
-    let existing = Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })?;
+) -> Result<Option<Model>, Error> {
+    db.transaction::<_, Option<Model>, Error>(|txn| {
+        Box::pin(async move {
+            let existing = Entity::find_by_id(id)
+                .lock_exclusive()
+                .one(txn)
+                .await?
+                .ok_or(Error {
+                    source: None,
+                    error_kind: EntityApiErrorKind::RecordNotFound,
+                })?;
+            if TERMINAL_RECORDING_STATUSES.contains(&existing.status) {
+                debug!("Meeting recording {id} already ended; status update skipped");
+                return Ok(None);
+            }
 
-    debug!("Updating meeting recording status: {id}");
+            debug!("Updating meeting recording status: {id}");
 
-    let new_started_at = artifacts.started_at.or(existing.started_at);
-    let new_ended_at = artifacts.ended_at.or(existing.ended_at);
+            let new_started_at = artifacts.started_at.or(existing.started_at);
+            let new_ended_at = artifacts.ended_at.or(existing.ended_at);
 
-    // Auto-derive duration_seconds from start/end whenever both are known and no
-    // explicit value is supplied. Keeps the field consistent across every transition
-    // path (bot.done, recording.failed, user-cancel, etc.) without duplicating math.
-    let new_duration_seconds = artifacts
-        .duration_seconds
-        .or(existing.duration_seconds)
-        .or_else(|| derive_duration_seconds(new_started_at, new_ended_at));
+            // Auto-derive duration_seconds from start/end whenever both are known and no
+            // explicit value is supplied.
+            let new_duration_seconds = artifacts
+                .duration_seconds
+                .or(existing.duration_seconds)
+                .or_else(|| derive_duration_seconds(new_started_at, new_ended_at));
 
-    let active_model = ActiveModel {
-        id: Unchanged(existing.id),
-        coaching_session_id: Unchanged(existing.coaching_session_id),
-        bot_id: Unchanged(existing.bot_id),
-        status: Set(status),
-        video_url: Set(artifacts.video_url.or(existing.video_url)),
-        audio_url: Set(artifacts.audio_url.or(existing.audio_url)),
-        duration_seconds: Set(new_duration_seconds),
-        started_at: Set(new_started_at),
-        ended_at: Set(new_ended_at),
-        error_message: Set(artifacts.error_message.or(existing.error_message)),
-        created_at: Unchanged(existing.created_at),
-        updated_at: Set(chrono::Utc::now().into()),
-    };
-
-    Ok(active_model.update(db).await?.try_into_model()?)
+            Ok(Some(
+                ActiveModel {
+                    status: Set(status),
+                    video_url: Set(artifacts.video_url.or(existing.video_url.clone())),
+                    audio_url: Set(artifacts.audio_url.or(existing.audio_url.clone())),
+                    duration_seconds: Set(new_duration_seconds),
+                    started_at: Set(new_started_at),
+                    ended_at: Set(new_ended_at),
+                    error_message: Set(artifacts.error_message.or(existing.error_message.clone())),
+                    updated_at: Set(chrono::Utc::now().into()),
+                    ..existing.into_active_model()
+                }
+                .update(txn)
+                .await?,
+            ))
+        })
+    })
+    .await
+    .map_err(|e| match e {
+        TransactionError::Connection(db_err) => db_err.into(),
+        TransactionError::Transaction(err) => err,
+    })
 }
 
 #[cfg(test)]
@@ -530,7 +563,10 @@ mod tests {
         )
         .await?;
 
-        assert_eq!(result.status, MeetingRecordingStatus::Recording);
+        assert_eq!(
+            result.map(|r| r.status),
+            Some(MeetingRecordingStatus::Recording)
+        );
         Ok(())
     }
 
