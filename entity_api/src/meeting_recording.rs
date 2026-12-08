@@ -2,6 +2,7 @@ use super::error::{EntityApiErrorKind, Error};
 use entity::meeting_recording::{ActiveModel, Column, Entity, MeetingRecordingStatus, Model};
 use entity::Id;
 use log::debug;
+use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     entity::prelude::*,
     ActiveValue::{Set, Unchanged},
@@ -174,6 +175,54 @@ pub async fn fail_abandoned_claims(
         .exec(db)
         .await?
         .rows_affected)
+}
+
+/// Marks the recording `Failed` with `error_message` unless it already ended, keeping any
+/// `ended_at` it has and setting it to now otherwise.
+///
+/// Returns `None` when it had already ended, so a concurrent stop or completion is kept.
+pub async fn fail_unless_ended(
+    db: &DatabaseConnection,
+    id: Id,
+    error_message: String,
+) -> Result<Option<Model>, Error> {
+    let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+    Ok(Entity::update_many()
+        .set(ActiveModel {
+            status: Set(MeetingRecordingStatus::Failed),
+            error_message: Set(Some(error_message)),
+            updated_at: Set(now),
+            ..Default::default()
+        })
+        .col_expr(
+            Column::EndedAt,
+            Func::coalesce([Expr::col(Column::EndedAt), Expr::value(now)]).into(),
+        )
+        .filter(Column::Id.eq(id))
+        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
+        .exec_with_returning(db)
+        .await?
+        .into_iter()
+        .next())
+}
+
+/// Returns up to `limit` recordings with a bot that have not ended and have not changed
+/// since `unchanged_since`, least recently changed first.
+///
+/// A claim with no bot is left to `fail_abandoned_claims`, which the next start runs.
+pub async fn find_stalled(
+    db: &DatabaseConnection,
+    unchanged_since: DateTimeWithTimeZone,
+    limit: u64,
+) -> Result<Vec<Model>, Error> {
+    Ok(Entity::find()
+        .filter(Column::BotId.is_not_null())
+        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
+        .filter(Column::UpdatedAt.lt(unchanged_since))
+        .order_by(Column::UpdatedAt, Order::Asc)
+        .limit(limit)
+        .all(db)
+        .await?)
 }
 
 /// Returns the most recent recording for a coaching session (by `created_at DESC`)

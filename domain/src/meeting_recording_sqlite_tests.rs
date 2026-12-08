@@ -86,6 +86,8 @@ impl recording_bot::Provider for CountingBot {
             status: BotStatus::Pending,
             artifacts: None,
             error_message: None,
+            end_reason: None,
+            outputs: vec![],
             status_history: vec![],
         })
     }

@@ -1,3 +1,4 @@
+pub mod bot_done;
 pub mod bot_fatal;
 pub mod bot_status;
 pub mod recording_done;
@@ -7,7 +8,7 @@ pub mod transcript_failed;
 pub mod transcript_processing;
 
 use crate::error::{DomainErrorKind, Error};
-use crate::meeting_recording::MeetingRecordingStatus;
+use crate::meeting_recording::{MeetingRecordingStatus, Settler};
 use entity::Id;
 use events::EventPublisher;
 use log::debug;
@@ -217,7 +218,17 @@ pub async fn dispatch(
 ) -> Result<(), Error> {
     match event {
         Event::BotStatus { bot_id, status } => {
-            bot_status::handle(db, event_publisher, &bot_id, status).await
+            let bot_done = status == MeetingRecordingStatus::Processing;
+            bot_status::handle(db, event_publisher, &bot_id, status).await?;
+            if bot_done {
+                let settler = Settler::new(
+                    recording_bot_provider,
+                    transcription_provider,
+                    event_publisher.clone(),
+                );
+                bot_done::handle(db, settler, &bot_id).await;
+            }
+            Ok(())
         }
         Event::BotFatal {
             bot_id,

@@ -65,6 +65,7 @@ PLATFORM="linux/arm64/v8"                    # Or linux/amd64
 RESEND_API_KEY=""                            # Resend API key for sending emails
 SESSION_REMINDER_LEAD_HOURS=""               # Reminder lead time in hours (default: 24)
 SESSION_REMINDER_POLL_MINUTES=""             # Reminder sweep cadence in minutes (default: 15)
+MEETING_RECORDING_STALL_TIMEOUT_MINUTES=""   # Minutes before a quiet recording is checked with Recall.ai (default: 60)
 
 # ==============================
 #   TipTap Service Configuration

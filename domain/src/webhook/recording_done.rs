@@ -42,6 +42,31 @@ pub async fn handle(
         return Ok(());
     }
 
+    complete(
+        db,
+        transcription_provider,
+        event_publisher,
+        recording,
+        recall_recording_id,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Completes a recording the provider finished as `recall_recording_id` and starts its
+/// transcription; true when this call completed it.
+///
+/// Returns false, doing nothing, when the recording had already ended, so of several
+/// callers for one recording (a webhook and the stall sweep) exactly one transcribes it.
+pub(crate) async fn complete(
+    db: Arc<DatabaseConnection>,
+    transcription_provider: Option<Arc<dyn transcription_trait::Provider>>,
+    event_publisher: EventPublisher,
+    recording: recording_api::Model,
+    recall_recording_id: &str,
+) -> Result<bool, Error> {
+    let coaching_session_id = recording.coaching_session_id;
+
     // Atomically claim this recording as Completed, writing ended_at and deriving
     // duration_seconds in the same transaction. Returns false if the recording is
     // already terminal (Completed, Failed, or Cancelled — including the user-cancelled
@@ -52,7 +77,7 @@ pub async fn handle(
             "recording.done: recording {} already terminal ({:?}) — skipping",
             recording.id, recording.status
         );
-        return Ok(());
+        return Ok(false);
     }
 
     recording_api::publish_updated(&db, &event_publisher, coaching_session_id).await;
@@ -131,7 +156,7 @@ pub async fn handle(
         }
     });
 
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
