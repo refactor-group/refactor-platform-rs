@@ -60,8 +60,16 @@ impl From<GoalFilter> for search::GoalFilter {
 pub(crate) struct IndexParams {
     /// Query text (required, >= 2 chars after trim, silently truncated at 256).
     pub(crate) q: String,
-    /// Comma-separated entity types; unknown token → 400, valid-but-not-
-    /// permitted (or not yet active) → silently dropped.
+    /// Comma-separated entity types: `coaching_sessions`, `goals`, `actions`,
+    /// `agreements`, `topics`, `transcripts`, `transcript_suggestions`,
+    /// `notes`, `users`, `organizations`. Omitted → every type the caller may
+    /// search. Unknown token → 400, valid-but-not-permitted (or not yet
+    /// active) → silently dropped: `notes` is not yet active, `users` needs
+    /// an organization admin or super admin, `organizations` a super admin.
+    /// `users` and `organizations` are also dropped when
+    /// `coaching_relationship_id`, `user_id`, `coaching_session_id`,
+    /// `goal_id`, `goal_filter`, `status` or `topic_status` is set: those
+    /// filters only narrow relationship content.
     pub(crate) types: Option<String>,
     pub(crate) organization_id: Option<Id>,
     pub(crate) coaching_relationship_id: Option<Id>,
@@ -179,10 +187,10 @@ impl IndexParams {
 }
 
 /// The full `types` vocabulary, present from day one. Tokens for types whose
-/// searcher has not shipped (`notes`, PR 5) or that the
-/// caller may not search (`users`, `organizations` — role-gated in PR 3) are
-/// known-but-inactive: never a 400, silently dropped.
-const INACTIVE_TYPE_TOKENS: [&str; 3] = ["notes", "users", "organizations"];
+/// searcher has not shipped (`notes`, PR 5) are known-but-inactive: never a
+/// 400, silently dropped. `users` and `organizations` are role-gated, and the
+/// domain drops them, also silently, for callers who may not search them.
+const INACTIVE_TYPE_TOKENS: [&str; 1] = ["notes"];
 
 fn parse_type_token(token: &str) -> Result<Option<HitType>, Error> {
     match token {
@@ -193,6 +201,8 @@ fn parse_type_token(token: &str) -> Result<Option<HitType>, Error> {
         "topics" => Ok(Some(HitType::Topic)),
         "transcripts" => Ok(Some(HitType::Transcript)),
         "transcript_suggestions" => Ok(Some(HitType::TranscriptSuggestion)),
+        "users" => Ok(Some(HitType::User)),
+        "organizations" => Ok(Some(HitType::Organization)),
         t if INACTIVE_TYPE_TOKENS.contains(&t) => Ok(None),
         unknown => Err(invalid(
             "unknown_type",

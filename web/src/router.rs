@@ -243,6 +243,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::search::TopicHit,
                 domain::search::TranscriptHit,
                 domain::search::TranscriptSuggestionHit,
+                domain::search::UserHit,
+                domain::search::OrganizationHit,
                 domain::coaching_relationship_kind::Role,
                 domain::status::Status,
                 domain::transcript_export::LabeledSegment,

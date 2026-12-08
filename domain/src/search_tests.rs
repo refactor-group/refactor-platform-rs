@@ -133,13 +133,13 @@ mod merge_tests {
             snippet: None,
             created_at: Utc::now().into(),
             updated_at: None,
-            organization_id: Id::new_v4(),
         }
     }
 
     fn goal(score: f32, id: Id) -> Hit {
         Hit::Goal(GoalHit {
             core: core(score, id),
+            organization_id: Id::new_v4(),
             coaching_relationship_id: Id::new_v4(),
             status: Status::NotStarted,
             created_in_session_id: None,
@@ -149,6 +149,7 @@ mod merge_tests {
     fn action(score: f32, id: Id) -> Hit {
         Hit::Action(ActionHit {
             core: core(score, id),
+            organization_id: Id::new_v4(),
             coaching_session_id: Id::new_v4(),
             coaching_relationship_id: Id::new_v4(),
             goal_id: None,
@@ -162,6 +163,7 @@ mod merge_tests {
     fn topic(score: f32, id: Id) -> Hit {
         Hit::Topic(TopicHit {
             core: core(score, id),
+            organization_id: Id::new_v4(),
             coaching_session_id: Id::new_v4(),
             coaching_relationship_id: Id::new_v4(),
             status: TopicStatus::Open,
@@ -171,6 +173,7 @@ mod merge_tests {
     fn transcript(session_id: Id) -> Hit {
         Hit::Transcript(TranscriptHit {
             core: core(0.5, Id::new_v4()),
+            organization_id: Id::new_v4(),
             transcription_id: Id::new_v4(),
             coaching_session_id: session_id,
             coaching_relationship_id: Id::new_v4(),

@@ -229,7 +229,7 @@ INSERT INTO transcript_analyses (id, transcription_id, target, status, created_a
 -- accepted into the "Water the kumquat seedlings" action, 003 dismissed, and
 -- 004 is pending but already carries a created entity, which the review list
 -- hides too. Proposals mirror the extractor's stored ActionProposal JSON.
-INSERT INTO transcript_suggestions (id, coaching_session_id, transcript_analysis_id, target, proposal, segment_id, quote, status, resolved_by, resolved_at, created_entity_id, created_at, updated_at)
+INSERT INTO transcript_suggestions (id, coaching_session_id, transcript_analysis_id, target, proposal, segment_id, quote, status, resolved_by, resolved_at, created_entity_id, created_entity_type, created_at, updated_at)
 SELECT v.id::uuid, v.session::uuid, v.analysis::uuid, 'action',
        jsonb_build_object(
          'id', '00000000-0000-0000-0000-000000000000', 'coaching_session_id', v.session,
@@ -238,7 +238,8 @@ SELECT v.id::uuid, v.session::uuid, v.analysis::uuid, 'action',
          'created_at', '1970-01-01T00:00:00+00:00', 'updated_at', '1970-01-01T00:00:00+00:00',
          'assignee_ids', '[]'::jsonb, 'due_phrase', NULL),
        v.segment::uuid, v.quote, v.status::transcript_suggestion_status, v.resolved_by::uuid,
-       CASE WHEN v.status <> 'pending' THEN now() END, v.created_entity::uuid, now(), now()
+       CASE WHEN v.status <> 'pending' THEN now() END, v.created_entity::uuid,
+       CASE WHEN v.created_entity IS NOT NULL THEN 'action' END, now(), now()
 FROM (VALUES
   ('2a000000-0000-4000-a000-000000000001', '0d000000-0000-4000-a000-000000000001', '1f000000-0000-4000-a000-000000000001', '1e000000-0000-4000-a000-000000000001', 'Trim the kumquat hedge before spring.',        'trim that kumquat hedge, and the loquat too', 'pending',   NULL,                                   NULL),
   ('2a000000-0000-4000-a000-000000000002', '0d000000-0000-4000-a000-000000000001', '1f000000-0000-4000-a000-000000000001', '1e000000-0000-4000-a000-000000000001', 'Accepted kumquat suggestion, now an action.', 'trim that kumquat hedge',                     'accepted',  '0b000000-0000-4000-a000-000000000001', '0f000000-0000-4000-a000-000000000001'),
@@ -470,16 +471,37 @@ EXPLAIN SELECT id FROM refactor_platform.transcript_segments
   WHERE tsv @@ websearch_to_tsquery('english', 'kumquat');
 ```
 
-## 11. Scenario J: members search (PR 3+)
+## 11. Scenario J: members and organizations search (PR 3+)
+
+People and organizations are matched by name prefix (`LOWER(field) LIKE LOWER('term%')`), not
+full text: each word of `q` must start a word of the full name, display name or email
+(for organizations, the name or slug). A word starts after a space, hyphen or apostrophe,
+but not after `.` or `@`, so an email's domain never matches. `or` between words separates
+alternatives and a `-word` exclusion is ignored. They score by tier, which normally lists them above
+content (a one-word query ranks content at about `0.1` at most; text repeating every word
+of a longer query many times can score higher than the prefix tiers):
+`1.0` exact name, display name or email; `0.95` the name starts with the whole query;
+`0.9` every word starts a word of a name; `0.85` a word matched only the email. Neither
+type carries a snippet, and neither carries `organization_id`: a user hit has
+`organization_ids`, and an organization hit is the organization.
 
 | Probe | Expected |
 |---|---|
-| Casey: `q=<Morgan's name>&types=users` | zero hits, silently dropped |
-| Alex: `q=<Morgan's name>&types=users` | Morgan found (Acme member) |
-| Alex: `q=<Pat's name>&types=users` | zero hits (Globex member) |
-| Alex: member-with-no-relationship by name | found — membership, not participation, is the criterion for members search |
-| Alex: any found user's `organization_ids` | contains **only Acme** — even if the user is also in Globex, foreign memberships must not leak |
-| Sam: `q=<Pat's name>&types=users` | found, with full `organization_ids` |
+| Casey: `q=morgan&types=users` | zero hits, silently dropped (Casey administers nothing) |
+| Alex: `q=morgan&types=users` | Morgan, `score` `1.0` (the seeded display name is the first name) |
+| Alex: `q=pat&types=users` | zero hits — Pat is in Globex only |
+| Alex: `q=quinn` (no `types`) | Quinn found — membership, not participation, is the criterion; Alex's empty relationship set does not empty the page |
+| Alex: `q=robin&types=users` | Robin, `organization_ids` exactly `[Acme]` — the Globex membership must not leak |
+| Alex: `q=robin&types=users&organization_id=<Globex>` | zero hits — the filter narrows Alex's scope to organizations Alex administers, so Robin's Globex membership stays hidden |
+| Sam: `q=robin&types=users` | Robin, `organization_ids` `[Acme, Globex]` (sorted by id) |
+| Alex: `q=leak jor&types=users` | Jordan only, `0.9`: each word starts a word of "Jordan Leaktarget", but the name doesn't start with the whole query |
+| Alex: `q=quinn&coaching_session_id=<S1>` (no `types`), then `q=quinn&types=users&coaching_relationship_id=<R1>` | zero hits both times — a session, relationship, goal, creator or status filter drops people and organizations, which it cannot narrow |
+| Sam: `q=acme&types=organizations`, then Alex: `q=test&types=users` | Search Acme is among the hits (`acme` starts a word of its name and of its slug `search-acme`; the seed data has other Acme organizations); zero people — `test` is only in the personas' email domain, which starts no word |
+| Alex: `q=morgan or quinn&types=users`, then `q=morgan -leaktarget&types=users` | Morgan and Quinn, each `score` `1.0`; then Morgan alone, still `1.0` — the exclusion is ignored, not turned into a required word |
+| Alex: `q=search&types=organizations` | zero hits — organizations are super admin only |
+| Sam: `q=search&types=organizations` | Search Acme and Search Globex (`0.95`), never Search Initech (archived) |
+| Sam: `q=search-acme&types=organizations` | Search Acme, `score` `1.0` (exact slug) |
+| Sam: `q=50%&types=users` | zero hits — `%` and `_` match literally, never as wildcards |
 
 ## 12. Scenario K: MCP `search` tool parity (PR 4+)
 

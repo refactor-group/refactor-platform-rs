@@ -494,16 +494,23 @@ How to read the tables:
 
 ### 4.10 Search (`SRCH`)
 
-All rows: `GET /search?q=kumquat&types=actions`. Rows are scoped by
-`entity/src/coaching_relationships.rs:124` (`visible_to`: participant AND member of the
-relationship's org) via `entity_api/src/search/visibility.rs:18`; SuperAdmins skip it.
+SRCH-01 to SRCH-11 search content: `GET /search?q=kumquat&types=actions`, unless the row
+says otherwise. Rows are scoped by `entity/src/coaching_relationships.rs:124`
+(`visible_to`: participant AND member of the relationship's org) via
+`entity_api/src/search/visibility.rs:18`; SuperAdmins skip it.
+
+SRCH-12 to SRCH-17 search people and organizations, which hang off no relationship. People
+are scoped by the caller's Admin roles (anyone holding a role in an org the caller
+administers), organizations to SuperAdmins. Every fixture person's last name is `Access`,
+so `q=access` finds whoever the caller may see. A caller who may not search a type has it
+dropped silently: 200, never 403.
 
 | ID | Method and route | Caller | Expected | Enforced at (file:line) | Notes |
 |---|---|---|---|---|---|
 | SRCH-01 | GET /search?q=kumquat&types=actions | COACH | 200, A1 A2 A3 A6 A7 | `entity_api/src/search/visibility.rs:36` | [rows] Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
 | SRCH-02 | GET /search?q=kumquat&types=actions | COACHEE | 200, A1 A2 A3 A4 A5 | `entity_api/src/search/visibility.rs:36`; `entity_api/src/search/action.rs:45` | [rows] no assignee narrowing. Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
 | SRCH-03 | GET /search?q=kumquat&types=actions | OTHER_COACH | 200, A4 A5 | `entity_api/src/search/visibility.rs:36` | [rows] Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
-| SRCH-04 | GET /search?q=kumquat&types=actions | MEMBER, ADMIN, OUTSIDER | 200, no hits | `entity_api/src/search/visibility.rs:36`; `domain/src/search.rs:103` | [rows] Admin gets no org-wide search |
+| SRCH-04 | GET /search?q=kumquat&types=actions | MEMBER, ADMIN, OUTSIDER | 200, no hits | `entity_api/src/search/visibility.rs:36`; `domain/src/search.rs:124` | [rows] Admin gets no org-wide search |
 | SRCH-05 | GET /search?q=kumquat&types=actions | SUPER | 200, A1 to A7 | `entity_api/src/search/visibility.rs:26` | [rows] unrestricted. Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
 | SRCH-06 | GET /search?q=kumquat&types=actions | REMOVED | 200, no hits | `entity/src/coaching_relationships.rs:131` | [rows] R3 dropped by the membership clause |
 | SRCH-07 | GET /search?q=kumquat&types=actions&coaching_relationship_id=R1 | COACHEE | 200, A1 A2 A3 | `entity_api/src/search/visibility.rs:42` | [rows] filter intersects, never widens. Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
@@ -511,6 +518,12 @@ relationship's org) via `entity_api/src/search/visibility.rs:18`; SuperAdmins sk
 | SRCH-09 | GET /search?q=kumquat&types=actions&organization_id=O1 | SUPER | 200, A1 to A7 | `entity_api/src/search/visibility.rs:39` | [rows] Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
 | SRCH-10 | GET /search?q=kumquat (all types) | COACHEE | 200, R1 and R2 hits of every type (S1 S2, G1 G2, A1 to A5, AG1, T1 T2, SG1 SG2) | `entity_api/src/search/visibility.rs:36` | [rows] notes are not searched. Automated: SQL-shape mock and visible-relationship SQLite only; check hits by hand. |
 | SRCH-11 | GET /search?q=kumquat&types=actions | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | |
+| SRCH-12 | GET /search?q=access&types=users | ADMIN | 200, COACH COACHEE OTHER_COACH MEMBER ADMIN, each with `organization_ids` [O1] | `entity_api/src/search/user.rs:69`; `entity_api/src/search/user.rs:169` | [rows] members with no relationship are found; not OUTSIDER (O2), REMOVED (no role) or SUPER (no org role) |
+| SRCH-13 | GET /search?q=access&types=users | SUPER | 200, every fixture person | `entity_api/src/search/user.rs:51` | [rows] unrestricted |
+| SRCH-14 | GET /search?q=access&types=users | COACH, COACHEE, MEMBER, OUTSIDER, REMOVED | 200, no hits | `entity_api/src/search/mod.rs:97`; `domain/src/search.rs:123` | [rows] type dropped; the searcher also refuses a caller with no Admin role |
+| SRCH-15 | GET /search?q=access&types=users&organization_id=O2, with COACHEE also a member of O2 | ADMIN | 200, no hits; with `organization_id=O1`, COACHEE is found | `entity_api/src/search/user.rs:130` | [rows] the filter narrows the Admin scope to an organization the admin administers, else to nothing: it never reveals who else belongs to another organization |
+| SRCH-16 | GET /search?q=organization&types=organizations | SUPER; ADMIN, MEMBER | SUPER: 200, O1 O2; others: 200, no hits | `entity_api/src/search/mod.rs:98`; `entity_api/src/search/organization.rs:42` | [rows] archived organizations are never found |
+| SRCH-17 | GET /search?q=access&types=users&coaching_relationship_id=R1 | ADMIN, SUPER | 200, no hits | `domain/src/search.rs:125`; `entity_api/src/search/mod.rs:415` | [rows] a search scoped to relationship content (a relationship, session, goal, creator or status filter) drops people and organizations, which the filter cannot narrow |
 
 ### 4.11 Collaboration token (`JWT`)
 
@@ -1072,6 +1085,12 @@ a frozen `domain` test, or by hand with the reason.
 | SRCH-09 | by hand: full-text search; the relationships the filters leave in `domain/src/search_sqlite_tests.rs::a_super_admins_filters_narrow_an_otherwise_unrestricted_search` |
 | SRCH-10 | by hand: full-text search |
 | SRCH-11 | `web/src/controller/search_controller_sqlite_tests.rs::signed_out_callers_cannot_search` |
+| SRCH-12 | `web/src/controller/search_controller_sqlite_tests.rs::an_org_admin_finds_their_organizations_members_and_no_one_else` |
+| SRCH-13 | `web/src/controller/search_controller_sqlite_tests.rs::a_super_admin_finds_everyone` |
+| SRCH-14 | `web/src/controller/search_controller_sqlite_tests.rs::callers_who_administer_nothing_find_no_one` |
+| SRCH-15 | `web/src/controller/search_controller_sqlite_tests.rs::an_organization_filter_never_widens_an_admins_people_search` |
+| SRCH-16 | `web/src/controller/search_controller_sqlite_tests.rs::only_a_super_admin_finds_organizations`; archived exclusion in `domain/src/search_sqlite_tests.rs::active_organizations_rank_by_how_well_their_name_matches` |
+| SRCH-17 | `web/src/controller/search_controller_sqlite_tests.rs::a_search_scoped_to_a_relationship_finds_no_people`; every such filter in `domain/src/search_sqlite_tests.rs::a_search_scoped_to_relationship_content_finds_no_people_or_organizations` |
 | JWT-01 | `web/src/controller/jwt_controller_sqlite_tests.rs::participants_get_a_token_for_the_sessions_document` |
 | JWT-02 | `web/src/controller/jwt_controller_sqlite_tests.rs::non_participants_get_no_token` |
 | JWT-03 | `web/src/controller/jwt_controller_sqlite_tests.rs::a_removed_coachee_gets_no_token` |
