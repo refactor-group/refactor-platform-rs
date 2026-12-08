@@ -131,7 +131,18 @@ pub(crate) async fn complete(
                     "recording complete: transcription start failed for session={}: {:?}",
                     coaching_session_id, e
                 );
-                let _ = recording_api::fail_completed(&db, recording.id, e.to_string()).await;
+                let failed = recording_api::fail_completed(&db, recording.id, e.to_string())
+                    .await
+                    .inspect_err(|err| {
+                        warn!(
+                            "recording complete: could not mark recording {} failed: {err:?}",
+                            recording.id
+                        )
+                    })
+                    .unwrap_or(false);
+                if !failed {
+                    return;
+                }
                 match crate::coaching_session::find_participant_ids(&db, coaching_session_id).await
                 {
                     Ok(user_ids) => {

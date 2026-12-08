@@ -8,7 +8,8 @@ use sea_orm::{
     QueryOrder, QuerySelect, QueryTrait, SqlErr, TransactionError, TransactionTrait,
 };
 
-/// Statuses a recording never leaves.
+/// Statuses that end a recording. Only [`fail_completed`] moves one on: `Completed` to
+/// `Failed`, when the completed recording's transcript cannot be started.
 pub const TERMINAL_RECORDING_STATUSES: &[MeetingRecordingStatus] = &[
     MeetingRecordingStatus::Completed,
     MeetingRecordingStatus::Failed,
@@ -197,19 +198,20 @@ pub async fn fail_unless_ended(
 }
 
 /// Marks a `Completed` recording `Failed` with `error_message`, for a completion whose
-/// transcript could not be started. A recording in any other status is left alone.
+/// transcript could not be started; true when it did. Any other status is left alone.
 pub async fn fail_completed(
     db: &DatabaseConnection,
     id: Id,
     error_message: String,
-) -> Result<(), Error> {
-    Entity::update_many()
+) -> Result<bool, Error> {
+    Ok(Entity::update_many()
         .set(failed_update(error_message))
         .filter(Column::Id.eq(id))
         .filter(Column::Status.eq(MeetingRecordingStatus::Completed))
         .exec(db)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected
+        > 0)
 }
 
 /// Claims up to `limit` recordings with a bot that have not ended and have not changed

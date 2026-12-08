@@ -21,6 +21,7 @@ pub async fn handle(
         }
     };
 
+    // A shortcut only: `update_status` checks again with the row locked.
     if TERMINAL_RECORDING_STATUSES.contains(&recording.status) {
         debug!(
             "bot status: recording {} already terminal ({:?}) — skipping",

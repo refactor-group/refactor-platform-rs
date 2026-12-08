@@ -61,7 +61,8 @@ pub struct WithSpeakers {
 ///
 /// Called after `recording.done` webhook. `recall_recording_id` is the recording UUID
 /// used for all subsequent transcript API calls. A recording that already has a transcription
-/// gets that one back, so no second transcript is created (and billed) at the provider.
+/// gets that one back, so a later start creates (and bills) no second transcript. Concurrent
+/// starts are kept apart by the caller's `try_claim_completed`, not by this check.
 pub async fn start(
     db: &DatabaseConnection,
     provider: Option<&dyn transcription_trait::Provider>,

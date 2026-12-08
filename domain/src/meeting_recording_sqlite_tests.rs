@@ -660,11 +660,13 @@ async fn failing_a_completion_touches_only_a_completed_recording() {
         )
         .await;
 
-        for id in [completed, cancelled] {
-            fail_completed(&db, id, "start failed".to_string())
-                .await
-                .expect("the update runs");
-        }
+        let failed = [
+            fail_completed(&db, completed, "start failed".to_string()).await,
+            fail_completed(&db, cancelled, "start failed".to_string()).await,
+        ]
+        .map(|result| result.expect("the update runs"));
+
+        assert_eq!(failed, [true, false], "only the completed recording failed");
 
         assert_eq!(
             meeting_recording(&db, completed).await.status,
