@@ -1249,6 +1249,7 @@ jobs:
                   # falls back to the in-code defaults (24h / 15min).
                   SESSION_REMINDER_LEAD_HOURS='${{ vars.SESSION_REMINDER_LEAD_HOURS }}'
                   SESSION_REMINDER_POLL_MINUTES='${{ vars.SESSION_REMINDER_POLL_MINUTES }}'
+                  MEETING_RECORDING_STALL_TIMEOUT_MINUTES='${{ vars.MEETING_RECORDING_STALL_TIMEOUT_MINUTES }}'
                   # Blank falls back to the in-code defaults (60s / 300s).
                   SESSION_RESCHEDULE_SETTLE_SECONDS='${{ vars.SESSION_RESCHEDULE_SETTLE_SECONDS }}'
                   SESSION_RESCHEDULE_SETTLE_MAX_SECONDS='${{ vars.SESSION_RESCHEDULE_SETTLE_MAX_SECONDS }}'

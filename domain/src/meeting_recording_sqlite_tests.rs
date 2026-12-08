@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use entity::{coaching_relationships, meeting_recording};
 use events::EventHandler;
 use meeting_ai::types::recording::{Config as BotConfig, Filters, Info, Status as BotStatus};
@@ -14,8 +13,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_coaching_session, seed_membership, seed_user,
-    within_time_limit,
+    database, mirror_migration_defaults, seed_coaching_session, seed_meeting_recording,
+    seed_membership, seed_user, within_time_limit,
 };
 
 const MEETING_URL: &str = "https://meet.google.com/abc-defg-hij";
@@ -86,6 +85,8 @@ impl recording_bot::Provider for CountingBot {
             status: BotStatus::Pending,
             artifacts: None,
             error_message: None,
+            end_reason: None,
+            outputs: vec![],
             status_history: vec![],
         })
     }
@@ -168,35 +169,6 @@ fn assert_one_update_to(recorder: &Recorder, session_id: Id, participants: [Id; 
     assert_eq!(notified, expected);
 }
 
-/// Inserts a recording of `session_id` in `status`, made `age` ago.
-async fn seed_recording(
-    db: &DatabaseConnection,
-    session_id: Id,
-    status: MeetingRecordingStatus,
-    bot_id: Option<String>,
-    age: TimeDelta,
-) -> Id {
-    let made = Utc::now() - age;
-    meeting_recording::ActiveModel {
-        id: Set(Id::new_v4()),
-        coaching_session_id: Set(session_id),
-        bot_id: Set(bot_id),
-        status: Set(status),
-        video_url: Set(None),
-        audio_url: Set(None),
-        duration_seconds: Set(None),
-        started_at: Set(None),
-        ended_at: Set(None),
-        error_message: Set(None),
-        created_at: Set(made.into()),
-        updated_at: Set(made.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the recording is seeded")
-    .id
-}
-
 /// The session's recordings that are still active.
 async fn active_recordings(db: &DatabaseConnection, session_id: Id) -> Vec<Model> {
     meeting_recording::Entity::find()
@@ -255,7 +227,14 @@ async fn an_active_recording_refuses_a_start_before_any_bot_is_sent() {
     for status in ACTIVE_STATUSES {
         let (db, session_id) = session_db().await;
         let bot_id = Some(format!("bot-{}", Id::new_v4()));
-        seed_recording(&db, session_id, status.clone(), bot_id, TimeDelta::zero()).await;
+        seed_meeting_recording(
+            &db,
+            session_id,
+            status.clone(),
+            bot_id.as_deref(),
+            TimeDelta::zero(),
+        )
+        .await;
         let bot = Arc::new(CountingBot::default());
 
         let refused = start_with(&db, &bot, session_id)
@@ -343,7 +322,7 @@ async fn a_failed_dispatch_frees_the_session_for_a_retry() {
 async fn an_abandoned_claim_does_not_block_a_start() {
     let (db, session_id) = session_db().await;
     let abandoned = ABANDONED_CLAIM_AFTER + TimeDelta::seconds(1);
-    let old = seed_recording(
+    let old = seed_meeting_recording(
         &db,
         session_id,
         MeetingRecordingStatus::Pending,
@@ -370,7 +349,7 @@ async fn an_abandoned_claim_does_not_block_a_start() {
 async fn a_young_claim_still_blocks_a_start() {
     let (db, session_id) = session_db().await;
     let young = ABANDONED_CLAIM_AFTER - TimeDelta::seconds(30);
-    seed_recording(
+    seed_meeting_recording(
         &db,
         session_id,
         MeetingRecordingStatus::Pending,
@@ -532,11 +511,11 @@ async fn a_dispatch_failure_after_a_stop_leaves_the_recording_cancelled() {
 #[tokio::test]
 async fn cancelling_a_recording_that_already_ended_changes_nothing() {
     let (db, session_id) = session_db().await;
-    let completed = seed_recording(
+    let completed = seed_meeting_recording(
         &db,
         session_id,
         MeetingRecordingStatus::Completed,
-        Some("bot-done".to_string()),
+        Some("bot-done"),
         TimeDelta::zero(),
     )
     .await;
@@ -577,11 +556,11 @@ async fn a_failed_dispatch_tells_both_participants() {
 async fn stopping_an_active_recording_cancels_it_and_tells_both_participants() {
     let (db, session_id, participants) = two_member_session_db().await;
     let bot_id = "bot-recording".to_string();
-    seed_recording(
+    seed_meeting_recording(
         &db,
         session_id,
         MeetingRecordingStatus::Recording,
-        Some(bot_id.clone()),
+        Some(bot_id.as_str()),
         TimeDelta::zero(),
     )
     .await;
@@ -601,11 +580,11 @@ async fn stopping_an_active_recording_cancels_it_and_tells_both_participants() {
 #[tokio::test]
 async fn stopping_a_completed_recording_leaves_it_alone() {
     let (db, session_id, _) = two_member_session_db().await;
-    let completed = seed_recording(
+    let completed = seed_meeting_recording(
         &db,
         session_id,
         MeetingRecordingStatus::Completed,
-        Some("bot-done".to_string()),
+        Some("bot-done"),
         TimeDelta::zero(),
     )
     .await;

@@ -38,6 +38,10 @@ const DEFAULT_SESSION_REMINDER_LEAD_HOURS: u64 = 24;
 /// finely enough that a reminder lands well inside its hour, without polling hot.
 const DEFAULT_SESSION_REMINDER_POLL_MINUTES: u64 = 15;
 
+/// Default time, in minutes, a recording may go unchanged before the stall sweep asks the
+/// provider about it. Long enough for a normal `recording.done` webhook to arrive first.
+const DEFAULT_MEETING_RECORDING_STALL_TIMEOUT_MINUTES: u64 = 60;
+
 /// Default quiet period, in seconds, before a rescheduled session is emailed.
 const DEFAULT_SESSION_RESCHEDULE_SETTLE_SECONDS: u64 = 60;
 
@@ -90,6 +94,7 @@ const CONFIG_FIELD_KEYS: &[&str] = &[
     "password_reset_token_expiry_seconds",
     "session_reminder_lead_hours",
     "session_reminder_poll_minutes",
+    "meeting_recording_stall_timeout_minutes",
     "session_reschedule_settle_seconds",
     "session_reschedule_settle_max_seconds",
     "interface",
@@ -322,6 +327,9 @@ pub struct Config {
     /// How often the reminder sweep looks for sessions that have come due, in minutes.
     #[arg(long, env, default_value_t = DEFAULT_SESSION_REMINDER_POLL_MINUTES)]
     session_reminder_poll_minutes: u64,
+    /// How long a recording may go unchanged before the stall sweep asks the provider about it, in minutes.
+    #[arg(long, env, default_value_t = DEFAULT_MEETING_RECORDING_STALL_TIMEOUT_MINUTES)]
+    meeting_recording_stall_timeout_minutes: u64,
     /// How long a session's schedule must be quiet before its reschedule is emailed, in seconds.
     #[arg(long, env, default_value_t = DEFAULT_SESSION_RESCHEDULE_SETTLE_SECONDS)]
     session_reschedule_settle_seconds: u64,
@@ -709,6 +717,10 @@ impl Config {
             &self.session_reminder_poll_minutes,
         );
         self.debug_field(
+            "meeting_recording_stall_timeout_minutes",
+            &self.meeting_recording_stall_timeout_minutes,
+        );
+        self.debug_field(
             "session_reschedule_settle_seconds",
             &self.session_reschedule_settle_seconds,
         );
@@ -840,6 +852,18 @@ impl Config {
     /// a tight loop against the database.
     pub fn session_reminder_poll_interval(&self) -> Duration {
         Duration::from_secs(self.session_reminder_poll_minutes.max(1).saturating_mul(60))
+    }
+
+    /// Returns how long a recording may go unchanged before the stall sweep checks it.
+    ///
+    /// Clamped to at least one minute; the sweep never fails a recording the provider has
+    /// not confirmed, so a short timeout costs only provider lookups.
+    pub fn meeting_recording_stall_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.meeting_recording_stall_timeout_minutes
+                .max(1)
+                .saturating_mul(60),
+        )
     }
 
     /// Returns how long a schedule must be quiet before its reschedule is emailed.

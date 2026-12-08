@@ -8,8 +8,8 @@ use axum_login::{
 };
 use domain::jobs::{
     coaching_session_image_purge, coaching_session_pending_reschedule, email_outbox,
-    password_reset, session_reminder, transcript_analysis_effects, transcript_suggestions,
-    Scheduler,
+    meeting_recording_stall, password_reset, session_reminder, transcript_analysis_effects,
+    transcript_suggestions, Scheduler,
 };
 use domain::transcript_suggestion::effect::{Effect, Effects};
 use domain::transcript_suggestion::suggested_actions::SuggestedActions;
@@ -206,6 +206,17 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
             scheduler.spawn(sweep);
         }
         None => info!("ASSEMBLY_AI_API_KEY not set, transcript suggestions disabled"),
+    }
+    match meeting_recording_stall::Sweep::new(
+        &app_state.config,
+        app_state.recording_bot_provider.clone(),
+        app_state.transcription_provider.clone(),
+        app_state.event_publisher.as_ref().clone(),
+    ) {
+        Some(sweep) => {
+            scheduler.spawn(sweep);
+        }
+        None => info!("Recall.ai is not configured, meeting recording stall sweep disabled"),
     }
     scheduler.spawn(active_users::ActiveUsers::new(Arc::clone(
         &app_state.sse_manager,

@@ -2,26 +2,51 @@
 
 pub use entity::meeting_recording::{MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
-    find_by_bot_id, find_by_id, find_latest_by_coaching_session, try_claim_completed,
-    update_status, RecordingArtifacts,
+    claim_stalled, find_by_bot_id, find_by_id, find_latest_by_coaching_session,
+    try_claim_completed, update_status, RecordingArtifacts,
 };
 
-use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
-use crate::organization::ensure_not_archived;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
 use chrono::TimeDelta;
 use entity::{coaching_relationships, Id};
 use entity_api::meeting_recording as recording_api;
 use entity_api::organization;
 use events::{DomainEvent, EventPublisher};
 use log::*;
-use meeting_ai::traits::recording_bot;
+use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_ai::types::recording as recording_types;
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
-use std::collections::HashMap;
-use std::sync::Arc;
+
+use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::organization::ensure_not_archived;
 
 /// How long a claim may wait for its bot id before it is taken as abandoned.
 const ABANDONED_CLAIM_AFTER: TimeDelta = TimeDelta::minutes(2);
+
+/// Longest a provider lookup may take; a slower one leaves the recording for the next try.
+const PROVIDER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Stored on a recording whose bot the provider no longer knows.
+const BOT_NOT_FOUND: &str = "bot_not_found";
+
+/// Stored on a recording whose bot left without recording and gave no reason.
+const NOTHING_RECORDED: &str = "nothing_recorded";
+
+/// Stored on a recording whose bot recorded, but whose every recording failed or expired.
+const RECORDING_FAILED: &str = "recording_failed";
+
+/// Stored on a recording too old to transcribe, or whose media the provider has deleted.
+const RECORDING_EXPIRED: &str = "recording_expired";
+
+/// How long the provider keeps a bot's media. A recording older than this is never
+/// transcribed late, and a bot the provider no longer knows past it has nothing left to
+/// recover; one it no longer knows sooner may be a misconfigured region, not gone.
+const PROVIDER_RETENTION: TimeDelta =
+    TimeDelta::hours(crate::gateway::recall_ai::RETENTION_HOURS as i64);
 
 /// Claims the session for one recording, then sends the recording bot.
 ///
@@ -234,6 +259,168 @@ pub async fn stop(
     Ok(stopped)
 }
 
+/// What the provider says became of a recording's bot.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    /// The bot is still in the call, or its recording is still being processed.
+    Running,
+    /// The bot finished a recording, ready to transcribe, with this provider id.
+    Recorded(String),
+    /// The bot left without a usable recording, for this reason.
+    NothingRecorded(String),
+}
+
+impl Verdict {
+    fn of(info: &recording_types::Info) -> Self {
+        let bot_finished = matches!(
+            info.status,
+            recording_types::Status::Completed | recording_types::Status::Failed
+        );
+        let done = info
+            .outputs
+            .iter()
+            .rev()
+            .find(|o| o.status == recording_types::OutputStatus::Done);
+        let processing = info
+            .outputs
+            .iter()
+            .any(|o| o.status == recording_types::OutputStatus::InProgress);
+        // Recall drops a recording from the bot once its media expires.
+        let recorded = info
+            .status_history
+            .iter()
+            .any(|c| c.status == recording_types::Status::Recording);
+
+        match (bot_finished, done) {
+            (false, _) => Self::Running,
+            (true, Some(output)) => Self::Recorded(output.id.clone()),
+            (true, None) if processing => Self::Running,
+            (true, None) if !info.outputs.is_empty() => {
+                Self::NothingRecorded(RECORDING_FAILED.to_string())
+            }
+            (true, None) if recorded => Self::NothingRecorded(RECORDING_EXPIRED.to_string()),
+            (true, None) => Self::NothingRecorded(
+                info.end_reason
+                    .clone()
+                    .or_else(|| info.error_message.clone())
+                    .unwrap_or_else(|| NOTHING_RECORDED.to_string()),
+            ),
+        }
+    }
+}
+
+/// When the provider says the bot left the call: its first status after being in it.
+fn left_call_at(info: &recording_types::Info) -> Option<DateTimeWithTimeZone> {
+    info.status_history
+        .iter()
+        .find(|change| {
+            matches!(
+                change.status,
+                recording_types::Status::Processing
+                    | recording_types::Status::Completed
+                    | recording_types::Status::Failed
+            )
+        })
+        .map(|change| change.timestamp.into())
+}
+
+/// Brings a recording in line with what its bot provider reports: completes and transcribes
+/// it when the bot recorded, fails it when the bot left without recording, and leaves it
+/// alone while the bot is still working. Used by the `bot.done` webhook and the stall sweep.
+pub(crate) struct Settler {
+    recording_bot: Arc<dyn recording_bot::Provider>,
+    transcription: Option<Arc<dyn transcription_trait::Provider>>,
+    publisher: EventPublisher,
+}
+
+impl Settler {
+    /// Builds a settler, or `None` when no recording bot provider is configured.
+    pub(crate) fn new(
+        recording_bot: Option<Arc<dyn recording_bot::Provider>>,
+        transcription: Option<Arc<dyn transcription_trait::Provider>>,
+        publisher: EventPublisher,
+    ) -> Option<Self> {
+        Some(Self {
+            recording_bot: recording_bot?,
+            transcription,
+            publisher,
+        })
+    }
+
+    /// Settles `recording` from its bot's state at the provider.
+    ///
+    /// Every write is conditional on the recording not having ended, so a stop or a webhook
+    /// that lands first is kept. Fails when the provider cannot be asked; nothing is written.
+    pub(crate) async fn settle(
+        &self,
+        db: &Arc<DatabaseConnection>,
+        recording: &Model,
+    ) -> Result<(), Error> {
+        let Some(bot_id) = recording.bot_id.as_deref() else {
+            return Ok(());
+        };
+
+        let lookup = tokio::time::timeout(
+            PROVIDER_LOOKUP_TIMEOUT,
+            self.recording_bot.get_bot_status(bot_id),
+        )
+        .await
+        .map_err(|_| meeting_ai::Error::Timeout(format!("looking up bot {bot_id}")))?;
+
+        let expired = recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION;
+        let (verdict, left_at) = match lookup {
+            Ok(info) => (Verdict::of(&info), left_call_at(&info)),
+            Err(meeting_ai::Error::NotFound(_)) if expired => {
+                (Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()), None)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let verdict = match verdict {
+            Verdict::Recorded(_) if expired => {
+                Verdict::NothingRecorded(RECORDING_EXPIRED.to_string())
+            }
+            verdict => verdict,
+        };
+
+        match verdict {
+            Verdict::Running => Ok(()),
+            Verdict::Recorded(output_id) => {
+                info!(
+                    "Recording {} finished at the provider; completing it",
+                    recording.id
+                );
+                crate::webhook::recording_done::complete(
+                    Arc::clone(db),
+                    self.transcription.clone(),
+                    self.publisher.clone(),
+                    recording.clone(),
+                    &output_id,
+                    left_at,
+                )
+                .await
+                .map(|_| ())
+            }
+            Verdict::NothingRecorded(reason) => {
+                if recording_api::fail_unless_ended(db, recording.id, reason.clone(), left_at)
+                    .await?
+                    .is_some()
+                {
+                    info!(
+                        "Recording {} failed: its bot left without recording ({reason})",
+                        recording.id
+                    );
+                    publish_updated(db, &self.publisher, recording.coaching_session_id).await;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "meeting_recording_sqlite_tests.rs"]
 mod sqlite_tests;
+
+#[cfg(test)]
+#[path = "meeting_recording_verdict_tests.rs"]
+mod verdict_tests;

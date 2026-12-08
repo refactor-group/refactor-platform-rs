@@ -11,4 +11,6 @@ pub(crate) mod jobs;
 pub(crate) mod mock;
 #[cfg(test)]
 pub(crate) mod proof;
+#[cfg(test)]
+pub(crate) mod recording_bot;
 pub mod sqlite;

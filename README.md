@@ -102,6 +102,7 @@ The platform uses Resend for transactional emails. To configure email functional
    - `RESEND_API_KEY`: Your Resend API key
    - `SESSION_REMINDER_LEAD_HOURS`: How far ahead of a session its reminder goes out (default: `24`)
    - `SESSION_REMINDER_POLL_MINUTES`: How often the reminder sweep looks for sessions that have come due (default: `15`)
+   - `MEETING_RECORDING_STALL_TIMEOUT_MINUTES`: How long a meeting recording may go unchanged before the stall sweep asks Recall.ai what became of its bot (default: `60`)
    - `FRONTEND_BASE_URL`: Base URL used to construct links in email notifications (e.g. `https://myrefactor.com`). Leaving it unset disables upcoming-session reminders.
 
 2. **Command Line Arguments** (for direct execution):

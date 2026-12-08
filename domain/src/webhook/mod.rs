@@ -7,10 +7,10 @@ pub mod transcript_failed;
 pub mod transcript_processing;
 
 use crate::error::{DomainErrorKind, Error};
-use crate::meeting_recording::MeetingRecordingStatus;
+use crate::meeting_recording::{MeetingRecordingStatus, Settler};
 use entity::Id;
 use events::EventPublisher;
-use log::debug;
+use log::{debug, warn};
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use sea_orm::DatabaseConnection;
 use serde::Deserialize;
@@ -217,7 +217,23 @@ pub async fn dispatch(
 ) -> Result<(), Error> {
     match event {
         Event::BotStatus { bot_id, status } => {
-            bot_status::handle(db, event_publisher, &bot_id, status).await
+            let bot_done = status == MeetingRecordingStatus::Processing;
+            let updated = bot_status::handle(db, event_publisher, &bot_id, status).await?;
+            // Recall sends no recording webhook when a bot recorded nothing, so ask it now.
+            let settler = Settler::new(
+                recording_bot_provider,
+                transcription_provider,
+                event_publisher.clone(),
+            );
+            if let (Some(recording), Some(settler)) = (updated.filter(|_| bot_done), settler) {
+                if let Err(e) = settler.settle(db, &recording).await {
+                    warn!(
+                        "bot.done: recording {} left for the stall sweep: {e:?}",
+                        recording.id
+                    );
+                }
+            }
+            Ok(())
         }
         Event::BotFatal {
             bot_id,
@@ -519,3 +535,7 @@ mod tests {
         assert_eq!(name, "some.future.event");
     }
 }
+
+#[cfg(test)]
+#[path = "bot_done_sqlite_tests.rs"]
+mod bot_done_sqlite_tests;

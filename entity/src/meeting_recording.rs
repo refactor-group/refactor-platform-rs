@@ -64,6 +64,21 @@ pub struct Model {
     pub duration_seconds: Option<i32>,
     pub started_at: Option<DateTimeWithTimeZone>,
     pub ended_at: Option<DateTimeWithTimeZone>,
+    /// Why a `failed` recording failed; null otherwise.
+    ///
+    /// Usually a code, matched exactly:
+    /// - A Recall.ai sub-code for why the bot left or stopped. Not admitted to the meeting:
+    ///   `timeout_exceeded_waiting_room`, `bot_kicked_from_waiting_room`. Nobody joined:
+    ///   `timeout_exceeded_noone_joined`. Not allowed to record: `recording_permission_denied`.
+    ///   Other Recall.ai sub-codes, such as `meeting_not_found`, can appear.
+    /// - `nothing_recorded`: the bot left without recording and gave no reason.
+    /// - `recording_failed`: the bot recorded, but every recording failed or expired.
+    /// - `recording_expired`: the bot recorded, but the recording is older than Recall.ai's
+    ///   7-day retention or its media was deleted, so it is never transcribed late.
+    /// - `bot_not_found`: Recall.ai no longer knows the bot, past that retention.
+    ///
+    /// Otherwise free text, not for matching: the bot could not be sent, the transcript could
+    /// not be started, or "The recording bot was never dispatched."
     pub error_message: Option<String>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]

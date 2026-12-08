@@ -47,6 +47,25 @@ pub struct StatusChange {
     pub message: Option<String>,
 }
 
+/// What became of one recording a bot made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStatus {
+    /// Still being captured or processed by the provider.
+    InProgress,
+    /// Finished and ready to transcribe.
+    Done,
+    /// Failed or deleted; it will never be ready.
+    Failed,
+}
+
+/// One recording a bot made, as the provider reports it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Output {
+    pub id: String,
+    pub status: OutputStatus,
+}
+
 /// Complete information about a recording bot's state and outputs.
 ///
 /// Monitor status field and artifacts become available when status reaches Completed.
@@ -60,6 +79,10 @@ pub struct Info {
     pub status: Status,
     pub artifacts: Option<Artifacts>,
     pub error_message: Option<String>,
+    /// Why the bot left the call, as the provider's code, such as `timeout_exceeded_waiting_room`.
+    pub end_reason: Option<String>,
+    /// Every recording the bot made; empty when it never recorded.
+    pub outputs: Vec<Output>,
     pub status_history: Vec<StatusChange>,
 }
 

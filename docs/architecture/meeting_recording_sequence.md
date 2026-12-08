@@ -68,6 +68,8 @@ sequenceDiagram
         Note over BE,Recall: Phase 5 — Bot Shutdown
         Recall->>BE: POST /webhooks/recall_ai { event: "bot.done",<br/>data: { bot: { id } } }
         BE->>DB: update_status → Processing (idempotent — already Processing, skipped if terminal)
+        BE->>Recall: GET /api/v1/bot/{id}/ (5s limit)
+        Note over BE,Recall: No recording → Failed (call_ended sub_code as error_message)<br/>Finished recording → same path as recording.done<br/>Lookup fails → stays Processing for the stall sweep
     end
 
     rect rgb(240, 220, 255)
@@ -140,6 +142,7 @@ sequenceDiagram
         Note over Recall,BE: recording.failed → update recording → Failed (data.sub_code as error_message)
         Note over Recall,BE: transcript.failed → update transcription → Failed (data.sub_code as error_message)
         Note over Recall,BE: transcript.done with no matching DB record → 500 (Svix retries delivery)
+        Note over BE,Recall: meeting-recording-stall sweep: a recording unchanged for<br/>MEETING_RECORDING_STALL_TIMEOUT_MINUTES is settled from GET /bot/{id}/ like bot.done
         Note over FE,BE: FE polls until Failed status, then stops and shows error UI
     end
 ```

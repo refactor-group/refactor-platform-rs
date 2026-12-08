@@ -80,6 +80,8 @@ impl recording_bot::Provider for FakeBot {
             status: BotStatus::Completed,
             artifacts: None,
             error_message: None,
+            end_reason: None,
+            outputs: vec![],
             status_history: vec![],
         })
     }

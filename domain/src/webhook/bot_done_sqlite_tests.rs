@@ -1,0 +1,142 @@
+//! A `bot.done` webhook against a real SQL engine: what it leaves on the bot's recording.
+
+use std::sync::Arc;
+
+use chrono::{TimeDelta, Utc};
+use entity::meeting_recording::{self, MeetingRecordingStatus};
+use events::EventPublisher;
+use meeting_ai::traits::recording_bot;
+use meeting_ai::types::recording::Status;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use service::config::Config;
+
+use crate::test_utils::recording_bot::{report, ReportingBot};
+use crate::test_utils::sqlite::read_back::meeting_recording;
+use crate::test_utils::sqlite::{
+    database, seed_coaching_session, seed_meeting_recording, within_time_limit,
+};
+use crate::webhook::{dispatch, Event};
+use crate::Id;
+
+/// A session whose recording is in a call with bot `bot-1`; returns the recording.
+async fn recording_in_call(db: &DatabaseConnection) -> Id {
+    let (session_id, _) = seed_coaching_session(db).await;
+    seed_meeting_recording(
+        db,
+        session_id,
+        MeetingRecordingStatus::WaitingRoom,
+        Some("bot-1"),
+        TimeDelta::zero(),
+    )
+    .await
+}
+
+/// Delivers `bot.done` for `bot-1`.
+async fn bot_done(db: &Arc<DatabaseConnection>, bot: Option<Arc<ReportingBot>>) {
+    dispatch(
+        db,
+        None,
+        bot.map(|bot| bot as Arc<dyn recording_bot::Provider>),
+        &Config::from_args(["test"]),
+        &EventPublisher::new(),
+        Event::BotStatus {
+            bot_id: "bot-1".to_string(),
+            status: MeetingRecordingStatus::Processing,
+        },
+    )
+    .await
+    .expect("the webhook is handled");
+}
+
+#[tokio::test]
+async fn a_bot_done_without_recording_fails_the_recording_with_the_reason() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_waiting_room"),
+            ),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        let failed = meeting_recording(&db, id).await;
+        assert_eq!(failed.status, MeetingRecordingStatus::Failed);
+        assert_eq!(
+            failed.error_message.as_deref(),
+            Some("timeout_exceeded_waiting_room")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_ends_the_recording_when_the_bot_left_not_when_the_webhook_arrived() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let left = Utc::now() - TimeDelta::minutes(4);
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Completed, &[], None).left_call_at(left),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id)
+                .await
+                .ended_at
+                .map(|t| t.timestamp()),
+            Some(left.timestamp())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_recordings_duration_runs_to_when_the_bot_left() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let started = Utc::now() - TimeDelta::minutes(30);
+        let mut in_call: meeting_recording::ActiveModel = meeting_recording(&db, id).await.into();
+        in_call.started_at = Set(Some(started.into()));
+        in_call
+            .update(db.as_ref())
+            .await
+            .expect("started_at is set");
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Completed, &[], None).left_call_at(started + TimeDelta::minutes(26)),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.duration_seconds,
+            Some(26 * 60)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_with_no_provider_to_ask_leaves_the_recording_processing() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+
+        bot_done(&db, None).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.status,
+            MeetingRecordingStatus::Processing
+        );
+    })
+    .await;
+}

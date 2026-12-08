@@ -9,7 +9,7 @@ use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_ai::types::{recording as recording_types, transcription as transcription_types};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{DomainErrorKind, Error, ExternalErrorKind, InternalErrorKind};
+use crate::error::{DomainErrorKind, EntityErrorKind, Error, ExternalErrorKind, InternalErrorKind};
 
 /// Recall.ai provider client. Built once at startup and shared via `AppState`.
 #[derive(Clone)]
@@ -22,7 +22,7 @@ pub struct Provider {
 }
 
 /// How long Recall.ai keeps a recording's media, transcript included, before deleting it.
-const RETENTION_HOURS: u32 = 168;
+pub(crate) const RETENTION_HOURS: u32 = 168;
 
 #[derive(Debug, Serialize)]
 struct CreateBotRequest {
@@ -145,6 +145,21 @@ struct BotDetailResponse {
     id: String,
     meeting_url: Option<RecallMeetingUrl>,
     status_changes: Option<Vec<RecallBotStatusChange>>,
+    #[serde(default)]
+    recordings: Vec<Recording>,
+}
+
+/// A recording the bot made, as Recall.ai describes it.
+#[derive(Debug, Deserialize)]
+struct Recording {
+    id: String,
+    status: Option<RecordingStatus>,
+}
+
+/// Recall.ai returns a recording's `status` as an object: `{"code": "done", ...}`.
+#[derive(Debug, Deserialize)]
+struct RecordingStatus {
+    code: String,
 }
 
 /// The meeting a bot joined, as Recall.ai describes it.
@@ -157,6 +172,7 @@ struct RecallMeetingUrl {
 struct RecallBotStatusChange {
     code: String,
     message: Option<String>,
+    sub_code: Option<String>,
     created_at: Option<DateTime<Utc>>,
 }
 
@@ -182,20 +198,34 @@ fn to_meeting_ai_err(e: Error) -> meeting_ai::Error {
         DomainErrorKind::Internal(InternalErrorKind::Config) => {
             meeting_ai::Error::Configuration("invalid configuration".to_string())
         }
+        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound)) => {
+            meeting_ai::Error::NotFound("not found at Recall.ai".to_string())
+        }
         other => meeting_ai::Error::Provider(format!("{other:?}")),
     }
 }
 
-fn recall_status_to_recording_status(code: &str) -> recording_types::Status {
+/// The bot status a Recall.ai status code stands for, or `None` for a code that says nothing
+/// about the bot's lifecycle, such as `recording_permission_allowed`.
+fn recall_status_to_recording_status(code: &str) -> Option<recording_types::Status> {
     match code {
-        "joining_call" => recording_types::Status::Joining,
-        "waiting_room" => recording_types::Status::WaitingRoom,
-        "in_call_not_recording" => recording_types::Status::InMeeting,
-        "in_call_recording" => recording_types::Status::Recording,
-        "recording_done" | "call_ended" => recording_types::Status::Processing,
-        "done" => recording_types::Status::Completed,
-        "fatal_error" => recording_types::Status::Failed,
-        _ => recording_types::Status::Pending,
+        "joining_call" => Some(recording_types::Status::Joining),
+        "in_waiting_room" => Some(recording_types::Status::WaitingRoom),
+        "in_call_not_recording" => Some(recording_types::Status::InMeeting),
+        "in_call_recording" => Some(recording_types::Status::Recording),
+        "recording_done" | "call_ended" => Some(recording_types::Status::Processing),
+        "done" => Some(recording_types::Status::Completed),
+        "fatal" => Some(recording_types::Status::Failed),
+        _ => None,
+    }
+}
+
+/// What became of a recording, from its Recall.ai status code.
+fn recall_output_status(code: Option<&str>) -> recording_types::OutputStatus {
+    match code {
+        Some("done") => recording_types::OutputStatus::Done,
+        Some("failed") | Some("deleted") => recording_types::OutputStatus::Failed,
+        _ => recording_types::OutputStatus::InProgress,
     }
 }
 
@@ -346,27 +376,39 @@ fn coalesce_entries(entries: Vec<ParticipantEntry>) -> Vec<transcription_types::
 }
 
 fn bot_detail_to_info(detail: BotDetailResponse) -> recording_types::Info {
-    let current_status = detail
-        .status_changes
-        .as_deref()
-        .and_then(|changes| changes.last())
-        .map(|c| recall_status_to_recording_status(&c.code))
+    let changes = detail.status_changes.unwrap_or_default();
+
+    let current_status = changes
+        .iter()
+        .rev()
+        .find_map(|c| recall_status_to_recording_status(&c.code))
         .unwrap_or(recording_types::Status::Pending);
 
-    let error_message = detail
-        .status_changes
-        .as_deref()
-        .and_then(|changes| changes.last())
-        .filter(|c| c.code == "fatal_error")
-        .and_then(|c| c.message.clone());
+    let ending = changes
+        .iter()
+        .rev()
+        .find(|c| matches!(c.code.as_str(), "call_ended" | "fatal"));
 
-    let status_history = detail
-        .status_changes
-        .unwrap_or_default()
+    let error_message = ending
+        .filter(|c| c.code == "fatal")
+        .and_then(|c| c.message.clone().or_else(|| c.sub_code.clone()));
+
+    let end_reason = ending.and_then(|c| c.sub_code.clone());
+
+    let outputs = detail
+        .recordings
+        .into_iter()
+        .map(|r| recording_types::Output {
+            status: recall_output_status(r.status.as_ref().map(|s| s.code.as_str())),
+            id: r.id,
+        })
+        .collect();
+
+    let status_history = changes
         .into_iter()
         .filter_map(|c| {
             Some(recording_types::StatusChange {
-                status: recall_status_to_recording_status(&c.code),
+                status: recall_status_to_recording_status(&c.code)?,
                 timestamp: c.created_at?,
                 message: c.message,
             })
@@ -380,6 +422,8 @@ fn bot_detail_to_info(detail: BotDetailResponse) -> recording_types::Info {
         status: current_status,
         artifacts: None,
         error_message,
+        end_reason,
+        outputs,
         status_history,
     }
 }
@@ -699,6 +743,15 @@ impl Provider {
             }
         })?;
 
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error {
+                source: None,
+                error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
+                    EntityErrorKind::NotFound,
+                )),
+            });
+        }
+
         if response.status().is_success() {
             response.json().await.map_err(|e| {
                 warn!("Failed to parse Recall.ai bot detail: {:?}", e);
@@ -816,6 +869,8 @@ impl recording_bot::Provider for Provider {
             status: recording_types::Status::Pending,
             artifacts: None,
             error_message: None,
+            end_reason: None,
+            outputs: vec![],
             status_history: vec![],
         })
     }
@@ -988,15 +1043,25 @@ mod tests {
     #[test]
     fn recall_status_maps_all_known_codes() {
         let cases = [
-            ("joining_call", recording_types::Status::Joining),
-            ("waiting_room", recording_types::Status::WaitingRoom),
-            ("in_call_not_recording", recording_types::Status::InMeeting),
-            ("in_call_recording", recording_types::Status::Recording),
-            ("recording_done", recording_types::Status::Processing),
-            ("call_ended", recording_types::Status::Processing),
-            ("done", recording_types::Status::Completed),
-            ("fatal_error", recording_types::Status::Failed),
-            ("unknown_future_code", recording_types::Status::Pending),
+            ("joining_call", Some(recording_types::Status::Joining)),
+            (
+                "in_waiting_room",
+                Some(recording_types::Status::WaitingRoom),
+            ),
+            (
+                "in_call_not_recording",
+                Some(recording_types::Status::InMeeting),
+            ),
+            (
+                "in_call_recording",
+                Some(recording_types::Status::Recording),
+            ),
+            ("recording_done", Some(recording_types::Status::Processing)),
+            ("call_ended", Some(recording_types::Status::Processing)),
+            ("done", Some(recording_types::Status::Completed)),
+            ("fatal", Some(recording_types::Status::Failed)),
+            ("recording_permission_allowed", None),
+            ("unknown_future_code", None),
         ];
         for (code, expected) in cases {
             assert_eq!(
