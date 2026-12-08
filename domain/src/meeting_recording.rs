@@ -6,8 +6,10 @@ pub use entity_api::meeting_recording::{
     try_claim_completed, update_status, RecordingArtifacts,
 };
 
-use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
-use crate::organization::ensure_not_archived;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
 use chrono::TimeDelta;
 use entity::{coaching_relationships, Id};
 use entity_api::meeting_recording as recording_api;
@@ -18,9 +20,9 @@ use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_ai::types::recording as recording_types;
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+
+use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::organization::ensure_not_archived;
 
 /// How long a claim may wait for its bot id before it is taken as abandoned.
 const ABANDONED_CLAIM_AFTER: TimeDelta = TimeDelta::minutes(2);

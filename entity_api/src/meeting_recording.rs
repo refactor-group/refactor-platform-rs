@@ -2,7 +2,7 @@ use super::error::{EntityApiErrorKind, Error};
 use entity::meeting_recording::{ActiveModel, Column, Entity, MeetingRecordingStatus, Model};
 use entity::Id;
 use log::debug;
-use sea_orm::sea_query::{Expr, Func, LockBehavior, LockType, SimpleExpr};
+use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
     entity::prelude::*,
     ActiveValue::{Set, Unchanged},
@@ -179,35 +179,23 @@ pub async fn fail_abandoned_claims(
         .rows_affected)
 }
 
-/// Marks the recording `Failed` with `error_message` unless it already ended.
-///
-/// `ended_at` is when the provider says the call ended; it replaces the end time recorded
-/// when the bot's last webhook arrived. Without one, an existing end time is kept and a
-/// missing one is set to now. Returns `None` when the recording had already ended, so a
-/// concurrent stop or completion is kept.
+/// Marks the recording `Failed` with `error_message` unless it already ended, ending it as
+/// [`end_unless_ended`] does. Returns `None` when it had already ended, so a concurrent stop
+/// or completion is kept.
 pub async fn fail_unless_ended(
     db: &DatabaseConnection,
     id: Id,
     error_message: String,
     ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<Option<Model>, Error> {
-    let ended_at: SimpleExpr = match ended_at {
-        Some(at) => Expr::value(at),
-        None => Func::coalesce([
-            Expr::col(Column::EndedAt),
-            Expr::value(DateTimeWithTimeZone::from(chrono::Utc::now())),
-        ])
-        .into(),
-    };
-    Ok(Entity::update_many()
-        .set(failed_update(error_message))
-        .col_expr(Column::EndedAt, ended_at)
-        .filter(Column::Id.eq(id))
-        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
-        .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next())
+    end_unless_ended(
+        db,
+        id,
+        MeetingRecordingStatus::Failed,
+        Some(error_message),
+        ended_at,
+    )
+    .await
 }
 
 /// Claims up to `limit` recordings with a bot that have not ended and have not changed
@@ -271,24 +259,34 @@ pub async fn find_by_bot_id(db: &DatabaseConnection, bot_id: &str) -> Result<Opt
         .await?)
 }
 
-/// Atomically transitions a recording to `Completed` along with `ended_at` and
-/// `duration_seconds` in a single transaction. Returns `true` if the transition
-/// succeeded; the caller won the race and should proceed with transcription. Returns
-/// `false` if the recording was already terminal and the caller should skip.
-///
-/// `ended_at` is written when not already set; `duration_seconds` is auto-derived
-/// from `started_at` + `ended_at` when both are known. Folding these writes inside
-/// the same transaction as the status flip means a `Completed` row can never end up
-/// with `NULL` timestamps due to a partial-failure window.
-///
-/// `ended_at` is when the provider says the call ended; it replaces the end time recorded
-/// when the bot's last webhook arrived, and the duration is derived again from it.
+/// Marks the recording `Completed` unless it already ended, ending it as
+/// [`end_unless_ended`] does. Returns `true` when this call completed it, so the caller should
+/// go on to transcription, and `false` when it had already ended and the caller should skip.
 pub async fn try_claim_completed(
     db: &DatabaseConnection,
     id: Id,
     ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<bool, Error> {
-    db.transaction::<_, bool, Error>(|txn| {
+    end_unless_ended(db, id, MeetingRecordingStatus::Completed, None, ended_at)
+        .await
+        .map(|ended| ended.is_some())
+}
+
+/// Moves the recording to the terminal `status` unless it already ended, writing its end
+/// time and duration in the same transaction; returns it, or `None` when it had ended.
+///
+/// `ended_at` is when the provider says the call ended; it replaces the end time recorded
+/// when the bot's last webhook arrived, and the duration is derived again from it. Without
+/// one, an existing end time is kept and a missing one is set to now. The row is locked while
+/// it is read and written, so of racing callers exactly one ends it.
+async fn end_unless_ended(
+    db: &DatabaseConnection,
+    id: Id,
+    status: MeetingRecordingStatus,
+    error_message: Option<String>,
+    ended_at: Option<DateTimeWithTimeZone>,
+) -> Result<Option<Model>, Error> {
+    db.transaction::<_, Option<Model>, Error>(|txn| {
         Box::pin(async move {
             let Some(model) = Entity::find_by_id(id)
                 .lock_exclusive()
@@ -296,7 +294,7 @@ pub async fn try_claim_completed(
                 .await?
                 .filter(|m| !TERMINAL_RECORDING_STATUSES.contains(&m.status))
             else {
-                return Ok(false);
+                return Ok(None);
             };
 
             let now: DateTimeWithTimeZone = chrono::Utc::now().into();
@@ -308,18 +306,20 @@ pub async fn try_claim_completed(
                     .duration_seconds
                     .or_else(|| derive_duration_seconds(model.started_at, new_ended_at)),
             };
+            let new_error_message = error_message.or_else(|| model.error_message.clone());
 
-            ActiveModel {
-                status: Set(MeetingRecordingStatus::Completed),
-                ended_at: Set(new_ended_at),
-                duration_seconds: Set(new_duration_seconds),
-                updated_at: Set(now),
-                ..model.into_active_model()
-            }
-            .update(txn)
-            .await?;
-
-            Ok(true)
+            Ok(Some(
+                ActiveModel {
+                    status: Set(status),
+                    ended_at: Set(new_ended_at),
+                    duration_seconds: Set(new_duration_seconds),
+                    error_message: Set(new_error_message),
+                    updated_at: Set(now),
+                    ..model.into_active_model()
+                }
+                .update(txn)
+                .await?,
+            ))
         })
     })
     .await

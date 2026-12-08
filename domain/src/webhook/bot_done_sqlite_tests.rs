@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use entity::meeting_recording::MeetingRecordingStatus;
+use entity::meeting_recording::{self, MeetingRecordingStatus};
 use events::EventPublisher;
 use meeting_ai::traits::recording_bot;
 use meeting_ai::types::recording::Status;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use service::config::Config;
 
 use crate::test_utils::recording_bot::{report, ReportingBot};
@@ -93,6 +93,33 @@ async fn a_bot_done_ends_the_recording_when_the_bot_left_not_when_the_webhook_ar
                 .ended_at
                 .map(|t| t.timestamp()),
             Some(left.timestamp())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_recordings_duration_runs_to_when_the_bot_left() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let started = Utc::now() - TimeDelta::minutes(30);
+        let mut in_call: meeting_recording::ActiveModel = meeting_recording(&db, id).await.into();
+        in_call.started_at = Set(Some(started.into()));
+        in_call
+            .update(db.as_ref())
+            .await
+            .expect("started_at is set");
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Completed, &[], None).left_call_at(started + TimeDelta::minutes(26)),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.duration_seconds,
+            Some(26 * 60)
         );
     })
     .await;
