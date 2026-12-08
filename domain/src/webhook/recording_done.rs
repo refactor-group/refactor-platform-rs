@@ -57,7 +57,7 @@ pub async fn handle(
 
 /// Completes a recording the provider finished as `recall_recording_id` and starts its
 /// transcription; true when this call completed it. `ended_at` is when the provider says the
-/// call ended, kept only when the recording has no end time yet.
+/// call ended; it replaces any end time already stored, and the duration is derived again.
 ///
 /// Returns false, doing nothing, when the recording had already ended, so of several
 /// callers for one recording (a webhook and the stall sweep) exactly one transcribes it.
