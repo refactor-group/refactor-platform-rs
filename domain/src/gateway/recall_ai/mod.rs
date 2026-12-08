@@ -22,7 +22,7 @@ pub struct Provider {
 }
 
 /// How long Recall.ai keeps a recording's media, transcript included, before deleting it.
-const RETENTION_HOURS: u32 = 168;
+pub(crate) const RETENTION_HOURS: u32 = 168;
 
 #[derive(Debug, Serialize)]
 struct CreateBotRequest {
@@ -146,19 +146,19 @@ struct BotDetailResponse {
     meeting_url: Option<RecallMeetingUrl>,
     status_changes: Option<Vec<RecallBotStatusChange>>,
     #[serde(default)]
-    recordings: Vec<RecallRecording>,
+    recordings: Vec<Recording>,
 }
 
 /// A recording the bot made, as Recall.ai describes it.
 #[derive(Debug, Deserialize)]
-struct RecallRecording {
+struct Recording {
     id: String,
-    status: Option<RecallRecordingStatus>,
+    status: Option<RecordingStatus>,
 }
 
 /// Recall.ai returns a recording's `status` as an object: `{"code": "done", ...}`.
 #[derive(Debug, Deserialize)]
-struct RecallRecordingStatus {
+struct RecordingStatus {
     code: String,
 }
 

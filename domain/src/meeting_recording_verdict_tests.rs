@@ -67,12 +67,13 @@ fn a_done_bot_with_no_recording_recorded_nothing_for_its_end_reason() {
 }
 
 #[test]
-fn a_done_bot_whose_only_recording_failed_recorded_nothing() {
-    let info = bot(Status::Completed, &[("rec-1", OutputStatus::Failed)]);
+fn a_done_bot_whose_recordings_all_failed_says_so_not_why_it_left() {
+    let mut info = bot(Status::Completed, &[("rec-1", OutputStatus::Failed)]);
+    info.end_reason = Some("timeout_exceeded_everyone_left".to_string());
 
     assert_eq!(
         Verdict::of(&info),
-        Verdict::NothingRecorded(NOTHING_RECORDED.to_string())
+        Verdict::NothingRecorded(RECORDING_FAILED.to_string())
     );
 }
 

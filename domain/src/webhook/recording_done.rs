@@ -4,6 +4,7 @@ use entity::Id;
 use events::{DomainEvent, EventPublisher};
 use log::*;
 use meeting_ai::traits::transcription as transcription_trait;
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
@@ -48,13 +49,15 @@ pub async fn handle(
         event_publisher,
         recording,
         recall_recording_id,
+        None,
     )
     .await
     .map(|_| ())
 }
 
 /// Completes a recording the provider finished as `recall_recording_id` and starts its
-/// transcription; true when this call completed it.
+/// transcription; true when this call completed it. `ended_at` is when the provider says the
+/// call ended, kept only when the recording has no end time yet.
 ///
 /// Returns false, doing nothing, when the recording had already ended, so of several
 /// callers for one recording (a webhook and the stall sweep) exactly one transcribes it.
@@ -64,6 +67,7 @@ pub(crate) async fn complete(
     event_publisher: EventPublisher,
     recording: recording_api::Model,
     recall_recording_id: &str,
+    ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<bool, Error> {
     let coaching_session_id = recording.coaching_session_id;
 
@@ -72,9 +76,9 @@ pub(crate) async fn complete(
     // already terminal (Completed, Failed, or Cancelled — including the user-cancelled
     // case). This prevents concurrent recording.done webhooks from both reaching
     // create_transcription (double billing).
-    if !recording_api::try_claim_completed(&db, recording.id).await? {
+    if !recording_api::try_claim_completed(&db, recording.id, ended_at).await? {
         debug!(
-            "recording.done: recording {} already terminal ({:?}) — skipping",
+            "recording complete: recording {} already terminal ({:?}) — skipping",
             recording.id, recording.status
         );
         return Ok(false);
@@ -117,14 +121,14 @@ pub(crate) async fn complete(
                             .await;
                     }
                     Err(e) => warn!(
-                        "recording_done: could not resolve participants for TranscriptionUpdated: {:?}",
+                        "recording complete: could not resolve participants for TranscriptionUpdated: {:?}",
                         e
                     ),
                 }
             }
             Err(e) => {
                 error!(
-                    "recording.done: transcription start failed for session={}: {:?}",
+                    "recording complete: transcription start failed for session={}: {:?}",
                     coaching_session_id, e
                 );
                 let _ = recording_api::update_status(
@@ -148,7 +152,7 @@ pub(crate) async fn complete(
                             .await;
                     }
                     Err(e) => warn!(
-                        "recording_done: could not resolve participants for failure MeetingRecordingUpdated: {:?}",
+                        "recording complete: could not resolve participants for failure MeetingRecordingUpdated: {:?}",
                         e
                     ),
                 }

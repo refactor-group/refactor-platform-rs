@@ -466,6 +466,15 @@ pub async fn transcription_segments(db: &DatabaseConnection, transcription_id: I
         .collect()
 }
 
+/// The meeting recording `id` as stored.
+pub async fn meeting_recording(db: &DatabaseConnection, id: Id) -> meeting_recording::Model {
+    meeting_recording::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("the recording reads")
+        .expect("the recording exists")
+}
+
 /// Ids of the session's meeting recordings.
 pub async fn session_recordings(db: &DatabaseConnection, session_id: Id) -> BTreeSet<Id> {
     meeting_recording::Entity::find()

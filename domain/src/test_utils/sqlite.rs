@@ -502,6 +502,36 @@ pub struct SeededTranscription {
     pub segment_ids: Vec<Id>,
 }
 
+/// Inserts a meeting recording of `session_id` in `status` with `bot_id`, made and last
+/// changed `age` ago; returns its id.
+pub async fn seed_meeting_recording(
+    db: &DatabaseConnection,
+    session_id: Id,
+    status: MeetingRecordingStatus,
+    bot_id: Option<&str>,
+    age: chrono::TimeDelta,
+) -> Id {
+    let made = Utc::now() - age;
+    meeting_recording::ActiveModel {
+        id: Set(Id::new_v4()),
+        coaching_session_id: Set(session_id),
+        bot_id: Set(bot_id.map(str::to_owned)),
+        status: Set(status),
+        video_url: Set(None),
+        audio_url: Set(None),
+        duration_seconds: Set(None),
+        started_at: Set(None),
+        ended_at: Set(None),
+        error_message: Set(None),
+        created_at: Set(made.into()),
+        updated_at: Set(made.into()),
+    }
+    .insert(db)
+    .await
+    .expect("the recording is seeded")
+    .id
+}
+
 /// Inserts a session, a completed recording and transcription, and `segments` segments.
 pub async fn seed_transcription(db: &DatabaseConnection, segments: usize) -> SeededTranscription {
     let (session_id, user_id) = seed_coaching_session(db).await;

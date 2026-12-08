@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use meeting_ai::traits::recording_bot;
-use meeting_ai::types::recording::{Config, Filters, Info, Output, OutputStatus, Status};
+use meeting_ai::types::recording::{
+    Config, Filters, Info, Output, OutputStatus, Status, StatusChange,
+};
 
 /// What the provider answers when asked about one bot.
 #[derive(Clone)]
@@ -42,6 +45,23 @@ pub(crate) fn report(
             .collect(),
         status_history: vec![],
     }))
+}
+
+impl Report {
+    /// The same bot, which left the call at `at`.
+    pub(crate) fn left_call_at(self, at: DateTime<Utc>) -> Self {
+        match self {
+            Report::Bot(mut info) => {
+                info.status_history.push(StatusChange {
+                    status: Status::Processing,
+                    timestamp: at,
+                    message: None,
+                });
+                Report::Bot(info)
+            }
+            other => other,
+        }
+    }
 }
 
 /// Answers `get_bot_status` from a report per bot id and counts the lookups.

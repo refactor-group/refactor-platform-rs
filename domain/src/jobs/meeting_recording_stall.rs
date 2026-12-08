@@ -21,7 +21,7 @@ use service::config::Config;
 use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::jobs::{Context, FirstRun, Job, Outcome};
-use crate::meeting_recording::{find_stalled, Settler};
+use crate::meeting_recording::{claim_stalled, Settler};
 
 /// Time between ticks.
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -69,7 +69,7 @@ impl Job for Sweep {
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, Error> {
         let unchanged_since = Utc::now() - self.stalled_after;
-        let stalled = find_stalled(&ctx.db, unchanged_since.into(), MAX_PER_TICK).await?;
+        let stalled = claim_stalled(&ctx.db, unchanged_since.into(), MAX_PER_TICK).await?;
         if stalled.is_empty() {
             return Ok(Outcome::IDLE);
         }

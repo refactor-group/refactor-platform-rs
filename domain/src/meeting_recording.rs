@@ -2,8 +2,8 @@
 
 pub use entity::meeting_recording::{MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
-    find_by_bot_id, find_by_id, find_latest_by_coaching_session, find_stalled, try_claim_completed,
-    update_status, RecordingArtifacts,
+    claim_stalled, find_by_bot_id, find_by_id, find_latest_by_coaching_session,
+    try_claim_completed, update_status, RecordingArtifacts,
 };
 
 use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
@@ -16,6 +16,7 @@ use events::{DomainEvent, EventPublisher};
 use log::*;
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_ai::types::recording as recording_types;
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,6 +33,14 @@ const BOT_NOT_FOUND: &str = "bot_not_found";
 
 /// Stored on a recording whose bot left without recording and gave no reason.
 const NOTHING_RECORDED: &str = "nothing_recorded";
+
+/// Stored on a recording whose bot recorded, but whose every recording failed or expired.
+const RECORDING_FAILED: &str = "recording_failed";
+
+/// How long the provider keeps a bot's media. A bot it no longer knows past this has nothing
+/// left to recover; one it no longer knows sooner may be a misconfigured region, not gone.
+const PROVIDER_RETENTION: TimeDelta =
+    TimeDelta::hours(crate::gateway::recall_ai::RETENTION_HOURS as i64);
 
 /// Claims the session for one recording, then sends the recording bot.
 ///
@@ -275,6 +284,9 @@ impl Verdict {
             (false, _) => Self::Running,
             (true, Some(output)) => Self::Recorded(output.id.clone()),
             (true, None) if processing => Self::Running,
+            (true, None) if !info.outputs.is_empty() => {
+                Self::NothingRecorded(RECORDING_FAILED.to_string())
+            }
             (true, None) => Self::NothingRecorded(
                 info.end_reason
                     .clone()
@@ -283,6 +295,21 @@ impl Verdict {
             ),
         }
     }
+}
+
+/// When the provider says the bot left the call: its first status after being in it.
+fn left_call_at(info: &recording_types::Info) -> Option<DateTimeWithTimeZone> {
+    info.status_history
+        .iter()
+        .find(|change| {
+            matches!(
+                change.status,
+                recording_types::Status::Processing
+                    | recording_types::Status::Completed
+                    | recording_types::Status::Failed
+            )
+        })
+        .map(|change| change.timestamp.into())
 }
 
 /// Brings a recording in line with what its bot provider reports: completes and transcribes
@@ -328,10 +355,12 @@ impl Settler {
         .await
         .map_err(|_| meeting_ai::Error::Timeout(format!("looking up bot {bot_id}")))?;
 
-        let verdict = match lookup {
-            Ok(info) => Verdict::of(&info),
-            Err(meeting_ai::Error::NotFound(_)) => {
-                Verdict::NothingRecorded(BOT_NOT_FOUND.to_string())
+        let (verdict, left_at) = match lookup {
+            Ok(info) => (Verdict::of(&info), left_call_at(&info)),
+            Err(meeting_ai::Error::NotFound(_))
+                if recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION =>
+            {
+                (Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()), None)
             }
             Err(e) => return Err(e.into()),
         };
@@ -349,12 +378,14 @@ impl Settler {
                     self.publisher.clone(),
                     recording.clone(),
                     &output_id,
+                    left_at,
                 )
                 .await
                 .map(|_| ())
             }
             Verdict::NothingRecorded(reason) => {
-                if recording_api::fail_unless_ended(db, recording.id, reason.clone())
+                let ended_at = left_at.unwrap_or_else(|| chrono::Utc::now().into());
+                if recording_api::fail_unless_ended(db, recording.id, reason.clone(), ended_at)
                     .await?
                     .is_some()
                 {

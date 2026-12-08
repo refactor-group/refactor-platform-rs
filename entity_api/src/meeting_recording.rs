@@ -6,8 +6,8 @@ use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     entity::prelude::*,
     ActiveValue::{Set, Unchanged},
-    DatabaseConnection, IntoActiveModel, Order, QueryOrder, QuerySelect, SqlErr, TransactionError,
-    TransactionTrait, TryIntoModel,
+    DatabaseConnection, IntoActiveModel, Order, QueryOrder, QuerySelect, QueryTrait, SqlErr,
+    TransactionError, TransactionTrait, TryIntoModel,
 };
 
 /// Statuses a recording never leaves.
@@ -178,13 +178,14 @@ pub async fn fail_abandoned_claims(
 }
 
 /// Marks the recording `Failed` with `error_message` unless it already ended, keeping any
-/// `ended_at` it has and setting it to now otherwise.
+/// `ended_at` it has and setting it to `ended_at` otherwise.
 ///
 /// Returns `None` when it had already ended, so a concurrent stop or completion is kept.
 pub async fn fail_unless_ended(
     db: &DatabaseConnection,
     id: Id,
     error_message: String,
+    ended_at: DateTimeWithTimeZone,
 ) -> Result<Option<Model>, Error> {
     let now: DateTimeWithTimeZone = chrono::Utc::now().into();
     Ok(Entity::update_many()
@@ -196,7 +197,7 @@ pub async fn fail_unless_ended(
         })
         .col_expr(
             Column::EndedAt,
-            Func::coalesce([Expr::col(Column::EndedAt), Expr::value(now)]).into(),
+            Func::coalesce([Expr::col(Column::EndedAt), Expr::value(ended_at)]).into(),
         )
         .filter(Column::Id.eq(id))
         .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
@@ -206,22 +207,35 @@ pub async fn fail_unless_ended(
         .next())
 }
 
-/// Returns up to `limit` recordings with a bot that have not ended and have not changed
-/// since `unchanged_since`, least recently changed first.
+/// Claims up to `limit` recordings with a bot that have not ended and have not changed
+/// since `unchanged_since`, least recently changed first, by stamping them changed now.
 ///
+/// The stamp sends each claimed recording to the back of the line, so recordings that stay
+/// unsettled cannot crowd out the rest, and concurrent callers claim different recordings.
 /// A claim with no bot is left to `fail_abandoned_claims`, which the next start runs.
-pub async fn find_stalled(
+pub async fn claim_stalled(
     db: &DatabaseConnection,
     unchanged_since: DateTimeWithTimeZone,
     limit: u64,
 ) -> Result<Vec<Model>, Error> {
-    Ok(Entity::find()
+    let stalled = Entity::find()
+        .select_only()
+        .column(Column::Id)
         .filter(Column::BotId.is_not_null())
         .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
         .filter(Column::UpdatedAt.lt(unchanged_since))
         .order_by(Column::UpdatedAt, Order::Asc)
         .limit(limit)
-        .all(db)
+        .into_query();
+
+    Ok(Entity::update_many()
+        .col_expr(
+            Column::UpdatedAt,
+            Expr::value(DateTimeWithTimeZone::from(chrono::Utc::now())),
+        )
+        .filter(Column::Id.in_subquery(stalled))
+        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
+        .exec_with_returning(db)
         .await?)
 }
 
@@ -259,7 +273,13 @@ pub async fn find_by_bot_id(db: &DatabaseConnection, bot_id: &str) -> Result<Opt
 /// from `started_at` + `ended_at` when both are known. Folding these writes inside
 /// the same transaction as the status flip means a `Completed` row can never end up
 /// with `NULL` timestamps due to a partial-failure window.
-pub async fn try_claim_completed(db: &DatabaseConnection, id: Id) -> Result<bool, Error> {
+///
+/// `ended_at` is the time the provider says the call ended, used when the row has none.
+pub async fn try_claim_completed(
+    db: &DatabaseConnection,
+    id: Id,
+    ended_at: Option<DateTimeWithTimeZone>,
+) -> Result<bool, Error> {
     db.transaction::<_, bool, Error>(|txn| {
         Box::pin(async move {
             let Some(model) = Entity::find_by_id(id)
@@ -272,7 +292,7 @@ pub async fn try_claim_completed(db: &DatabaseConnection, id: Id) -> Result<bool
             };
 
             let now: DateTimeWithTimeZone = chrono::Utc::now().into();
-            let new_ended_at = model.ended_at.or(Some(now));
+            let new_ended_at = model.ended_at.or(ended_at).or(Some(now));
             let new_duration_seconds = model
                 .duration_seconds
                 .or_else(|| derive_duration_seconds(model.started_at, new_ended_at));
@@ -666,7 +686,7 @@ mod tests {
             .append_query_results(vec![vec![after_update]])
             .into_connection();
 
-        let result = try_claim_completed(&db, id).await?;
+        let result = try_claim_completed(&db, id, None).await?;
         assert!(result);
         Ok(())
     }
@@ -680,7 +700,7 @@ mod tests {
             .append_query_results(vec![vec![existing]])
             .into_connection();
 
-        let result = try_claim_completed(&db, id).await?;
+        let result = try_claim_completed(&db, id, None).await?;
         assert!(!result);
         Ok(())
     }
@@ -691,7 +711,7 @@ mod tests {
             .append_query_results::<Model, Vec<Model>, _>(vec![vec![]])
             .into_connection();
 
-        let result = try_claim_completed(&db, Id::new_v4()).await?;
+        let result = try_claim_completed(&db, Id::new_v4(), None).await?;
         assert!(!result);
         Ok(())
     }
@@ -712,7 +732,7 @@ mod tests {
             .append_query_results(vec![vec![existing]])
             .into_connection();
 
-        let result = try_claim_completed(&db, id).await?;
+        let result = try_claim_completed(&db, id, None).await?;
         assert!(result, "claim should succeed");
 
         let log = db.into_transaction_log();
@@ -763,7 +783,7 @@ mod tests {
             .append_query_results(vec![vec![existing]])
             .into_connection();
 
-        try_claim_completed(&db, id).await?;
+        try_claim_completed(&db, id, None).await?;
 
         let log = db.into_transaction_log();
         let stmt = log
