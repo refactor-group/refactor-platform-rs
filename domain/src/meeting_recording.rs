@@ -39,8 +39,12 @@ const NOTHING_RECORDED: &str = "nothing_recorded";
 /// Stored on a recording whose bot recorded, but whose every recording failed or expired.
 const RECORDING_FAILED: &str = "recording_failed";
 
-/// How long the provider keeps a bot's media. A bot it no longer knows past this has nothing
-/// left to recover; one it no longer knows sooner may be a misconfigured region, not gone.
+/// Stored on a recording too old to transcribe, whatever the provider still reports.
+const RECORDING_EXPIRED: &str = "recording_expired";
+
+/// How long the provider keeps a bot's media. A recording older than this is never
+/// transcribed late, and a bot the provider no longer knows past it has nothing left to
+/// recover; one it no longer knows sooner may be a misconfigured region, not gone.
 const PROVIDER_RETENTION: TimeDelta =
     TimeDelta::hours(crate::gateway::recall_ai::RETENTION_HOURS as i64);
 
@@ -357,14 +361,19 @@ impl Settler {
         .await
         .map_err(|_| meeting_ai::Error::Timeout(format!("looking up bot {bot_id}")))?;
 
+        let expired = recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION;
         let (verdict, left_at) = match lookup {
             Ok(info) => (Verdict::of(&info), left_call_at(&info)),
-            Err(meeting_ai::Error::NotFound(_))
-                if recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION =>
-            {
+            Err(meeting_ai::Error::NotFound(_)) if expired => {
                 (Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()), None)
             }
             Err(e) => return Err(e.into()),
+        };
+        let verdict = match verdict {
+            Verdict::Recorded(_) if expired => {
+                Verdict::NothingRecorded(RECORDING_EXPIRED.to_string())
+            }
+            verdict => verdict,
         };
 
         match verdict {

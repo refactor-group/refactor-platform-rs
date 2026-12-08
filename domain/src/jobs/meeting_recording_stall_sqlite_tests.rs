@@ -201,6 +201,27 @@ async fn a_recovered_recording_ends_when_the_bot_left_the_call_and_starts_the_tr
 }
 
 #[tokio::test]
+async fn a_recording_older_than_the_providers_retention_fails_instead_of_transcribing() {
+    within_time_limit(async {
+        let (db, id) = stalled_recording(MeetingRecordingStatus::Processing, EXPIRED).await;
+        let bot = Arc::new(ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Completed, &[("rec-1", OutputStatus::Done)], None),
+        ));
+        let (asked, mut requested) = oneshot::channel();
+        let transcripts = Arc::new(TranscriptRequests(Mutex::new(Some(asked))));
+
+        tick(&db, bot, Some(transcripts)).await;
+
+        let failed = meeting_recording(&db, id).await;
+        assert_eq!(failed.status, MeetingRecordingStatus::Failed);
+        assert_eq!(failed.error_message.as_deref(), Some("recording_expired"));
+        assert!(requested.try_recv().is_err(), "no transcript was requested");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_bot_the_provider_no_longer_knows_past_its_retention_fails_its_recording() {
     within_time_limit(async {
         let (db, id) = stalled_recording(MeetingRecordingStatus::Joining, EXPIRED).await;
