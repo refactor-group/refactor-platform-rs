@@ -1,6 +1,6 @@
 //! What the provider's report on a bot means for its recording.
 
-use meeting_ai::types::recording::{Info, Output, OutputStatus, Status};
+use meeting_ai::types::recording::{Info, Output, OutputStatus, Status, StatusChange};
 
 use super::*;
 
@@ -74,6 +74,22 @@ fn a_done_bot_whose_recordings_all_failed_says_so_not_why_it_left() {
     assert_eq!(
         Verdict::of(&info),
         Verdict::NothingRecorded(RECORDING_FAILED.to_string())
+    );
+}
+
+#[test]
+fn a_done_bot_that_recorded_but_has_no_recording_left_expired_not_why_it_left() {
+    let mut info = bot(Status::Completed, &[]);
+    info.end_reason = Some("timeout_exceeded_everyone_left".to_string());
+    info.status_history = vec![StatusChange {
+        status: Status::Recording,
+        timestamp: chrono::Utc::now(),
+        message: None,
+    }];
+
+    assert_eq!(
+        Verdict::of(&info),
+        Verdict::NothingRecorded(RECORDING_EXPIRED.to_string())
     );
 }
 

@@ -39,7 +39,7 @@ const NOTHING_RECORDED: &str = "nothing_recorded";
 /// Stored on a recording whose bot recorded, but whose every recording failed or expired.
 const RECORDING_FAILED: &str = "recording_failed";
 
-/// Stored on a recording too old to transcribe, whatever the provider still reports.
+/// Stored on a recording too old to transcribe, or whose media the provider has deleted.
 const RECORDING_EXPIRED: &str = "recording_expired";
 
 /// How long the provider keeps a bot's media. A recording older than this is never
@@ -285,6 +285,11 @@ impl Verdict {
             .outputs
             .iter()
             .any(|o| o.status == recording_types::OutputStatus::InProgress);
+        // Recall drops a recording from the bot once its media expires.
+        let recorded = info
+            .status_history
+            .iter()
+            .any(|c| c.status == recording_types::Status::Recording);
 
         match (bot_finished, done) {
             (false, _) => Self::Running,
@@ -293,6 +298,7 @@ impl Verdict {
             (true, None) if !info.outputs.is_empty() => {
                 Self::NothingRecorded(RECORDING_FAILED.to_string())
             }
+            (true, None) if recorded => Self::NothingRecorded(RECORDING_EXPIRED.to_string()),
             (true, None) => Self::NothingRecorded(
                 info.end_reason
                     .clone()

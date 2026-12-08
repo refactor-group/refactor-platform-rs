@@ -73,7 +73,8 @@ pub struct Model {
     ///   Other Recall.ai sub-codes, such as `meeting_not_found`, can appear.
     /// - `nothing_recorded`: the bot left without recording and gave no reason.
     /// - `recording_failed`: the bot recorded, but every recording failed or expired.
-    /// - `recording_expired`: older than Recall.ai's 7-day retention; never transcribed late.
+    /// - `recording_expired`: the bot recorded, but the recording is older than Recall.ai's
+    ///   7-day retention or its media was deleted, so it is never transcribed late.
     /// - `bot_not_found`: Recall.ai no longer knows the bot, past that retention.
     ///
     /// Otherwise free text, not for matching: the bot could not be sent, the transcript could
