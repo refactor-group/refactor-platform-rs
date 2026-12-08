@@ -5,17 +5,19 @@ use events::EventPublisher;
 use log::*;
 use sea_orm::DatabaseConnection;
 
+/// Moves the bot's recording to `status`; returns the updated recording, or `None` when
+/// there is none or it already ended.
 pub async fn handle(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     bot_id: &str,
     status: MeetingRecordingStatus,
-) -> Result<(), Error> {
+) -> Result<Option<recording_api::Model>, Error> {
     let recording = match recording_api::find_by_bot_id(db, bot_id).await? {
         Some(r) => r,
         None => {
             warn!("bot status: no recording for bot_id={}", bot_id);
-            return Ok(());
+            return Ok(None);
         }
     };
 
@@ -24,7 +26,7 @@ pub async fn handle(
             "bot status: recording {} already terminal ({:?}) — skipping",
             recording.id, recording.status
         );
-        return Ok(());
+        return Ok(None);
     }
 
     let now: sea_orm::prelude::DateTimeWithTimeZone = chrono::Utc::now().into();
@@ -43,7 +45,7 @@ pub async fn handle(
         _ => None,
     };
 
-    recording_api::update_status(
+    let updated = recording_api::update_status(
         db,
         recording.id,
         status,
@@ -55,10 +57,9 @@ pub async fn handle(
     )
     .await?;
 
-    let coaching_session_id = recording.coaching_session_id;
-    recording_api::publish_updated(db, event_publisher, coaching_session_id).await;
+    recording_api::publish_updated(db, event_publisher, updated.coaching_session_id).await;
 
-    Ok(())
+    Ok(Some(updated))
 }
 
 #[cfg(test)]

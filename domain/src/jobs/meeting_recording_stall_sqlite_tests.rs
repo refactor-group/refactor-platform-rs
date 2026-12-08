@@ -332,14 +332,10 @@ async fn a_recording_that_ended_meanwhile_is_not_failed() {
         ] {
             let (db, id) = stalled_recording(status.clone(), STALLED).await;
 
-            let failed = entity_api::meeting_recording::fail_unless_ended(
-                &db,
-                id,
-                "late".to_string(),
-                Utc::now().into(),
-            )
-            .await
-            .expect("the update runs");
+            let failed =
+                entity_api::meeting_recording::fail_unless_ended(&db, id, "late".to_string(), None)
+                    .await
+                    .expect("the update runs");
 
             assert!(failed.is_none(), "{status:?} is kept");
             assert_eq!(meeting_recording(&db, id).await.status, status);

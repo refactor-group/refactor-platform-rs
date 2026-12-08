@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chrono::TimeDelta;
+use chrono::{TimeDelta, Utc};
 use entity::meeting_recording::MeetingRecordingStatus;
 use events::EventPublisher;
 use meeting_ai::traits::recording_bot;
@@ -69,6 +69,30 @@ async fn a_bot_done_without_recording_fails_the_recording_with_the_reason() {
         assert_eq!(
             failed.error_message.as_deref(),
             Some("timeout_exceeded_waiting_room")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_ends_the_recording_when_the_bot_left_not_when_the_webhook_arrived() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let left = Utc::now() - TimeDelta::minutes(4);
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Completed, &[], None).left_call_at(left),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id)
+                .await
+                .ended_at
+                .map(|t| t.timestamp()),
+            Some(left.timestamp())
         );
     })
     .await;

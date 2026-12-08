@@ -2,12 +2,12 @@ use super::error::{EntityApiErrorKind, Error};
 use entity::meeting_recording::{ActiveModel, Column, Entity, MeetingRecordingStatus, Model};
 use entity::Id;
 use log::debug;
-use sea_orm::sea_query::{Expr, Func};
+use sea_orm::sea_query::{Expr, Func, LockBehavior, LockType, SimpleExpr};
 use sea_orm::{
     entity::prelude::*,
     ActiveValue::{Set, Unchanged},
-    DatabaseConnection, IntoActiveModel, Order, QueryOrder, QuerySelect, QueryTrait, SqlErr,
-    TransactionError, TransactionTrait, TryIntoModel,
+    Condition, DatabaseConnection, IntoActiveModel, Order, QueryOrder, QuerySelect, QueryTrait,
+    SqlErr, TransactionError, TransactionTrait, TryIntoModel,
 };
 
 /// Statuses a recording never leaves.
@@ -90,12 +90,7 @@ pub async fn fail_pending_claim(
     error_message: String,
 ) -> Result<Option<Model>, Error> {
     Ok(Entity::update_many()
-        .set(ActiveModel {
-            status: Set(MeetingRecordingStatus::Failed),
-            error_message: Set(Some(error_message)),
-            updated_at: Set(chrono::Utc::now().into()),
-            ..Default::default()
-        })
+        .set(failed_update(error_message))
         .filter(Column::Id.eq(id))
         .filter(Column::Status.eq(MeetingRecordingStatus::Pending))
         .exec_with_returning(db)
@@ -146,6 +141,16 @@ pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Er
     })
 }
 
+/// The columns every failed write sets.
+fn failed_update(error_message: String) -> ActiveModel {
+    ActiveModel {
+        status: Set(MeetingRecordingStatus::Failed),
+        error_message: Set(Some(error_message)),
+        updated_at: Set(chrono::Utc::now().into()),
+        ..Default::default()
+    }
+}
+
 fn bot_id_update(bot_id: &str) -> ActiveModel {
     ActiveModel {
         bot_id: Set(Some(bot_id.to_string())),
@@ -162,12 +167,9 @@ pub async fn fail_abandoned_claims(
     claimed_before: DateTimeWithTimeZone,
 ) -> Result<u64, Error> {
     Ok(Entity::update_many()
-        .set(ActiveModel {
-            status: Set(MeetingRecordingStatus::Failed),
-            error_message: Set(Some("The recording bot was never dispatched.".to_string())),
-            updated_at: Set(chrono::Utc::now().into()),
-            ..Default::default()
-        })
+        .set(failed_update(
+            "The recording bot was never dispatched.".to_string(),
+        ))
         .filter(Column::CoachingSessionId.eq(session_id))
         .filter(Column::BotId.is_null())
         .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
@@ -177,28 +179,29 @@ pub async fn fail_abandoned_claims(
         .rows_affected)
 }
 
-/// Marks the recording `Failed` with `error_message` unless it already ended, keeping any
-/// `ended_at` it has and setting it to `ended_at` otherwise.
+/// Marks the recording `Failed` with `error_message` unless it already ended.
 ///
-/// Returns `None` when it had already ended, so a concurrent stop or completion is kept.
+/// `ended_at` is when the provider says the call ended; it replaces the end time recorded
+/// when the bot's last webhook arrived. Without one, an existing end time is kept and a
+/// missing one is set to now. Returns `None` when the recording had already ended, so a
+/// concurrent stop or completion is kept.
 pub async fn fail_unless_ended(
     db: &DatabaseConnection,
     id: Id,
     error_message: String,
-    ended_at: DateTimeWithTimeZone,
+    ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<Option<Model>, Error> {
-    let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+    let ended_at: SimpleExpr = match ended_at {
+        Some(at) => Expr::value(at),
+        None => Func::coalesce([
+            Expr::col(Column::EndedAt),
+            Expr::value(DateTimeWithTimeZone::from(chrono::Utc::now())),
+        ])
+        .into(),
+    };
     Ok(Entity::update_many()
-        .set(ActiveModel {
-            status: Set(MeetingRecordingStatus::Failed),
-            error_message: Set(Some(error_message)),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .col_expr(
-            Column::EndedAt,
-            Func::coalesce([Expr::col(Column::EndedAt), Expr::value(ended_at)]).into(),
-        )
+        .set(failed_update(error_message))
+        .col_expr(Column::EndedAt, ended_at)
         .filter(Column::Id.eq(id))
         .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
         .exec_with_returning(db)
@@ -211,21 +214,25 @@ pub async fn fail_unless_ended(
 /// since `unchanged_since`, least recently changed first, by stamping them changed now.
 ///
 /// The stamp sends each claimed recording to the back of the line, so recordings that stay
-/// unsettled cannot crowd out the rest, and concurrent callers claim different recordings.
+/// unsettled cannot crowd out the rest. The rows are picked under `FOR UPDATE SKIP LOCKED`
+/// and checked again as they are stamped, so concurrent callers claim different recordings.
 /// A claim with no bot is left to `fail_abandoned_claims`, which the next start runs.
 pub async fn claim_stalled(
     db: &DatabaseConnection,
     unchanged_since: DateTimeWithTimeZone,
     limit: u64,
 ) -> Result<Vec<Model>, Error> {
-    let stalled = Entity::find()
+    let stalled = Condition::all()
+        .add(Column::BotId.is_not_null())
+        .add(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
+        .add(Column::UpdatedAt.lt(unchanged_since));
+    let first = Entity::find()
         .select_only()
         .column(Column::Id)
-        .filter(Column::BotId.is_not_null())
-        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
-        .filter(Column::UpdatedAt.lt(unchanged_since))
+        .filter(stalled.clone())
         .order_by(Column::UpdatedAt, Order::Asc)
         .limit(limit)
+        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
         .into_query();
 
     Ok(Entity::update_many()
@@ -233,8 +240,8 @@ pub async fn claim_stalled(
             Column::UpdatedAt,
             Expr::value(DateTimeWithTimeZone::from(chrono::Utc::now())),
         )
-        .filter(Column::Id.in_subquery(stalled))
-        .filter(Column::Status.is_not_in(TERMINAL_RECORDING_STATUSES.iter().cloned()))
+        .filter(Column::Id.in_subquery(first))
+        .filter(stalled)
         .exec_with_returning(db)
         .await?)
 }
@@ -274,7 +281,8 @@ pub async fn find_by_bot_id(db: &DatabaseConnection, bot_id: &str) -> Result<Opt
 /// the same transaction as the status flip means a `Completed` row can never end up
 /// with `NULL` timestamps due to a partial-failure window.
 ///
-/// `ended_at` is the time the provider says the call ended, used when the row has none.
+/// `ended_at` is when the provider says the call ended; it replaces the end time recorded
+/// when the bot's last webhook arrived, and the duration is derived again from it.
 pub async fn try_claim_completed(
     db: &DatabaseConnection,
     id: Id,
@@ -292,10 +300,14 @@ pub async fn try_claim_completed(
             };
 
             let now: DateTimeWithTimeZone = chrono::Utc::now().into();
-            let new_ended_at = model.ended_at.or(ended_at).or(Some(now));
-            let new_duration_seconds = model
-                .duration_seconds
-                .or_else(|| derive_duration_seconds(model.started_at, new_ended_at));
+            let new_ended_at = ended_at.or(model.ended_at).or(Some(now));
+            let new_duration_seconds = match ended_at {
+                Some(_) => derive_duration_seconds(model.started_at, new_ended_at)
+                    .or(model.duration_seconds),
+                None => model
+                    .duration_seconds
+                    .or_else(|| derive_duration_seconds(model.started_at, new_ended_at)),
+            };
 
             ActiveModel {
                 status: Set(MeetingRecordingStatus::Completed),
@@ -766,6 +778,62 @@ mod tests {
         assert!(
             (299..=301).contains(&duration),
             "expected ~300s, got {duration}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn try_claim_completed_takes_the_providers_end_time_and_derives_the_duration_from_it(
+    ) -> Result<(), Error> {
+        let now = chrono::Utc::now();
+        let provider_end: DateTimeWithTimeZone = (now - chrono::Duration::minutes(10)).into();
+        let mut existing = test_model_with_status(MeetingRecordingStatus::Processing);
+        existing.started_at = Some((now - chrono::Duration::minutes(30)).into());
+        // Stamped when bot.done arrived, after the call really ended.
+        existing.ended_at = Some((now - chrono::Duration::minutes(1)).into());
+        existing.duration_seconds = Some(29 * 60);
+        let id = existing.id;
+
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results(vec![vec![existing.clone()]])
+            .append_query_results(vec![vec![existing]])
+            .into_connection();
+
+        try_claim_completed(&db, id, Some(provider_end)).await?;
+
+        let log = db.into_transaction_log();
+        let update = log
+            .iter()
+            .flat_map(|t| t.statements())
+            .find(|s| s.sql.starts_with("UPDATE"))
+            .expect("an UPDATE");
+        let idx = bind_index_for_column(&update.sql, "ended_at");
+        assert_eq!(
+            update.values.as_ref().expect("binds").0[idx],
+            Value::ChronoDateTimeWithTimeZone(Some(provider_end))
+        );
+        assert_eq!(duration_seconds_bind_in_update(&log), Some(20 * 60));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn claim_stalled_skips_rows_another_claim_holds_and_rechecks_them_as_it_stamps(
+    ) -> Result<(), Error> {
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results(vec![Vec::<Model>::new()])
+            .into_connection();
+
+        claim_stalled(&db, chrono::Utc::now().into(), 25).await?;
+
+        let log = db.into_transaction_log();
+        let sql = &log[0].statements()[0].sql;
+        let (pick, stamp) = sql
+            .split_once("FOR UPDATE SKIP LOCKED)")
+            .unwrap_or_else(|| panic!("rows are picked under SKIP LOCKED: {sql}"));
+        assert!(pick.contains(r#""updated_at" <"#), "{pick}");
+        assert!(
+            stamp.contains(r#""updated_at" <"#),
+            "the stamp checks the cutoff again: {stamp}"
         );
         Ok(())
     }

@@ -384,8 +384,7 @@ impl Settler {
                 .map(|_| ())
             }
             Verdict::NothingRecorded(reason) => {
-                let ended_at = left_at.unwrap_or_else(|| chrono::Utc::now().into());
-                if recording_api::fail_unless_ended(db, recording.id, reason.clone(), ended_at)
+                if recording_api::fail_unless_ended(db, recording.id, reason.clone(), left_at)
                     .await?
                     .is_some()
                 {
