@@ -314,8 +314,9 @@ pub async fn index(
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRequest {
-    /// The `updated_at` of the action version the caller was shown, echoed exactly as the
-    /// server sent it. A later version stays unreviewed.
+    /// The `updated_at` of the action version the caller was shown, echoed as the server sent
+    /// it. A later version stays unreviewed. Values carry microseconds; one cut to milliseconds
+    /// is taken as the version stored in that millisecond.
     pub updated_at: DateTime<FixedOffset>,
 }
 

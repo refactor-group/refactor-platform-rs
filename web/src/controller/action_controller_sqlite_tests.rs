@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 use domain::status::Status;
 use domain::test_utils::sqlite::read_back::{
     action_assignees, action_review_markers, action_state, session_content,
@@ -781,6 +781,20 @@ async fn a_review_covers_only_the_version_the_reviewer_was_shown() {
         assert!(
             instant(&coach_view["viewer_last_reviewed_at"]) < instant(&coach_view["updated_at"]),
             "the edit the coach was not shown stays unreviewed: {coach_view}"
+        );
+
+        let to_millis = instant(&current).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let millis = review(
+            &mut app,
+            Caller::Coach,
+            a2,
+            Some(json!({ "updated_at": to_millis })),
+        )
+        .await;
+        assert_eq!(
+            instant(&millis["last_reviewed_at"]),
+            instant(&current),
+            "a version cut to milliseconds names the current one: {millis}"
         );
 
         let fresh = review(

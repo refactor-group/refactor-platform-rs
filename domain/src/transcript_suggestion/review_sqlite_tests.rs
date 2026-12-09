@@ -426,7 +426,7 @@ async fn accept_creates_exactly_one_action_owned_by_the_accepting_user() {
         let rows = session_actions(&f).await;
         assert_eq!(rows.len(), 1);
         let action = &rows[0];
-        assert_eq!(action.id, created.action.id);
+        assert_eq!(action.id, created.action.action.id);
         assert_eq!(action.body.as_deref(), Some("Send the org chart"));
         assert_eq!(action.due_by, Some(due(3)));
         assert_eq!(action.user_id, f.coachee.id);
@@ -993,12 +993,12 @@ async fn accept_with_edits_trims_the_body_and_drops_a_repeated_assignee() {
         .expect("the edited accept succeeds");
 
         assert_eq!(
-            created.action.body.as_deref(),
+            created.action.action.body.as_deref(),
             Some("Send the full org chart")
         );
-        assert_eq!(created.action.due_by, Some(due(4)));
-        assert_eq!(created.action.coaching_session_id, f.session.id);
-        let mut assignees = assignees_of(&f, created.action.id).await;
+        assert_eq!(created.action.action.due_by, Some(due(4)));
+        assert_eq!(created.action.action.coaching_session_id, f.session.id);
+        let mut assignees = assignees_of(&f, created.action.action.id).await;
         assignees.sort();
         let mut expected = vec![f.coachee.id, f.coach.id];
         expected.sort();
@@ -1511,7 +1511,7 @@ async fn a_suggestion_that_already_created_an_action_cannot_be_accepted_again() 
         assert_eq!(session_actions(&f).await.len(), 1);
         let stored = reread(&f, s.id).await;
         assert_eq!(stored.status, Status::Pending);
-        assert_eq!(stored.created_entity_id, Some(first.action.id));
+        assert_eq!(stored.created_entity_id, Some(first.action.action.id));
     })
     .await;
 }
@@ -1550,7 +1550,7 @@ async fn dismissing_and_restoring_does_not_clear_the_created_action_guard() {
             .expect("the restore succeeds");
         assert_eq!(
             reread(&f, s.id).await.created_entity_id,
-            Some(first.action.id)
+            Some(first.action.action.id)
         );
 
         let refused = accept_action(

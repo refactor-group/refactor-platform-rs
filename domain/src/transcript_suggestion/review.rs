@@ -18,7 +18,7 @@ use super::{
     find_by_session, transition, validation, ActionProposal, Actions, CreatedEntityType, Model,
     People, Status, Suggestible, Target,
 };
-use crate::action::{self, ActionWithAssignees};
+use crate::action::{self, ActionForViewer, ActionWithAssignees};
 use crate::agreement;
 use crate::coaching_relationship::{self, ensure_assignees_are_members};
 use crate::coaching_relationship_kind::Seat;
@@ -134,12 +134,13 @@ pub enum AcceptAs {
     Agreement(AgreementEdits),
 }
 
-/// The entity accepting a suggestion created, tagged by `type`.
+/// The entity accepting a suggestion created, tagged by `type`. An action carries the accepting
+/// user's review marker, as every other action write does.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[schema(as = domain::transcript_suggestion::review::Accepted)]
 pub enum Accepted {
-    Action(ActionWithAssignees),
+    Action(ActionForViewer),
     Agreement(agreements::Model),
 }
 
@@ -419,7 +420,7 @@ pub async fn accept_action(
     suggestion: Model,
     edits: Option<ActionEdits>,
     now: DateTime<Utc>,
-) -> Result<ActionWithAssignees, Error> {
+) -> Result<ActionForViewer, Error> {
     let stored = read_proposal(&suggestion)?;
     let requested = edits.as_ref().map(|e| e.assignee_ids.as_slice());
     let (session, relationship) = authorize(db, user, &suggestion, &stored, requested).await?;
@@ -464,7 +465,7 @@ pub async fn accept_action(
     .await;
     let (created, txn) =
         unless_cancelled_in(db, suggestion.coaching_session_id, created, txn).await?;
-    entity_api::action_review::mark_written(&txn, user.id, &created.action).await?;
+    let marker = entity_api::action_review::mark_written(&txn, user.id, &created.action).await?;
     let txn = mark_accepted(
         txn,
         suggestion.id,
@@ -485,7 +486,10 @@ pub async fn accept_action(
 
     action::publish_action_changed(db, publisher, &created, true).await;
     notify::<Actions>(db, publisher, suggestion.coaching_session_id).await;
-    Ok(created)
+    Ok(ActionForViewer {
+        action: created,
+        viewer_last_reviewed_at: Some(marker),
+    })
 }
 
 /// Creates an agreement from the suggestion's text, or `edits`' body, and marks the suggestion

@@ -167,7 +167,7 @@ pub async fn start_scan(
     ),
     request_body(content = Option<domain::transcript_suggestion::review::AcceptAs>, description = "What to create, with edits; absent to accept as stored"),
     responses(
-        (status = 201, description = "Action or Agreement created: `type` is `action` or `agreement`", body = domain::transcript_suggestion::review::Accepted),
+        (status = 201, description = "Action or Agreement created: `type` is `action` or `agreement`. An action carries the caller's `viewer_last_reviewed_at`, equal to its `updated_at`", body = domain::transcript_suggestion::review::Accepted),
         (status = 400, description = "Malformed body: unparseable, `as` missing or not `action` or `agreement`, or a field the chosen kind does not take"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller may not act on this suggestion: a coachee in a coaching relationship, on a suggestion assigned only to the coach, or (as an Action) adding or removing the coach"),

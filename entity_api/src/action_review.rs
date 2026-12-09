@@ -30,10 +30,9 @@ pub struct MarkReviewed {
 
 /// Marks action `action_id` reviewed by `user_id` up to the version they were shown.
 ///
-/// `seen` is that version's `updated_at`. A later version stays unreviewed, so the marker
-/// becomes the earlier of `seen` and the action's current `updated_at`; without `seen` it
-/// becomes the current `updated_at`. The action's row is locked first, so a write to the
-/// action cannot land between reading its `updated_at` and moving the marker.
+/// `seen` is that version's `updated_at` (see [`version_shown`]); without it the marker becomes
+/// the current `updated_at`. The action's row is locked first, so a write to the action cannot
+/// land between reading its `updated_at` and moving the marker.
 pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     action_id: Id,
@@ -50,7 +49,9 @@ pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
                     source: None,
                     error_kind: EntityApiErrorKind::RecordNotFound,
                 })?;
-            let reviewed = seen.map_or(action.updated_at, |seen| seen.min(action.updated_at));
+            let reviewed = seen.map_or(action.updated_at, |seen| {
+                version_shown(seen, action.updated_at)
+            });
             advance(txn, user_id, action_id, reviewed).await
         })
     })
@@ -59,6 +60,21 @@ pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
         TransactionError::Connection(db_err) => db_err.into(),
         TransactionError::Transaction(err) => err,
     })
+}
+
+/// The version a reviewer was shown, given the `updated_at` they sent and the action's current one.
+///
+/// A later version stays unreviewed, so it is the earlier of the two. A `seen` in the same
+/// millisecond as `current` names the current version: stored values carry microseconds, and a
+/// client that keeps only milliseconds would otherwise never mark the action reviewed.
+fn version_shown(
+    seen: DateTimeWithTimeZone,
+    current: DateTimeWithTimeZone,
+) -> DateTimeWithTimeZone {
+    match seen.timestamp_millis() == current.timestamp_millis() {
+        true => current,
+        false => seen.min(current),
+    }
 }
 
 /// Marks `action` reviewed by `user_id`, who just wrote it, and returns their marker.
@@ -136,6 +152,17 @@ async fn markers(
         .collect())
 }
 
+/// `action` with `markers`' entry for it.
+fn with_marker(
+    action: ActionWithAssignees,
+    markers: &HashMap<Id, DateTimeWithTimeZone>,
+) -> ActionForViewer {
+    ActionForViewer {
+        viewer_last_reviewed_at: markers.get(&action.action.id).copied(),
+        action,
+    }
+}
+
 /// Pairs each action with `markers`' entry for it.
 fn paired(
     actions: Vec<ActionWithAssignees>,
@@ -143,10 +170,7 @@ fn paired(
 ) -> Vec<ActionForViewer> {
     actions
         .into_iter()
-        .map(|action| ActionForViewer {
-            viewer_last_reviewed_at: markers.get(&action.action.id).copied(),
-            action,
-        })
+        .map(|action| with_marker(action, markers))
         .collect()
 }
 
@@ -167,14 +191,8 @@ pub async fn one_for_viewer(
     viewer_id: Id,
     action: ActionWithAssignees,
 ) -> Result<ActionForViewer, Error> {
-    let viewer_last_reviewed_at = action_reviews::Entity::find_by_id((viewer_id, action.action.id))
-        .one(db)
-        .await?
-        .map(|review| review.last_reviewed_at);
-    Ok(ActionForViewer {
-        action,
-        viewer_last_reviewed_at,
-    })
+    let markers = markers(db, viewer_id, vec![action.action.id]).await?;
+    Ok(with_marker(action, &markers))
 }
 
 /// [`for_viewer`] over actions grouped by key, in one query for every group.

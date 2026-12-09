@@ -240,8 +240,13 @@ fn accept_as_reads_the_kind_from_as_and_refuses_a_missing_tag_or_a_stray_field()
 fn accepted_is_tagged_by_type_beside_the_entitys_fields() {
     let stored = stored_with_body("Meet weekly");
 
-    let action = serde_json::to_value(Accepted::Action(stored.action.clone())).expect("serializes");
+    let action = serde_json::to_value(Accepted::Action(ActionForViewer {
+        action: stored.action.clone(),
+        viewer_last_reviewed_at: None,
+    }))
+    .expect("serializes");
     assert_eq!(action["type"], "action");
+    assert_eq!(action["viewer_last_reviewed_at"], serde_json::Value::Null);
     assert_eq!(action["body"], "Meet weekly");
     assert_eq!(
         action["assignee_ids"],

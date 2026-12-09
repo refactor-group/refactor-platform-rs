@@ -175,6 +175,11 @@ async fn a_coach_accepts_a_coach_only_suggestion() {
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["status_code"], 201);
         assert_eq!(reply.body["data"]["type"], "action");
+        assert_eq!(
+            reply.body["data"]["viewer_last_reviewed_at"], reply.body["data"]["updated_at"],
+            "{}",
+            reply.body
+        );
         let action = created_id(&reply);
         assert!(!before.contains(&action));
         assert!(session_content(app.db(), s1).await.contains(&action));

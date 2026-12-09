@@ -187,7 +187,6 @@ pub async fn session_content(db: &DatabaseConnection, session_id: Id) -> BTreeSe
     agreements.chain(actions).collect()
 }
 
-/// The action's assignees, or `None` when there is no such action.
 /// Each user's review marker on the action, by user, as stored.
 pub async fn action_review_markers(db: &DatabaseConnection, action_id: Id) -> BTreeMap<Id, String> {
     action_reviews::Entity::find()
@@ -200,6 +199,7 @@ pub async fn action_review_markers(db: &DatabaseConnection, action_id: Id) -> BT
         .collect()
 }
 
+/// The action's assignees, or `None` when there is no such action.
 pub async fn action_assignees(db: &DatabaseConnection, action_id: Id) -> Option<BTreeSet<Id>> {
     actions::Entity::find_by_id(action_id)
         .one(db)
