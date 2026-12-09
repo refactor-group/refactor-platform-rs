@@ -58,3 +58,19 @@ async fn mark_reviewed_reads_the_action_under_a_row_lock_before_writing_the_mark
         "{write}"
     );
 }
+
+fn at(text: &str) -> DateTimeWithTimeZone {
+    DateTimeWithTimeZone::parse_from_rfc3339(text).expect("a valid RFC 3339 timestamp")
+}
+
+#[test]
+fn a_full_precision_version_does_not_cover_a_later_one_in_the_same_millisecond() {
+    let shown = at("2026-12-09T12:00:00.123400Z");
+    let current = at("2026-12-09T12:00:00.123900Z");
+
+    assert_eq!(version_shown(shown, current), shown);
+    assert_eq!(
+        version_shown(at("2026-12-09T12:00:00.123Z"), current),
+        current
+    );
+}

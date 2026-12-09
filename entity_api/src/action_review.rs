@@ -64,14 +64,16 @@ pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
 
 /// The version a reviewer was shown, given the `updated_at` they sent and the action's current one.
 ///
-/// A later version stays unreviewed, so it is the earlier of the two. A `seen` in the same
-/// millisecond as `current` names the current version: stored values carry microseconds, and a
-/// client that keeps only milliseconds would otherwise never mark the action reviewed.
+/// A later version stays unreviewed, so it is the earlier of the two. A `seen` cut to
+/// milliseconds, in the same millisecond as `current`, names the current version: stored values
+/// carry microseconds, and a client that keeps only milliseconds would otherwise never mark the
+/// action reviewed.
 fn version_shown(
     seen: DateTimeWithTimeZone,
     current: DateTimeWithTimeZone,
 ) -> DateTimeWithTimeZone {
-    match seen.timestamp_millis() == current.timestamp_millis() {
+    let cut_to_millis = seen.timestamp_subsec_micros().is_multiple_of(1000);
+    match cut_to_millis && seen.timestamp_millis() == current.timestamp_millis() {
         true => current,
         false => seen.min(current),
     }
