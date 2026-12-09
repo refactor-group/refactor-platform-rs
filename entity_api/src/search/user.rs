@@ -17,7 +17,7 @@ use super::name_match::{NameQuery, EXACT, NAME_PREFIX, OTHER_PREFIX, WHOLE_PREFI
 use super::{page, Core, Hit, HitType, PageColumns, Request, UserHit};
 use crate::error::Error;
 use entity::users::{Column, Entity};
-use entity::{user_roles, Id};
+use entity::{user_roles, users, Id};
 
 const EMAIL: &str = r#""users"."email""#;
 // Trimmed like `users::Model::full_name`, so a blank part leaves no stray space.
@@ -186,14 +186,13 @@ async fn organization_ids(
         .collect())
 }
 
-/// The display name, else first and last name, else the email: never empty.
+/// Named as [`users::preferred_name`] names the user everywhere else: never empty.
 fn title(r: &Row) -> String {
-    let full_name = format!("{} {}", r.first_name.trim(), r.last_name.trim());
-    r.display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .or_else(|| Some(full_name.trim().to_string()).filter(|name| !name.is_empty()))
-        .unwrap_or_else(|| r.email.clone())
+    users::preferred_name(
+        r.display_name.as_deref(),
+        &r.first_name,
+        &r.last_name,
+        &r.email,
+    )
+    .into_owned()
 }
