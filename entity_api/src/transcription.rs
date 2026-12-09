@@ -88,6 +88,17 @@ pub async fn find_by_id(db: &DatabaseConnection, id: Id) -> Result<Option<Model>
     Ok(Entity::find_by_id(id).one(db).await?)
 }
 
+/// Finds the transcription of a meeting recording; a recording has at most one.
+pub async fn find_by_meeting_recording_id(
+    db: &DatabaseConnection,
+    meeting_recording_id: Id,
+) -> Result<Option<Model>, Error> {
+    Ok(Entity::find()
+        .filter(Column::MeetingRecordingId.eq(meeting_recording_id))
+        .one(db)
+        .await?)
+}
+
 /// Finds a transcription by Recall.ai transcript ID — used by webhook handlers
 pub async fn find_by_external_id(
     db: &DatabaseConnection,

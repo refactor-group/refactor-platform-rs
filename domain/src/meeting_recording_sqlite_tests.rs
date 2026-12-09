@@ -12,6 +12,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, Query
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::test_utils::sqlite::read_back::meeting_recording;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_coaching_session, seed_meeting_recording,
     seed_membership, seed_user, within_time_limit,
@@ -605,4 +606,76 @@ async fn stopping_a_completed_recording_leaves_it_alone() {
     assert_eq!(row.status, MeetingRecordingStatus::Completed);
     assert!(bot.stopped().is_empty());
     assert!(recorder.0.lock().expect("the lock is free").is_empty());
+}
+
+#[tokio::test]
+async fn a_status_update_does_not_overwrite_a_recording_that_already_ended() {
+    within_time_limit(async {
+        let (db, session_id) = session_db().await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Completed,
+            Some("bot-done"),
+            TimeDelta::zero(),
+        )
+        .await;
+
+        let updated = update_status(
+            &db,
+            id,
+            MeetingRecordingStatus::Processing,
+            RecordingArtifacts::default(),
+        )
+        .await
+        .expect("the update runs");
+
+        assert!(updated.is_none(), "an ended recording is not updated");
+        assert_eq!(
+            meeting_recording(&db, id).await.status,
+            MeetingRecordingStatus::Completed
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failing_a_completion_touches_only_a_completed_recording() {
+    within_time_limit(async {
+        let (db, session_id) = session_db().await;
+        let completed = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Completed,
+            Some("bot-done"),
+            TimeDelta::zero(),
+        )
+        .await;
+        let cancelled = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Cancelled,
+            Some("bot-stopped"),
+            TimeDelta::zero(),
+        )
+        .await;
+
+        let failed = [
+            fail_completed(&db, completed, "start failed".to_string()).await,
+            fail_completed(&db, cancelled, "start failed".to_string()).await,
+        ]
+        .map(|result| result.expect("the update runs"));
+
+        assert_eq!(failed, [true, false], "only the completed recording failed");
+
+        assert_eq!(
+            meeting_recording(&db, completed).await.status,
+            MeetingRecordingStatus::Failed
+        );
+        assert_eq!(
+            meeting_recording(&db, cancelled).await.status,
+            MeetingRecordingStatus::Cancelled
+        );
+    })
+    .await;
 }

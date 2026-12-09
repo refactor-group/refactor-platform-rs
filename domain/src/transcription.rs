@@ -60,13 +60,25 @@ pub struct WithSpeakers {
 /// Triggers async transcription for the given recording and persists the `transcriptions` row.
 ///
 /// Called after `recording.done` webhook. `recall_recording_id` is the recording UUID
-/// used for all subsequent transcript API calls.
+/// used for all subsequent transcript API calls. A recording that already has a transcription
+/// gets that one back, so a later start creates (and bills) no second transcript. Concurrent
+/// starts are kept apart by the caller's `try_claim_completed`, not by this check.
 pub async fn start(
     db: &DatabaseConnection,
     provider: Option<&dyn transcription_trait::Provider>,
     recording: &RecordingModel,
     recall_recording_id: &str,
 ) -> Result<Model, Error> {
+    if let Some(existing) =
+        transcription_api::find_by_meeting_recording_id(db, recording.id).await?
+    {
+        info!(
+            "Recording {} already has transcription {}; not starting another",
+            recording.id, existing.id
+        );
+        return Ok(existing);
+    }
+
     let provider = provider.ok_or_else(|| {
         warn!("Transcription provider not configured");
         Error {

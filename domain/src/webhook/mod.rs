@@ -1,4 +1,3 @@
-pub mod bot_fatal;
 pub mod bot_status;
 pub mod recording_done;
 pub mod recording_failed;
@@ -235,10 +234,6 @@ pub async fn dispatch(
             }
             Ok(())
         }
-        Event::BotFatal {
-            bot_id,
-            error_message,
-        } => bot_fatal::handle(db, event_publisher, &bot_id, error_message).await,
         Event::RecordingDone {
             bot_id,
             recall_recording_id,
@@ -254,7 +249,11 @@ pub async fn dispatch(
             )
             .await
         }
-        Event::RecordingFailed {
+        Event::BotFatal {
+            bot_id,
+            error_message,
+        }
+        | Event::RecordingFailed {
             bot_id,
             error_message,
         } => recording_failed::handle(db, event_publisher, &bot_id, error_message).await,
