@@ -30,8 +30,9 @@ pub struct MarkReviewed {
 
 /// Marks action `action_id` reviewed by `user_id` up to the version they were shown.
 ///
-/// `seen` is that version's `updated_at` (see [`version_shown`]); without it the marker becomes
-/// the current `updated_at`. The action's row is locked first, so a write to the action cannot
+/// `seen` is that version's `updated_at`, sent back exactly; the marker moves to the earlier of it
+/// and the current `updated_at`, so a later version stays unreviewed. Without it the marker
+/// becomes the current `updated_at`. The action's row is locked first, so a write to the action cannot
 /// land between reading its `updated_at` and moving the marker.
 pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
     db: &C,
@@ -49,9 +50,7 @@ pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
                     source: None,
                     error_kind: EntityApiErrorKind::RecordNotFound,
                 })?;
-            let reviewed = seen.map_or(action.updated_at, |seen| {
-                version_shown(seen, action.updated_at)
-            });
+            let reviewed = seen.map_or(action.updated_at, |seen| seen.min(action.updated_at));
             advance(txn, user_id, action_id, reviewed).await
         })
     })
@@ -60,23 +59,6 @@ pub async fn mark_reviewed<C: ConnectionTrait + TransactionTrait>(
         TransactionError::Connection(db_err) => db_err.into(),
         TransactionError::Transaction(err) => err,
     })
-}
-
-/// The version a reviewer was shown, given the `updated_at` they sent and the action's current one.
-///
-/// A later version stays unreviewed, so it is the earlier of the two. A `seen` cut to
-/// milliseconds, in the same millisecond as `current`, names the current version: stored values
-/// carry microseconds, and a client that keeps only milliseconds would otherwise never mark the
-/// action reviewed.
-fn version_shown(
-    seen: DateTimeWithTimeZone,
-    current: DateTimeWithTimeZone,
-) -> DateTimeWithTimeZone {
-    let cut_to_millis = seen.timestamp_subsec_micros().is_multiple_of(1000);
-    match cut_to_millis && seen.timestamp_millis() == current.timestamp_millis() {
-        true => current,
-        false => seen.min(current),
-    }
 }
 
 /// Marks `action` reviewed by `user_id`, who just wrote it, and returns their marker.
