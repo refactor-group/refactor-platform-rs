@@ -3,8 +3,8 @@ use password_auth::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 pub use entity::{
-    actions, actions_users, agreements, audit_events, cancelled_coaching_sessions, coachees,
-    coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
+    action_reviews, actions, actions_users, agreements, audit_events, cancelled_coaching_sessions,
+    coachees, coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
     coaching_session_notices, coaching_session_pending_invites,
     coaching_session_pending_reschedules, coaching_session_suggested_actions_emails,
     coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
@@ -16,6 +16,7 @@ pub use entity::{
 };
 
 pub mod action;
+pub mod action_review;
 pub mod actions_user;
 pub mod actor;
 mod advisory_lock;

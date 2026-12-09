@@ -29,6 +29,20 @@ pub struct ActionWithAssignees {
     pub assignee_ids: Vec<Id>,
 }
 
+/// An action as one user reads it: the action, plus that user's review marker.
+///
+/// Built only for HTTP responses to that user. Event payloads, which reach every participant,
+/// carry [`ActionWithAssignees`] without the marker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ActionForViewer {
+    #[serde(flatten)]
+    pub action: ActionWithAssignees,
+    /// The `updated_at` of the newest version of this action the requesting user has reviewed,
+    /// or null if they never reviewed it. The action is reviewed by them while this is at or
+    /// after `updated_at`. It is always the requesting user's own marker.
+    pub viewer_last_reviewed_at: Option<DateTimeWithTimeZone>,
+}
+
 impl ActionWithAssignees {
     /// Returns assignee IDs that are present in the current list
     /// but were not in `previous_ids` — i.e., the newly added assignees.
@@ -95,14 +109,14 @@ pub async fn update<C: ConnectionTrait + TransactionTrait>(
         due_by: Set(model.due_by),
         status_changed_at: status_changed_at(&action, &model.status),
         status: Set(model.status),
-        updated_at: Set(chrono::Utc::now().into()),
+        updated_at: Unchanged(action.updated_at),
         created_at: Unchanged(action.created_at),
     })
     .await
 }
 
-pub async fn update_status(
-    db: &DatabaseConnection,
+pub async fn update_status<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     id: Id,
     status: Status,
 ) -> Result<Model, Error> {
@@ -115,14 +129,23 @@ pub async fn update_status(
         body: Unchanged(action.body),
         due_by: Unchanged(action.due_by),
         status: Set(status),
-        updated_at: Set(chrono::Utc::now().into()),
+        updated_at: Unchanged(action.updated_at),
         created_at: Unchanged(action.created_at),
     })
     .await
 }
 
+/// The `updated_at` for a write to `action`: now, but always after its current `updated_at`,
+/// so each version of an action is newer than the last even if the clock steps back. A review
+/// marker compares versions by this value.
+fn next_updated_at(action: &Model) -> DateTimeWithTimeZone {
+    let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+    Ord::max(now, action.updated_at + chrono::Duration::microseconds(1))
+}
+
 /// Writes `changes` to an action read under a row lock, so a concurrent status change
-/// can't land between `status_changed_at`'s comparison and this write.
+/// can't land between `status_changed_at`'s comparison and this write. Sets `updated_at` by
+/// [`next_updated_at`].
 async fn update_locked<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     id: Id,
@@ -139,7 +162,14 @@ async fn update_locked<C: ConnectionTrait + TransactionTrait>(
             };
             debug!("Existing Action model to be Updated: {action:?}");
 
-            Ok(changes(action).update(txn).await?.try_into_model()?)
+            let updated_at = Set(next_updated_at(&action));
+            Ok(ActiveModel {
+                updated_at,
+                ..changes(action)
+            }
+            .update(txn)
+            .await?
+            .try_into_model()?)
         })
     })
     .await
@@ -820,6 +850,22 @@ mod tests {
             created_at: now.into(),
             updated_at: now.into(),
         }
+    }
+
+    // Review markers compare versions by `updated_at`, so a clock behind the stored value must
+    // still give the next version a later one.
+    #[test]
+    fn each_version_is_newer_than_the_last_even_when_the_clock_is_behind() {
+        let ahead = chrono::Utc::now() + chrono::Duration::hours(1);
+        let action = Model {
+            updated_at: ahead.into(),
+            ..action_with_status(Status::InProgress)
+        };
+
+        assert_eq!(
+            next_updated_at(&action),
+            action.updated_at + chrono::Duration::microseconds(1)
+        );
     }
 
     #[tokio::test]

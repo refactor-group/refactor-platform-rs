@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use domain::search::visibility_for;
-use domain::{action as ActionApi, QuerySort};
+use domain::{action as ActionApi, action_review as ActionReviewApi, QuerySort};
 use service::config::ApiVersion;
 
 use log::*;
@@ -36,7 +36,7 @@ use log::*;
         ("sort_order" = Option<String>, Query, description = "Sort order: 'asc' or 'desc'")
     ),
     responses(
-        (status = 200, description = "Successfully retrieved actions for user", body = [domain::action::ActionWithAssignees]),
+        (status = 200, description = "Successfully retrieved actions for user", body = [domain::action::ActionForViewer]),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "User not found"),
@@ -84,13 +84,11 @@ pub async fn index(
         sort_order,
     };
 
-    let actions = ActionApi::find_by_user(
-        app_state.db_conn_ref(),
-        &visibility_for(&user),
-        user_id,
-        query_params,
-    )
-    .await?;
+    let db = app_state.db_conn_ref();
+    let actions =
+        ActionApi::find_by_user(db, &visibility_for(&user), user_id, query_params).await?;
+    // The caller's markers, even when they read another user's actions.
+    let actions = ActionReviewApi::for_viewer(db, user.id, actions).await?;
 
     debug!("Found {} actions for user {user_id}", actions.len());
 

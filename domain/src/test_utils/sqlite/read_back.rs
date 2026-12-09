@@ -9,7 +9,7 @@ use entity::status::Status;
 use entity::topic_status::Status as TopicStatus;
 use entity::transcript_suggestion::Status as SuggestionStatus;
 use entity::{
-    actions, actions_users, agreements, audit_events, coaching_relationships,
+    action_reviews, actions, actions_users, agreements, audit_events, coaching_relationships,
     coaching_session_images, coaching_session_pending_invites, coaching_session_reminders,
     coaching_session_series, coaching_session_topics, coaching_session_views, coaching_sessions,
     coaching_sessions_goals, email_outbox, goals, meeting_recording, oauth_connections,
@@ -188,6 +188,18 @@ pub async fn session_content(db: &DatabaseConnection, session_id: Id) -> BTreeSe
 }
 
 /// The action's assignees, or `None` when there is no such action.
+/// Each user's review marker on the action, by user, as stored.
+pub async fn action_review_markers(db: &DatabaseConnection, action_id: Id) -> BTreeMap<Id, String> {
+    action_reviews::Entity::find()
+        .filter(action_reviews::Column::ActionId.eq(action_id))
+        .all(db)
+        .await
+        .expect("the review markers read")
+        .into_iter()
+        .map(|review| (review.user_id, review.last_reviewed_at.to_rfc3339()))
+        .collect()
+}
+
 pub async fn action_assignees(db: &DatabaseConnection, action_id: Id) -> Option<BTreeSet<Id>> {
     actions::Entity::find_by_id(action_id)
         .one(db)

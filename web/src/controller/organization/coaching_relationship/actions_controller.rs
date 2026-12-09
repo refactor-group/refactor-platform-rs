@@ -12,8 +12,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use domain::{
-    action as ActionApi, coaching_relationship as CoachingRelationshipApi, coaching_relationships,
-    Id,
+    action as ActionApi, action_review as ActionReviewApi,
+    coaching_relationship as CoachingRelationshipApi, coaching_relationships, Id,
 };
 use service::config::ApiVersion;
 
@@ -99,7 +99,7 @@ fn check_assignee_visibility(
         ("relationship_id" = Uuid, Path, description = "Coaching relationship id"),
     ),
     responses(
-        (status = 200, description = "Successfully retrieved actions for the coaching relationship"),
+        (status = 200, description = "Successfully retrieved actions for the coaching relationship", body = [domain::action::ActionForViewer]),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Coachee scoped `assignee` to coach or another user"),
         (status = 422, description = "`assignee=coach` or `assignee=coachee` on a colleague relationship, or `assignee=colleague` on a coaching one; `details.reason` is `assignee_scope_not_applicable`"),
@@ -138,12 +138,10 @@ pub async fn read(
         .map(|scope| ActionApi::assignee_user_id(&relationship, &scope, user.id))
         .transpose()?;
 
-    let actions = ActionApi::find_by_coaching_relationship(
-        app_state.db_conn_ref(),
-        relationship.id,
-        query_params,
-    )
-    .await?;
+    let db = app_state.db_conn_ref();
+    let actions =
+        ActionApi::find_by_coaching_relationship(db, relationship.id, query_params).await?;
+    let actions = ActionReviewApi::for_viewer(db, user.id, actions).await?;
 
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), actions)))
 }
@@ -162,7 +160,7 @@ pub async fn read(
         ("organization_id" = Uuid, Path, description = "Organization id"),
     ),
     responses(
-        (status = 200, description = "Successfully retrieved batch actions, as `actions_by_relationship` keyed by relationship id. With `assignee=coach` or `assignee=coachee`, colleague relationships are left out; with `assignee=colleague`, coaching relationships are left out and each colleague relationship lists the other colleague's actions"),
+        (status = 200, description = "Successfully retrieved batch actions, as `actions_by_relationship` keyed by relationship id, each list of `ActionForViewer`. With `assignee=coach` or `assignee=coachee`, colleague relationships are left out; with `assignee=colleague`, coaching relationships are left out and each colleague relationship lists the other colleague's actions"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Coachee scoped `assignee` to coach or another user"),
         (status = 500, description = "Internal Server Error"),
@@ -196,14 +194,17 @@ pub async fn index(
 
     check_batch_assignee_visibility(&relationships, user.id, assignee_scope.as_ref())?;
 
+    let db = app_state.db_conn_ref();
     let relationship_actions = ActionApi::find_by_user_relationships(
-        app_state.db_conn_ref(),
+        db,
         &relationships,
         query_params,
         assignee_scope,
         user.id,
     )
     .await?;
+    let relationship_actions =
+        ActionReviewApi::for_viewer_grouped(db, user.id, relationship_actions).await?;
 
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),

@@ -464,6 +464,7 @@ pub async fn accept_action(
     .await;
     let (created, txn) =
         unless_cancelled_in(db, suggestion.coaching_session_id, created, txn).await?;
+    entity_api::action_review::mark_written(&txn, user.id, &created.action).await?;
     let txn = mark_accepted(
         txn,
         suggestion.id,
