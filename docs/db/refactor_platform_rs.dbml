@@ -201,6 +201,19 @@ Table refactor_platform.actions_users {
   }
 }
 
+Table refactor_platform.action_reviews {
+  user_id uuid [not null, note: 'The user who reviewed']
+  action_id uuid [not null, note: 'The action reviewed']
+  last_reviewed_at timestamptz [not null, note: 'The updated_at of the newest action version the user has reviewed; only moves forward']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (user_id, action_id) [pk]
+    action_id [name: "action_reviews_action_id_idx"]
+  }
+}
+
 Table refactor_platform.magic_link_tokens {
   id uuid [primary key, default: `gen_random_uuid()`]
   user_id uuid [not null, note: 'The user this magic link token belongs to']
@@ -498,6 +511,10 @@ Ref: refactor_platform.actions_users.user_id > refactor_platform.users.id
 
 // magic_link_tokens relationships
 Ref: refactor_platform.magic_link_tokens.user_id > refactor_platform.users.id [delete: cascade]
+
+// action_reviews relationships
+Ref: refactor_platform.action_reviews.user_id > refactor_platform.users.id [delete: cascade]
+Ref: refactor_platform.action_reviews.action_id > refactor_platform.actions.id [delete: cascade]
 
 // user_notification_settings relationships
 Ref: refactor_platform.user_notification_settings.user_id - refactor_platform.users.id [delete: cascade]

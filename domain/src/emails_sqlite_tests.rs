@@ -1253,6 +1253,7 @@ async fn create_action(
         Some(assignees.to_vec()),
     )
     .await
+    .map(|created| created.action)
 }
 
 /// Creating an action writes each assignee's email with the create, coachee first, in their

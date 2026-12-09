@@ -9,18 +9,18 @@ use crate::goal;
 use crate::{users, Id};
 use entity_api::query::{IntoQueryFilterMap, QuerySort};
 use entity_api::status::Status;
-use entity_api::{actions, actions_user, query};
+use entity_api::{action_review, actions, actions_user, query};
 use log::*;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
-// Mutations that emit SSE (create_with_assignees, update_with_assignees, update_status,
-// delete_by_id) are wrapped below; the rest are direct re-exports.
+// Mutations that emit SSE and mark the writer's review (create_with_assignees,
+// update_with_assignees, update_status, delete_by_id) are wrapped below; the rest are direct
+// re-exports.
 pub use entity_api::action::{
-    create, find_by_coaching_relationship, find_by_coaching_session, find_by_id,
-    find_by_id_with_assignees, find_by_user, find_by_user_relationships, update,
-    ActionWithAssignees, AssigneeFilter, AssigneeScope, CallerVisibility, FindByRelationshipParams,
-    FindByUserParams, Scope,
+    find_by_coaching_relationship, find_by_coaching_session, find_by_id, find_by_id_with_assignees,
+    find_by_user, find_by_user_relationships, ActionForViewer, ActionWithAssignees, AssigneeFilter,
+    AssigneeScope, CallerVisibility, FindByRelationshipParams, FindByUserParams, Scope,
 };
 
 /// The user `scope` names in `relationship`, asked by `caller_id`. Refuses with a 422
@@ -135,9 +135,9 @@ pub(crate) async fn publish_action_changed(
     event_publisher.publish(event).await;
 }
 
-/// Creates an action in `relationship` (with optional assignees) owned by `assigner`, writes
-/// each assignee's assignment email in the same transaction, and publishes `ActionCreated` to
-/// both participants.
+/// Creates an action in `relationship` (with optional assignees) owned by `assigner`, marks it
+/// reviewed by `assigner` and writes each assignee's assignment email in the same transaction,
+/// and publishes `ActionCreated` to both participants.
 pub async fn create_with_assignees(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -146,7 +146,7 @@ pub async fn create_with_assignees(
     action_model: Model,
     assigner: &users::Model,
     assignee_ids: Option<Vec<Id>>,
-) -> Result<ActionWithAssignees, Error> {
+) -> Result<ActionForViewer, Error> {
     goal::ensure_in_relationship(db, action_model.goal_id, relationship.id).await?;
     let notice = AssignmentNotice::of(
         db,
@@ -164,6 +164,7 @@ pub async fn create_with_assignees(
             .await;
     let (action, txn) =
         coaching_session::unless_cancelled_in(db, coaching_session_id, created, txn).await?;
+    let marker = action_review::mark_written(&txn, assigner.id, &action.action).await?;
     AssignmentNotice::enqueue(
         notice.as_ref(),
         &txn,
@@ -175,7 +176,10 @@ pub async fn create_with_assignees(
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     publish_action_changed(db, event_publisher, &action, true).await;
-    Ok(action)
+    Ok(ActionForViewer {
+        action,
+        viewer_last_reviewed_at: Some(marker),
+    })
 }
 
 /// The relationship an updated action belongs to, and its new assignee list when it gets one.
@@ -185,8 +189,8 @@ pub struct Edit<'a> {
 }
 
 /// Updates an action of `edit`'s relationship, and its assignees when `edit` gives a list, as
-/// `assigner`; writes the assignment email of each assignee it adds in the same transaction,
-/// and publishes `ActionUpdated`.
+/// `assigner`; marks it reviewed by `assigner` and writes the assignment email of each assignee
+/// it adds in the same transaction, and publishes `ActionUpdated`.
 pub async fn update_with_assignees(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -195,7 +199,7 @@ pub async fn update_with_assignees(
     model: Model,
     assigner: &users::Model,
     edit: Edit<'_>,
-) -> Result<ActionWithAssignees, Error> {
+) -> Result<ActionForViewer, Error> {
     goal::ensure_in_relationship(db, model.goal_id, edit.relationship.id).await?;
     // Loaded for every requested assignee: who was added is known only under the row lock.
     let notice = match &edit.assignee_ids {
@@ -215,30 +219,41 @@ pub async fn update_with_assignees(
         coaching_relationship::ensure_assignees_are_members(&txn, edit.relationship, &added)
             .await?;
     }
+    let marker = action_review::mark_written(&txn, assigner.id, &action.action).await?;
     AssignmentNotice::enqueue(notice.as_ref(), &txn, &action.action, &added, assigner.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
 
     publish_action_changed(db, event_publisher, &action, false).await;
-    Ok(action)
+    Ok(ActionForViewer {
+        action,
+        viewer_last_reviewed_at: Some(marker),
+    })
 }
 
-/// Updates an action's status and publishes `ActionUpdated` (with assignees re-read for the payload).
+/// Updates an action's status as `user_id` and marks it reviewed by them in one transaction,
+/// then publishes `ActionUpdated`.
 pub async fn update_status(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     id: Id,
     status: Status,
-) -> Result<Model, Error> {
-    let action = entity_api::action::update_status(db, id, status).await?;
-    match entity_api::action::find_by_id_with_assignees(db, id).await {
-        Ok(with_assignees) => {
-            publish_action_changed(db, event_publisher, &with_assignees, false).await;
-        }
-        Err(e) => {
-            error!("action SSE: failed to re-read assignees for action {id} after status update; skipping ActionUpdated: {e:?}");
-        }
-    }
-    Ok(action)
+    user_id: Id,
+) -> Result<ActionForViewer, Error> {
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let action = entity_api::action::update_status(&txn, id, status).await?;
+    let marker = action_review::mark_written(&txn, user_id, &action).await?;
+    let assignee_ids = actions_user::find_user_ids_by_action_id(&txn, id).await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+
+    let action = ActionWithAssignees {
+        action,
+        assignee_ids,
+    };
+    publish_action_changed(db, event_publisher, &action, false).await;
+    Ok(ActionForViewer {
+        action,
+        viewer_last_reviewed_at: Some(marker),
+    })
 }
 
 /// Deletes an action and publishes `ActionDeleted`. Captures the session id before deletion.
@@ -354,11 +369,16 @@ mod tests {
         let action = action_model(session_id);
         let (publisher, events) = recording_publisher();
 
-        // create (INSERT RETURNING) → participant lookup (find_also_related) → membership filter.
-        // No assignee query (None).
+        // create (INSERT RETURNING) → review marker read → marker upsert → participant lookup
+        // (find_also_related) → membership filter. No assignee query (None).
         let (session, relationship) = session_with_relationship(session_id);
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![action.clone()]])
+            .append_query_results(vec![Vec::<entity::action_reviews::Model>::new()])
+            .append_exec_results(vec![MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
             .append_query_results(vec![vec![(session, relationship.clone())]])
             .append_query_results([both_participants_are_members(&relationship)])
             .into_connection();
@@ -421,6 +441,7 @@ mod tests {
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[action.clone()]])
             .append_query_results([[assignment]])
+            .append_query_results([Vec::<entity::action_reviews::Model>::new()])
             .append_query_results([[(session, relationship.clone())]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_exec_results((0..10).map(|_| MockExecResult {
@@ -477,19 +498,24 @@ mod tests {
         let action = action_model(session_id);
         let (publisher, events) = recording_publisher();
 
-        // update_status: find_by_id → UPDATE RETURNING → find_by_id_with_assignees (find_by_id +
-        // assignees query) → participant lookup → membership filter.
+        // update_status: locked find_by_id → UPDATE RETURNING → review marker read → marker
+        // upsert → assignees query → participant lookup → membership filter.
         let (session, relationship) = session_with_relationship(session_id);
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results(vec![vec![action.clone()]])
             .append_query_results(vec![vec![action.clone()]])
-            .append_query_results(vec![vec![action.clone()]])
+            .append_query_results(vec![Vec::<entity::action_reviews::Model>::new()])
+            .append_exec_results(vec![MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
             .append_query_results(vec![Vec::<entity::actions_users::Model>::new()])
             .append_query_results(vec![vec![(session, relationship.clone())]])
             .append_query_results([both_participants_are_members(&relationship)])
             .into_connection();
 
-        let result = update_status(&db, &publisher, action.id, Status::default()).await;
+        let result =
+            update_status(&db, &publisher, action.id, Status::default(), Id::new_v4()).await;
 
         assert!(result.is_ok());
         assert_one_action_event(&events.lock().unwrap(), session_id, false);

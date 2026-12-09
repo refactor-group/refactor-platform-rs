@@ -6,14 +6,15 @@
 //! How the routes behave once allowed is tested in `transcript_suggestion_controller_tests.rs`.
 //! `web/src/test_utils/README.md` describes the people and the database.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
 use domain::test_utils::sqlite::fixture::{
     seed_content_free_session, seed_unscanned_transcription,
 };
 use domain::test_utils::sqlite::read_back::{
-    action_assignees, session_content, suggestion_outcome, transcription_scanned,
+    action_assignees, action_review_markers, session_content, suggestion_outcome,
+    transcription_scanned,
 };
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::transcript_suggestion::Status;
@@ -174,6 +175,11 @@ async fn a_coach_accepts_a_coach_only_suggestion() {
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["status_code"], 201);
         assert_eq!(reply.body["data"]["type"], "action");
+        assert_eq!(
+            reply.body["data"]["viewer_last_reviewed_at"], reply.body["data"]["updated_at"],
+            "{}",
+            reply.body
+        );
         let action = created_id(&reply);
         assert!(!before.contains(&action));
         assert!(session_content(app.db(), s1).await.contains(&action));
@@ -181,6 +187,14 @@ async fn a_coach_accepts_a_coach_only_suggestion() {
         assert_eq!(
             suggestion_outcome(app.db(), sg1).await,
             (Status::Accepted, Some(action))
+        );
+        let updated_at = reply.body["data"]["updated_at"]
+            .as_str()
+            .map(|at| chrono::DateTime::parse_from_rfc3339(at).map(|at| at.to_rfc3339()));
+        assert_eq!(
+            action_review_markers(app.db(), action).await,
+            BTreeMap::from([(coach, updated_at.expect("updated_at").expect("RFC 3339"))]),
+            "the accepting coach has reviewed the action they created"
         );
     })
     .await;

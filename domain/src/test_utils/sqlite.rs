@@ -13,9 +13,9 @@ use entity::roles::Role;
 use entity::status::Status;
 use entity::transcription::TranscriptionStatus;
 use entity::{
-    actions, actions_users, agreements, audit_events, cancelled_coaching_session_series,
-    cancelled_coaching_sessions, coaching_relationships, coaching_session_images,
-    coaching_session_notices, coaching_session_pending_invites,
+    action_reviews, actions, actions_users, agreements, audit_events,
+    cancelled_coaching_session_series, cancelled_coaching_sessions, coaching_relationships,
+    coaching_session_images, coaching_session_notices, coaching_session_pending_invites,
     coaching_session_pending_reschedules, coaching_session_reminders, coaching_session_series,
     coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
     coaching_sessions, coaching_sessions_goals, cost_pricing_config, email_outbox, goals,
@@ -79,6 +79,7 @@ pub async fn database() -> DatabaseConnection {
 
     // Every entity except `coaches` and `coachees`, which are narrower views of `users`.
     db.get_schema_builder()
+        .register(action_reviews::Entity)
         .register(actions::Entity)
         .register(actions_users::Entity)
         .register(agreements::Entity)

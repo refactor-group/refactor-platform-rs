@@ -44,6 +44,7 @@ use utoipa_rapidoc::RapiDoc;
             action_controller::index,
             action_controller::read,
             action_controller::update_status,
+            action_controller::review,
             action_controller::delete,
             agreement_controller::create,
             agreement_controller::update,
@@ -157,6 +158,7 @@ use utoipa_rapidoc::RapiDoc;
         components(
             schemas(
                 crate::controller::action_controller::ActionRequest,
+                crate::controller::action_controller::ReviewRequest,
                 crate::controller::coaching_session::meeting_recording_controller::StartRecordingParams,
                 crate::controller::coaching_session_controller::SessionWithOrganization,
                 crate::controller::coaching_session_series_controller::SeriesWithSessions,
@@ -193,6 +195,8 @@ use utoipa_rapidoc::RapiDoc;
                 crate::params::user::goal::SortField,
                 crate::params::user::notification_settings::UpdateParams,
                 domain::action::ActionWithAssignees,
+                domain::action::ActionForViewer,
+                domain::action_review::MarkReviewed,
                 domain::actions::Model,
                 domain::agreements::Model,
                 domain::coaching_relationship::Capabilities,
@@ -336,6 +340,7 @@ fn action_routes(app_state: AppState) -> Router {
         .route("/actions/:id", put(action_controller::update))
         .route("/actions/:id", get(action_controller::read))
         .route("/actions/:id/status", put(action_controller::update_status))
+        .route("/actions/:id/review", post(action_controller::review))
         .route("/actions/:id", delete(action_controller::delete))
         .route("/actions", get(action_controller::index))
         .route_layer(from_fn(require_auth))

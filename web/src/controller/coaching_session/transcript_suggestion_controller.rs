@@ -1,6 +1,4 @@
-use axum::async_trait;
-use axum::body::Bytes;
-use axum::extract::{FromRequest, Query, Request, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -8,14 +6,12 @@ use chrono::Utc;
 use domain::transcript_suggestion::review::{self, AcceptAs, Scan};
 use domain::transcript_suggestion::Status;
 use log::*;
-use serde::de::DeserializeOwned;
 use service::config::ApiVersion;
 
 use crate::controller::ApiResponse;
-use crate::error::WebErrorKind;
 use crate::extractors::{
     authenticated_user::AuthenticatedUser, coaching_session_access::CoachingSessionAccess,
-    compare_api_version::CompareApiVersion,
+    compare_api_version::CompareApiVersion, optional_json::OptionalJson,
     transcript_suggestion_access::TranscriptSuggestionAccess,
 };
 use crate::params::transcript_suggestion::{IndexParams, ScanParams};
@@ -171,7 +167,7 @@ pub async fn start_scan(
     ),
     request_body(content = Option<domain::transcript_suggestion::review::AcceptAs>, description = "What to create, with edits; absent to accept as stored"),
     responses(
-        (status = 201, description = "Action or Agreement created: `type` is `action` or `agreement`", body = domain::transcript_suggestion::review::Accepted),
+        (status = 201, description = "Action or Agreement created: `type` is `action` or `agreement`. An action carries the caller's `viewer_last_reviewed_at`, equal to its `updated_at`", body = domain::transcript_suggestion::review::Accepted),
         (status = 400, description = "Malformed body: unparseable, `as` missing or not `action` or `agreement`, or a field the chosen kind does not take"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller may not act on this suggestion: a coachee in a coaching relationship, on a suggestion assigned only to the coach, or (as an Action) adding or removing the coach"),
@@ -281,30 +277,6 @@ pub async fn restore(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// A JSON body that may be absent; an empty body is `None`, a malformed one is a 400.
-pub struct OptionalJson<T>(Option<T>);
-
-#[async_trait]
-impl<S, T> FromRequest<S> for OptionalJson<T>
-where
-    S: Send + Sync,
-    T: DeserializeOwned,
-{
-    type Rejection = Error;
-
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let bytes = Bytes::from_request(req, state)
-            .await
-            .map_err(|_| Error::Web(WebErrorKind::Input))?;
-        Some(bytes)
-            .filter(|b| !b.is_empty())
-            .map(|b| serde_json::from_slice(&b))
-            .transpose()
-            .map(OptionalJson)
-            .map_err(|_| Error::Web(WebErrorKind::Input))
-    }
 }
 
 /// Rejects any target but `action`; absent means `action`.
