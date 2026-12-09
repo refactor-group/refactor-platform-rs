@@ -104,6 +104,35 @@ pub async fn fail_pending_claim(
 /// when it had already ended. The row is locked while it is read and written, so a bot id
 /// stored concurrently lands either before (and is returned) or after (and finds it ended).
 pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Error> {
+    write_unless_ended(db, id, |model| {
+        let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+        let duration_seconds = model
+            .duration_seconds
+            .or_else(|| derive_duration_seconds(model.started_at, Some(now)));
+        ActiveModel {
+            status: Set(MeetingRecordingStatus::Cancelled),
+            ended_at: Set(Some(now)),
+            duration_seconds: Set(duration_seconds),
+            updated_at: Set(now),
+            ..model.into_active_model()
+        }
+    })
+    .await
+}
+
+/// Locks the recording and, unless it is missing or has already ended, writes what `write`
+/// makes of it; returns the written row, or `None`.
+///
+/// Every write that must leave an ended recording alone goes through here, so a webhook, a
+/// stop and the stall sweep racing on one recording cannot overwrite one another.
+async fn write_unless_ended<F>(
+    db: &DatabaseConnection,
+    id: Id,
+    write: F,
+) -> Result<Option<Model>, Error>
+where
+    F: FnOnce(Model) -> ActiveModel + Send + 'static,
+{
     db.transaction::<_, Option<Model>, Error>(|txn| {
         Box::pin(async move {
             let Some(model) = Entity::find_by_id(id)
@@ -114,23 +143,7 @@ pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Er
             else {
                 return Ok(None);
             };
-
-            let now: DateTimeWithTimeZone = chrono::Utc::now().into();
-            let duration_seconds = model
-                .duration_seconds
-                .or_else(|| derive_duration_seconds(model.started_at, Some(now)));
-
-            Ok(Some(
-                ActiveModel {
-                    status: Set(MeetingRecordingStatus::Cancelled),
-                    ended_at: Set(Some(now)),
-                    duration_seconds: Set(duration_seconds),
-                    updated_at: Set(now),
-                    ..model.into_active_model()
-                }
-                .update(txn)
-                .await?,
-            ))
+            Ok(Some(write(model).update(txn).await?))
         })
     })
     .await
@@ -302,47 +315,28 @@ async fn end_unless_ended(
     error_message: Option<String>,
     ended_at: Option<DateTimeWithTimeZone>,
 ) -> Result<Option<Model>, Error> {
-    db.transaction::<_, Option<Model>, Error>(|txn| {
-        Box::pin(async move {
-            let Some(model) = Entity::find_by_id(id)
-                .lock_exclusive()
-                .one(txn)
-                .await?
-                .filter(|m| !TERMINAL_RECORDING_STATUSES.contains(&m.status))
-            else {
-                return Ok(None);
-            };
-
-            let now: DateTimeWithTimeZone = chrono::Utc::now().into();
-            let new_ended_at = ended_at.or(model.ended_at).or(Some(now));
-            let new_duration_seconds = match ended_at {
-                Some(_) => derive_duration_seconds(model.started_at, new_ended_at)
-                    .or(model.duration_seconds),
-                None => model
-                    .duration_seconds
-                    .or_else(|| derive_duration_seconds(model.started_at, new_ended_at)),
-            };
-            let new_error_message = error_message.or_else(|| model.error_message.clone());
-
-            Ok(Some(
-                ActiveModel {
-                    status: Set(status),
-                    ended_at: Set(new_ended_at),
-                    duration_seconds: Set(new_duration_seconds),
-                    error_message: Set(new_error_message),
-                    updated_at: Set(now),
-                    ..model.into_active_model()
-                }
-                .update(txn)
-                .await?,
-            ))
-        })
+    write_unless_ended(db, id, move |model| {
+        let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+        let new_ended_at = ended_at.or(model.ended_at).or(Some(now));
+        let new_duration_seconds = match ended_at {
+            Some(_) => {
+                derive_duration_seconds(model.started_at, new_ended_at).or(model.duration_seconds)
+            }
+            None => model
+                .duration_seconds
+                .or_else(|| derive_duration_seconds(model.started_at, new_ended_at)),
+        };
+        let new_error_message = error_message.or_else(|| model.error_message.clone());
+        ActiveModel {
+            status: Set(status),
+            ended_at: Set(new_ended_at),
+            duration_seconds: Set(new_duration_seconds),
+            error_message: Set(new_error_message),
+            updated_at: Set(now),
+            ..model.into_active_model()
+        }
     })
     .await
-    .map_err(|e| match e {
-        TransactionError::Connection(db_err) => db_err.into(),
-        TransactionError::Transaction(err) => err,
-    })
 }
 
 /// Derive `duration_seconds` from `started_at` + `ended_at` when both are known.
@@ -377,7 +371,7 @@ pub struct RecordingArtifacts {
 }
 
 /// Moves a recording that has not ended to `status`, with optional artifact fields;
-/// returns it, or `None` when it had already ended.
+/// returns it, or `None` when there is none or it had already ended.
 ///
 /// The row is locked while it is read and written, so a webhook arriving alongside the one
 /// that ends the recording cannot write over its final status.
@@ -387,55 +381,28 @@ pub async fn update_status(
     status: MeetingRecordingStatus,
     artifacts: RecordingArtifacts,
 ) -> Result<Option<Model>, Error> {
-    db.transaction::<_, Option<Model>, Error>(|txn| {
-        Box::pin(async move {
-            let existing = Entity::find_by_id(id)
-                .lock_exclusive()
-                .one(txn)
-                .await?
-                .ok_or(Error {
-                    source: None,
-                    error_kind: EntityApiErrorKind::RecordNotFound,
-                })?;
-            if TERMINAL_RECORDING_STATUSES.contains(&existing.status) {
-                debug!("Meeting recording {id} already ended; status update skipped");
-                return Ok(None);
-            }
-
-            debug!("Updating meeting recording status: {id}");
-
-            let new_started_at = artifacts.started_at.or(existing.started_at);
-            let new_ended_at = artifacts.ended_at.or(existing.ended_at);
-
-            // Auto-derive duration_seconds from start/end whenever both are known and no
-            // explicit value is supplied.
-            let new_duration_seconds = artifacts
-                .duration_seconds
-                .or(existing.duration_seconds)
-                .or_else(|| derive_duration_seconds(new_started_at, new_ended_at));
-
-            Ok(Some(
-                ActiveModel {
-                    status: Set(status),
-                    video_url: Set(artifacts.video_url.or(existing.video_url.clone())),
-                    audio_url: Set(artifacts.audio_url.or(existing.audio_url.clone())),
-                    duration_seconds: Set(new_duration_seconds),
-                    started_at: Set(new_started_at),
-                    ended_at: Set(new_ended_at),
-                    error_message: Set(artifacts.error_message.or(existing.error_message.clone())),
-                    updated_at: Set(chrono::Utc::now().into()),
-                    ..existing.into_active_model()
-                }
-                .update(txn)
-                .await?,
-            ))
-        })
+    debug!("Updating meeting recording status: {id}");
+    write_unless_ended(db, id, move |existing| {
+        let new_started_at = artifacts.started_at.or(existing.started_at);
+        let new_ended_at = artifacts.ended_at.or(existing.ended_at);
+        // Derive the duration from start and end whenever both are known and none is given.
+        let new_duration_seconds = artifacts
+            .duration_seconds
+            .or(existing.duration_seconds)
+            .or_else(|| derive_duration_seconds(new_started_at, new_ended_at));
+        ActiveModel {
+            status: Set(status),
+            video_url: Set(artifacts.video_url.or(existing.video_url.clone())),
+            audio_url: Set(artifacts.audio_url.or(existing.audio_url.clone())),
+            duration_seconds: Set(new_duration_seconds),
+            started_at: Set(new_started_at),
+            ended_at: Set(new_ended_at),
+            error_message: Set(artifacts.error_message.or(existing.error_message.clone())),
+            updated_at: Set(chrono::Utc::now().into()),
+            ..existing.into_active_model()
+        }
     })
     .await
-    .map_err(|e| match e {
-        TransactionError::Connection(db_err) => db_err.into(),
-        TransactionError::Transaction(err) => err,
-    })
 }
 
 #[cfg(test)]
@@ -702,7 +669,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_status_returns_error_when_not_found() {
+    async fn update_status_returns_none_when_not_found() {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results::<Model, Vec<Model>, _>(vec![vec![]])
             .into_connection();
@@ -715,7 +682,10 @@ mod tests {
         )
         .await;
 
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Ok(None)),
+            "a missing recording is left alone"
+        );
     }
 
     fn test_model_with_status(status: MeetingRecordingStatus) -> Model {
