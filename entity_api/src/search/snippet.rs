@@ -78,12 +78,12 @@ fn ids_by_type(hits: &[Hit]) -> Vec<(HitType, Vec<Id>)> {
         .collect()
 }
 
-/// One `UNION ALL` of a `ts_headline` arm per type present, or `None` for an
-/// empty page so no query runs.
+/// One `UNION ALL` of a `ts_headline` arm per full-text type present, or
+/// `None` when no hit on the page has one, so no query runs.
 fn snippet_statement(cq: &CompiledQuery, groups: &[(HitType, Vec<Id>)]) -> Option<SelectStatement> {
     let mut arms = groups
         .iter()
-        .map(|(hit_type, ids)| arm_for(*hit_type, cq, ids));
+        .filter_map(|(hit_type, ids)| arm_for(*hit_type, cq, ids));
     let mut union_query = arms.next()?;
     union_query.unions(arms.map(|arm| (UnionType::All, arm)));
     Some(union_query)
@@ -117,9 +117,10 @@ fn to_marked_html(headline: &str) -> String {
 }
 
 /// The union arm for one type: dispatches to the entity, id column and text
-/// expression that differ per type.
-fn arm_for(hit_type: HitType, cq: &CompiledQuery, ids: &[Id]) -> SelectStatement {
-    match hit_type {
+/// expression that differ per type. Users and organizations are matched by
+/// name prefix, not full text, so they have no document to excerpt.
+fn arm_for(hit_type: HitType, cq: &CompiledQuery, ids: &[Id]) -> Option<SelectStatement> {
+    let arm = match hit_type {
         HitType::Action => {
             build_arm::<actions::Entity>(actions::Column::Id, action::TEXT_EXPR, hit_type, cq, ids)
         }
@@ -161,7 +162,9 @@ fn arm_for(hit_type: HitType, cq: &CompiledQuery, ids: &[Id]) -> SelectStatement
             cq,
             ids,
         ),
-    }
+        HitType::Organization | HitType::User => return None,
+    };
+    Some(arm)
 }
 
 /// `SELECT id, <type code>, ts_headline(...) FROM <table> WHERE id IN (...)`

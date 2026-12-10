@@ -102,21 +102,18 @@ impl Model {
     /// Profile updates accept blank names, so every field here is treated as absent when
     /// it is blank and the email backstops a user who cleared all of them.
     pub fn preferred_name(&self) -> Cow<'_, str> {
-        self.display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|display| !display.is_empty())
-            .map_or_else(|| self.full_name(), Cow::Borrowed)
+        preferred_name(
+            self.display_name.as_deref(),
+            &self.first_name,
+            &self.last_name,
+            &self.email,
+        )
     }
 
     /// This user's first and last name, ignoring any display name; their email when both
     /// are blank.
     pub fn full_name(&self) -> Cow<'_, str> {
-        let full = format!("{} {}", self.first_name.trim(), self.last_name.trim());
-        match full.trim() {
-            "" => Cow::Borrowed(&self.email),
-            full => Cow::Owned(full.to_owned()),
-        }
+        full_name(&self.first_name, &self.last_name, &self.email)
     }
 
     /// The shortest name that still identifies this user, for places with only one line
@@ -131,6 +128,28 @@ impl Model {
         .map(str::trim)
         .find(|name| !name.is_empty())
         .unwrap_or(&self.email)
+    }
+}
+
+/// [`Model::preferred_name`] over the bare fields, for a query that selects only those.
+pub fn preferred_name<'a>(
+    display_name: Option<&'a str>,
+    first_name: &str,
+    last_name: &str,
+    email: &'a str,
+) -> Cow<'a, str> {
+    display_name
+        .map(str::trim)
+        .filter(|display| !display.is_empty())
+        .map_or_else(|| full_name(first_name, last_name, email), Cow::Borrowed)
+}
+
+/// [`Model::full_name`] over the bare fields.
+pub fn full_name<'a>(first_name: &str, last_name: &str, email: &'a str) -> Cow<'a, str> {
+    let full = format!("{} {}", first_name.trim(), last_name.trim());
+    match full.trim() {
+        "" => Cow::Borrowed(email),
+        full => Cow::Owned(full.to_owned()),
     }
 }
 

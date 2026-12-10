@@ -82,8 +82,8 @@ impl super::Searcher for Searcher {
                         created_at: r.created_at,
                         // Segments are written once and never edited.
                         updated_at: None,
-                        organization_id: r.organization_id,
                     },
+                    organization_id: r.organization_id,
                     transcription_id: r.transcription_id,
                     coaching_session_id: r.coaching_session_id,
                     coaching_relationship_id: r.coaching_relationship_id,

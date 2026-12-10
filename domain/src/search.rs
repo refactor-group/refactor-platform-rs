@@ -23,7 +23,8 @@ use entity_api::search::{
 
 pub use entity_api::search::{
     ActionHit, AgreementHit, Core, Cursor, CursorDecodeError, Filters, GoalFilter, GoalHit, Hit,
-    HitType, SessionHit, TimeRange, TopicHit, TranscriptHit, TranscriptSuggestionHit,
+    HitType, OrganizationHit, SessionHit, TimeRange, TopicHit, TranscriptHit,
+    TranscriptSuggestionHit, UserHit,
 };
 
 /// How many searchers run concurrently. Each holds a pool connection while in
@@ -43,7 +44,9 @@ pub struct Spec {
     /// The resolved types to search. The web layer always materializes this
     /// (omitted param = every active type), so an empty list genuinely means
     /// "nothing to search" — e.g. every requested type was silently dropped —
-    /// and yields an empty page, not an unfiltered search.
+    /// and yields an empty page, not an unfiltered search. Types the caller's
+    /// roles don't allow are dropped here in the domain, also silently, as are
+    /// people and organizations when a relationship-content filter is set.
     pub types: Vec<HitType>,
     /// The `coaching_relationship_id` filter param; folded into the resolved
     /// relationship id set (intersect-only).
@@ -105,8 +108,25 @@ pub async fn search(
     )
     .await?;
 
-    // Nothing visible: an honestly empty page, no searcher round trips.
-    if matches!(visible.as_deref(), Some([])) {
+    // Drop what the caller's roles don't allow, and, when no relationship is
+    // visible, every relationship-anchored type: those searchers would find
+    // nothing, but an admin with no relationships still finds people. A search
+    // scoped to relationship content (one relationship, session, goal, status
+    // or creator) drops people and organizations, which no such filter can
+    // narrow and which would otherwise list above most content in scope.
+    let nothing_visible = matches!(visible.as_deref(), Some([]));
+    let content_only =
+        spec.coaching_relationship_id.is_some() || spec.filters.scopes_relationship_content();
+    let types: Vec<HitType> = spec
+        .types
+        .into_iter()
+        .filter(|t| t.is_searchable_by(visibility))
+        .filter(|t| !(nothing_visible && t.is_relationship_anchored()))
+        .filter(|t| !(content_only && !t.is_relationship_anchored()))
+        .collect();
+
+    // Nothing left to search: an honestly empty page, no searcher round trips.
+    if types.is_empty() {
         return Ok(Results {
             query: spec.query,
             limit: spec.limit,
@@ -137,7 +157,7 @@ pub async fn search(
 
     let selected: Vec<_> = searchers()
         .into_iter()
-        .filter(|s| spec.types.contains(&s.hit_type()))
+        .filter(|s| types.contains(&s.hit_type()))
         .collect();
 
     // Futures are created eagerly (they only run when polled), then drained

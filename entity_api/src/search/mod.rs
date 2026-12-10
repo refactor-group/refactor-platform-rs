@@ -2,11 +2,13 @@
 //! the per-entity implementations (one submodule per searched type).
 //!
 //! Design contract (see docs/implementation-plans/search-capability-backend.md):
-//! searchers never write scoping SQL — visibility arrives as an already-resolved
-//! relationship id set, and a searcher's only relationship-flavored SQL is the FK
-//! path to that id plus a *data* join for `organization_id`. Searchers return
-//! hits with `snippet: None` and placeholder display titles; the domain hydrates
-//! both for the returned page only.
+//! relationship-anchored searchers never write scoping SQL — visibility arrives
+//! as an already-resolved relationship id set, and a searcher's only
+//! relationship-flavored SQL is the FK path to that id plus a *data* join for
+//! `organization_id`. Users and organizations hang off no relationship: they
+//! scope on the caller's admin roles and match by name prefix, not full text.
+//! Searchers return hits with `snippet: None` and placeholder display titles;
+//! the domain hydrates both for the returned page only.
 
 use std::cmp::Ordering;
 
@@ -34,11 +36,14 @@ pub mod action;
 pub mod agreement;
 pub mod coaching_session;
 pub mod goal;
+mod name_match;
+pub mod organization;
 mod session_title;
 mod snippet;
 pub mod topic;
 pub mod transcript;
 pub mod transcript_suggestion;
+pub mod user;
 mod visibility;
 
 pub use session_title::resolve_session_titles;
@@ -55,23 +60,45 @@ pub enum HitType {
     Agreement,
     CoachingSession,
     Goal,
+    Organization,
     Topic,
     Transcript,
     TranscriptSuggestion,
+    User,
 }
 
 impl HitType {
     /// Every searchable type, in merge (type-ascending) order. The single list
     /// that fan-out, snippet hydration, and the default `types` filter draw from.
-    pub const ALL: [HitType; 7] = [
+    pub const ALL: [HitType; 9] = [
         HitType::Action,
         HitType::Agreement,
         HitType::CoachingSession,
         HitType::Goal,
+        HitType::Organization,
         HitType::Topic,
         HitType::Transcript,
         HitType::TranscriptSuggestion,
+        HitType::User,
     ];
+
+    /// Whether the type's rows hang off a coaching relationship, so the
+    /// caller's visible relationship set scopes them. Users and organizations
+    /// scope on the caller's admin roles instead.
+    pub fn is_relationship_anchored(self) -> bool {
+        !matches!(self, HitType::Organization | HitType::User)
+    }
+
+    /// Whether the caller's roles allow searching this type at all: people for
+    /// organization admins and super admins, organizations for super admins
+    /// only. Relationship-anchored types are open to everyone, scoped per row.
+    pub fn is_searchable_by(self, visibility: &Visibility) -> bool {
+        match self {
+            HitType::User => visibility.is_super_admin || !visibility.admin_org_ids.is_empty(),
+            HitType::Organization => visibility.is_super_admin,
+            _ => true,
+        }
+    }
 
     /// Stable wire code for cursor payloads. Never renumber: new types take the
     /// next free code regardless of where they sort, so old cursors stay valid.
@@ -84,6 +111,8 @@ impl HitType {
             HitType::Topic => 5,
             HitType::TranscriptSuggestion => 6,
             HitType::Transcript => 7,
+            HitType::User => 8,
+            HitType::Organization => 9,
         }
     }
 
@@ -97,7 +126,12 @@ impl HitType {
 #[schema(as = domain::search::Core)]
 pub struct Core {
     pub id: Id,
-    /// `ts_rank`; higher is better; comparable only within one response.
+    /// Higher is better; comparable only within one response. A content hit
+    /// carries its `ts_rank`, above 0 and below 1. A user or organization
+    /// hit carries one of four fixed values: `1.0` the query equals a name,
+    /// email or slug; `0.95` a name or slug starts with the whole query;
+    /// `0.9` every query word starts a word of a name or slug; `0.85` a
+    /// query word matched only the email.
     pub score: f32,
     /// One-line label for the result row; never empty once the domain's
     /// post-merge hydration has run (sessions fall back to
@@ -111,7 +145,6 @@ pub struct Core {
     pub created_at: DateTimeWithTimeZone,
     #[schema(value_type = Option<String>, format = DateTime)]
     pub updated_at: Option<DateTimeWithTimeZone>,
-    pub organization_id: Id,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -119,6 +152,7 @@ pub struct Core {
 pub struct SessionHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub coaching_relationship_id: Id,
     #[schema(value_type = String, format = DateTime)]
     pub date: DateTime,
@@ -129,6 +163,7 @@ pub struct SessionHit {
 pub struct GoalHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub coaching_relationship_id: Id,
     pub status: Status,
     pub created_in_session_id: Option<Id>,
@@ -139,6 +174,7 @@ pub struct GoalHit {
 pub struct ActionHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub coaching_session_id: Id,
     pub coaching_relationship_id: Id,
     pub goal_id: Option<Id>,
@@ -156,6 +192,7 @@ pub struct ActionHit {
 pub struct AgreementHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub coaching_session_id: Id,
     pub coaching_relationship_id: Id,
     #[schema(value_type = String, format = DateTime)]
@@ -169,6 +206,7 @@ pub struct AgreementHit {
 pub struct TopicHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub coaching_session_id: Id,
     pub coaching_relationship_id: Id,
     pub status: TopicStatus,
@@ -182,6 +220,7 @@ pub struct TopicHit {
 pub struct TranscriptHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     pub transcription_id: Id,
     pub coaching_session_id: Id,
     pub coaching_relationship_id: Id,
@@ -198,6 +237,7 @@ pub struct TranscriptHit {
 pub struct TranscriptSuggestionHit {
     #[serde(flatten)]
     pub core: Core,
+    pub organization_id: Id,
     /// What accepting the suggestion would create.
     pub target: Target,
     pub coaching_session_id: Id,
@@ -208,9 +248,36 @@ pub struct TranscriptSuggestionHit {
     pub session_title: String,
 }
 
-/// One search result. Additional variants ship additively in later PRs
-/// (notes, users, organizations); clients must ignore unknown
-/// `type` values.
+/// A person, found by a name or email prefix. Only organization admins (their
+/// organizations' members) and super admins (everyone) get these. `title` is
+/// the display name, else first and last name, else the email.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = domain::search::UserHit)]
+pub struct UserHit {
+    #[serde(flatten)]
+    pub core: Core,
+    pub email: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub display_name: Option<String>,
+    /// The person's organizations that the caller administers (every one of
+    /// them for a super admin), sorted, so memberships elsewhere never leak.
+    pub organization_ids: Vec<Id>,
+}
+
+/// An active (unarchived) organization, found by a name or slug prefix. Only
+/// super admins get these. `title` is the name.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = domain::search::OrganizationHit)]
+pub struct OrganizationHit {
+    #[serde(flatten)]
+    pub core: Core,
+    pub name: String,
+    pub slug: String,
+}
+
+/// One search result. Notes ship additively in a later PR; clients must
+/// ignore unknown `type` values.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[schema(as = domain::search::Hit)]
@@ -219,9 +286,11 @@ pub enum Hit {
     Agreement(AgreementHit),
     CoachingSession(SessionHit),
     Goal(GoalHit),
+    Organization(OrganizationHit),
     Topic(TopicHit),
     Transcript(TranscriptHit),
     TranscriptSuggestion(TranscriptSuggestionHit),
+    User(UserHit),
 }
 
 impl Hit {
@@ -232,9 +301,11 @@ impl Hit {
             Hit::Agreement(_) => HitType::Agreement,
             Hit::CoachingSession(_) => HitType::CoachingSession,
             Hit::Goal(_) => HitType::Goal,
+            Hit::Organization(_) => HitType::Organization,
             Hit::Topic(_) => HitType::Topic,
             Hit::Transcript(_) => HitType::Transcript,
             Hit::TranscriptSuggestion(_) => HitType::TranscriptSuggestion,
+            Hit::User(_) => HitType::User,
         }
     }
 
@@ -245,9 +316,11 @@ impl Hit {
             Hit::Agreement(h) => &h.core,
             Hit::CoachingSession(h) => &h.core,
             Hit::Goal(h) => &h.core,
+            Hit::Organization(h) => &h.core,
             Hit::Topic(h) => &h.core,
             Hit::Transcript(h) => &h.core,
             Hit::TranscriptSuggestion(h) => &h.core,
+            Hit::User(h) => &h.core,
         }
     }
 
@@ -259,9 +332,11 @@ impl Hit {
             Hit::Agreement(h) => &mut h.core,
             Hit::CoachingSession(h) => &mut h.core,
             Hit::Goal(h) => &mut h.core,
+            Hit::Organization(h) => &mut h.core,
             Hit::Topic(h) => &mut h.core,
             Hit::Transcript(h) => &mut h.core,
             Hit::TranscriptSuggestion(h) => &mut h.core,
+            Hit::User(h) => &mut h.core,
         }
     }
 
@@ -274,7 +349,7 @@ impl Hit {
             // A transcript is labelled by its session; the client adds any "Transcript" wording.
             Hit::Transcript(h) => Some((h.coaching_session_id, &mut h.core.title)),
             Hit::TranscriptSuggestion(h) => Some((h.coaching_session_id, &mut h.session_title)),
-            Hit::Goal(_) | Hit::Topic(_) => None,
+            Hit::Goal(_) | Hit::Organization(_) | Hit::Topic(_) | Hit::User(_) => None,
         }
     }
 }
@@ -309,8 +384,8 @@ impl TimeRange {
 /// param touches this struct and the concerned searchers, never every
 /// signature. `organization_id` and the `coaching_relationship_id` param are
 /// folded into the resolved relationship id set by the domain before fan-out;
-/// `organization_id` stays here for the PR 3 users searcher, which scopes by
-/// org membership rather than relationships.
+/// `organization_id` also stays here for the user and organization searchers,
+/// which scope by org rather than by relationship.
 #[derive(Debug, Clone, Default)]
 pub struct Filters {
     pub organization_id: Option<Id>,
@@ -332,13 +407,28 @@ pub struct Filters {
     pub participant_relationship_ids: Option<Vec<Id>>,
 }
 
+impl Filters {
+    /// Whether a filter is set that only relationship content can satisfy.
+    /// People and organizations have no session, goal, status or creator, so
+    /// the domain drops those types rather than return them unfiltered.
+    /// `organization_id` and the date windows apply to every type.
+    pub fn scopes_relationship_content(&self) -> bool {
+        self.user_id.is_some()
+            || self.coaching_session_id.is_some()
+            || self.goal_id.is_some()
+            || self.goal_filter != GoalFilter::All
+            || self.status.is_some()
+            || self.topic_status.is_some()
+    }
+}
+
 /// Everything a searcher needs, resolved once per request by the domain.
 pub struct Request<'a> {
     /// Length-clamped but *untrimmed* query text: the final-token prefix rule
     /// inspects the raw tail (trailing whitespace opts out of prefixing).
     pub q: &'a str,
-    /// Reserved for searchers that scope by something other than relationships
-    /// (users/organizations, later PRs). Relationship-anchored searchers use
+    /// The caller's roles, for the user and organization searchers, which scope
+    /// on admin roles. Relationship-anchored searchers use
     /// `visible_relationship_ids` only.
     pub visibility: &'a Visibility,
     /// `None` = super admin, unrestricted. `Some` may be empty (no visible
@@ -385,9 +475,11 @@ fn searcher(hit_type: HitType) -> Box<dyn Searcher> {
         HitType::Agreement => Box::new(agreement::Searcher),
         HitType::CoachingSession => Box::new(coaching_session::Searcher),
         HitType::Goal => Box::new(goal::Searcher),
+        HitType::Organization => Box::new(organization::Searcher),
         HitType::Topic => Box::new(topic::Searcher),
         HitType::Transcript => Box::new(transcript::Searcher),
         HitType::TranscriptSuggestion => Box::new(transcript_suggestion::Searcher),
+        HitType::User => Box::new(user::Searcher),
     }
 }
 
@@ -678,36 +770,69 @@ where
             .filter(self.fts.match_condition(&self.cq))
     }
 
-    /// Relationship scope, created/updated windows, cursor keyset, response
-    /// ordering, and the `limit + 1` fetch.
+    /// Relationship scope, then the shared [`page`] tail.
     pub(crate) fn finish<E: EntityTrait<Column = C>>(&self, select: Select<E>) -> Select<E> {
         let src = &self.source;
-        let f = self.req.filters;
-        select
-            .apply_if(
-                self.req.effective_relationship_ids(self.participant_scoped),
-                |q, ids| q.filter(src.relationship_id.is_in(ids.iter().copied())),
-            )
-            .apply_if(f.created.from, |q, v| q.filter(src.created_at.gte(v)))
-            .apply_if(f.created.to_exclusive, |q, v| {
-                q.filter(src.created_at.lt(v))
-            })
-            .apply_if(f.updated.from, |q, v| q.filter(src.updated_at.gte(v)))
-            .apply_if(f.updated.to_exclusive, |q, v| {
-                q.filter(src.updated_at.lt(v))
-            })
-            .apply_if(self.req.cursor, |q, c| {
-                q.filter(cursor_condition(
-                    || self.fts.score(&self.cq),
-                    src.id.into_expr(),
-                    src.hit_type,
-                    c,
-                ))
-            })
-            .order_by(Expr::cust(r#""score""#), Order::Desc)
-            .order_by(src.id, Order::Asc)
-            .limit(self.req.fetch)
+        let scoped = select.apply_if(
+            self.req.effective_relationship_ids(self.participant_scoped),
+            |q, ids| q.filter(src.relationship_id.is_in(ids.iter().copied())),
+        );
+        page(
+            scoped,
+            self.req,
+            &PageColumns {
+                hit_type: src.hit_type,
+                id: src.id,
+                created_at: src.created_at,
+                updated_at: src.updated_at,
+            },
+            || self.fts.score(&self.cq),
+        )
     }
+}
+
+/// The columns the shared paging tail reads.
+pub(crate) struct PageColumns<C> {
+    pub hit_type: HitType,
+    pub id: C,
+    pub created_at: C,
+    pub updated_at: C,
+}
+
+/// Created/updated windows, cursor keyset, response ordering, and the
+/// `limit + 1` fetch: the tail every searcher shares, full-text or not.
+/// `score` must build the same expression the select aliases as `score`.
+pub(crate) fn page<E, C>(
+    select: Select<E>,
+    req: &Request<'_>,
+    cols: &PageColumns<C>,
+    score: impl Fn() -> SimpleExpr,
+) -> Select<E>
+where
+    E: EntityTrait,
+    C: ColumnTrait + Copy,
+{
+    let f = req.filters;
+    select
+        .apply_if(f.created.from, |q, v| q.filter(cols.created_at.gte(v)))
+        .apply_if(f.created.to_exclusive, |q, v| {
+            q.filter(cols.created_at.lt(v))
+        })
+        .apply_if(f.updated.from, |q, v| q.filter(cols.updated_at.gte(v)))
+        .apply_if(f.updated.to_exclusive, |q, v| {
+            q.filter(cols.updated_at.lt(v))
+        })
+        .apply_if(req.cursor, |q, c| {
+            q.filter(cursor_condition(
+                &score,
+                cols.id.into_expr(),
+                cols.hit_type,
+                c,
+            ))
+        })
+        .order_by(Expr::cust(r#""score""#), Order::Desc)
+        .order_by(cols.id, Order::Asc)
+        .limit(req.fetch)
 }
 
 /// Word-boundary excerpt used as the one-line `title` for body-only entities
