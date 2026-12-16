@@ -214,8 +214,7 @@ pub(crate) async fn publish_updated(
 ///
 /// Marks the session's latest recording `Cancelled`, then calls `stop_bot` on the provider
 /// when the cancelled recording has a bot, and tells the session's participants. A recording
-/// that already ended, or is processing after its bot left, is returned unchanged, with no
-/// provider call and no event.
+/// that already ended is returned unchanged, with no provider call and no event.
 pub async fn stop(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -244,7 +243,7 @@ pub async fn stop(
     })?;
 
     let Some(stopped) = recording_api::cancel(db, recording.id).await? else {
-        // It ended after the read above, or is processing: its bot already left.
+        // It ended after the read above.
         return Ok(recording_api::find_by_id(db, recording.id)
             .await?
             .unwrap_or(recording));

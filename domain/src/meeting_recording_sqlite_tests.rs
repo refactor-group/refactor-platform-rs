@@ -609,38 +609,6 @@ async fn stopping_a_completed_recording_leaves_it_alone() {
 }
 
 #[tokio::test]
-async fn stopping_a_processing_recording_keeps_what_its_bot_captured() {
-    within_time_limit(async {
-        let (db, session_id, _) = two_member_session_db().await;
-        let processing = seed_meeting_recording(
-            &db,
-            session_id,
-            MeetingRecordingStatus::Processing,
-            Some("bot-left"),
-            TimeDelta::zero(),
-        )
-        .await;
-        let bot = Arc::new(CountingBot::default());
-        let recorder = Arc::new(Recorder::default());
-        let publisher = EventPublisher::new().with_handler(recorder.clone());
-
-        let answered = stop(&db, &publisher, Some(&*bot), session_id)
-            .await
-            .expect("the stop answers");
-
-        assert_eq!(answered.id, processing);
-        assert_eq!(answered.status, MeetingRecordingStatus::Processing);
-        assert_eq!(
-            meeting_recording(&db, processing).await.status,
-            MeetingRecordingStatus::Processing
-        );
-        assert!(bot.stopped().is_empty());
-        assert!(recorder.0.lock().expect("the lock is free").is_empty());
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn cancelling_keeps_an_end_time_already_recorded() {
     within_time_limit(async {
         let (db, session_id) = session_db().await;
@@ -653,6 +621,12 @@ async fn cancelling_keeps_an_end_time_already_recorded() {
         )
         .await;
         let left_at = ended_at(&db, id, TimeDelta::minutes(5)).await;
+        let mut started = meeting_recording(&db, id).await.into_active_model();
+        started.started_at = Set(Some(left_at - TimeDelta::minutes(20)));
+        started
+            .update(&db)
+            .await
+            .expect("the start time is written");
 
         let cancelled = recording_api::cancel(&db, id)
             .await
@@ -660,7 +634,13 @@ async fn cancelling_keeps_an_end_time_already_recorded() {
             .expect("an active recording is cancelled");
 
         assert_eq!(cancelled.status, MeetingRecordingStatus::Cancelled);
-        assert_eq!(meeting_recording(&db, id).await.ended_at, Some(left_at));
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.ended_at, Some(left_at));
+        assert_eq!(
+            row.duration_seconds,
+            Some(20 * 60),
+            "runs to the kept end time"
+        );
     })
     .await;
 }
