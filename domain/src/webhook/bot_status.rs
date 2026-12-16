@@ -5,8 +5,9 @@ use events::EventPublisher;
 use log::*;
 use sea_orm::DatabaseConnection;
 
-/// Moves the bot's recording to `status`; returns the updated recording, or `None` when
-/// there is none or it already ended.
+/// Moves the bot's recording to `status`, telling the participants when it did. Returns the
+/// recording when it is `Processing` after this, moved now or already, so `bot.done` can
+/// settle it; `None` when there is none, it ended, or it was left where it was.
 pub async fn handle(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -46,7 +47,7 @@ pub async fn handle(
         _ => None,
     };
 
-    // None when another webhook ended the recording after the read above.
+    // None when it ended after the read above, or was already `Processing`.
     let Some(updated) = recording_api::update_status(
         db,
         recording.id,
@@ -59,12 +60,12 @@ pub async fn handle(
     )
     .await?
     else {
-        return Ok(None);
+        return Ok((recording.status == MeetingRecordingStatus::Processing).then_some(recording));
     };
 
     recording_api::publish_updated(db, event_publisher, updated.coaching_session_id).await;
 
-    Ok(Some(updated))
+    Ok((updated.status == MeetingRecordingStatus::Processing).then_some(updated))
 }
 
 #[cfg(test)]

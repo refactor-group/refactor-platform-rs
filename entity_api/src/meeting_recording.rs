@@ -101,15 +101,11 @@ pub async fn fail_pending_claim(
         .next())
 }
 
-/// Marks the recording `Cancelled`, ended and `Stopped`, unless it already ended or is
-/// `Processing`.
-///
-/// A `Processing` recording's bot has left the call and its media is on the way, so
-/// cancelling it would only throw the recording away. An end time or reason already recorded
-/// is kept.
+/// Marks the recording `Cancelled`, ended and `Stopped`, unless it already ended. An end
+/// time or reason already recorded is kept.
 ///
 /// Returns the cancelled recording, with whatever bot id it holds at that moment, or `None`
-/// when it was left alone. The row is locked while it is read and written, so a bot id
+/// when it had already ended. The row is locked while it is read and written, so a bot id
 /// stored concurrently lands either before (and is returned) or after (and finds it ended).
 pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Error> {
     write_unless_ended(db, id, |model| {
@@ -118,7 +114,7 @@ pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Er
         let duration_seconds = model
             .duration_seconds
             .or_else(|| derive_duration_seconds(model.started_at, ended_at));
-        (model.status != MeetingRecordingStatus::Processing).then(|| ActiveModel {
+        Some(ActiveModel {
             status: Set(MeetingRecordingStatus::Cancelled),
             ended_at: Set(ended_at),
             end_reason: Set(model.end_reason.or(Some(EndReason::Stopped))),
@@ -407,10 +403,11 @@ pub struct RecordingArtifacts {
 }
 
 /// Moves a recording that has not ended to `status`, with optional artifact fields;
-/// returns it, or `None` when there is none, it had already ended, or the move goes back.
+/// returns it, or `None` when there is none, it had already ended, or it is `Processing`.
 ///
-/// A `Processing` recording's bot has left the call, so a late or redelivered webhook for an
-/// earlier status leaves it alone. The row is locked while it is read and written, so a
+/// A `Processing` recording's bot has left the call, so a late webhook for an earlier status,
+/// or a redelivered one, leaves it alone: no move back, and no fresh `updated_at` to hold off
+/// the stall sweep. The row is locked while it is read and written, so a
 /// webhook arriving alongside the one that ends the recording cannot write over its final
 /// status.
 pub async fn update_status(
@@ -421,9 +418,7 @@ pub async fn update_status(
 ) -> Result<Option<Model>, Error> {
     debug!("Updating meeting recording status: {id}");
     write_unless_ended(db, id, move |existing| {
-        if existing.status == MeetingRecordingStatus::Processing
-            && status != MeetingRecordingStatus::Processing
-        {
+        if existing.status == MeetingRecordingStatus::Processing {
             return None;
         }
         let new_started_at = artifacts.started_at.or(existing.started_at);
