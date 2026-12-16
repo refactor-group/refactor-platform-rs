@@ -3,7 +3,7 @@
 pub use entity::meeting_recording::{EndReason, MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
     claim_stalled, fail_completed, fail_unless_ended, find_by_bot_id, find_by_id,
-    find_latest_by_coaching_session, set_end_reason, try_claim_completed, update_status,
+    find_latest_by_coaching_session, record_call_end, try_claim_completed, update_status,
     RecordingArtifacts,
 };
 
@@ -311,19 +311,6 @@ impl Verdict {
     }
 }
 
-/// When the call ended, given why and when the bot left. A bot that saw everyone leave
-/// waited [`recall_ai::EVERYONE_LEFT_TIMEOUT`] before following, so the call ended that long
-/// before it left.
-pub(crate) fn call_ended_at(
-    reason: EndReason,
-    bot_left_at: DateTimeWithTimeZone,
-) -> DateTimeWithTimeZone {
-    match reason {
-        EndReason::EveryoneLeft => bot_left_at - recall_ai::EVERYONE_LEFT_TIMEOUT,
-        _ => bot_left_at,
-    }
-}
-
 /// When the provider says the bot left the call: its first status after being in it.
 fn left_call_at(info: &recording_types::Info) -> Option<DateTimeWithTimeZone> {
     info.status_history
@@ -386,10 +373,12 @@ impl Settler {
         let (verdict, left_at, end_reason) = match lookup {
             Ok(info) => {
                 // Set only once the bot has left the call or failed.
-                let end_reason = info.end_reason.as_deref().map(recall_ai::end_reason);
-                let left_at = left_call_at(&info)
-                    .map(|left| end_reason.map_or(left, |reason| call_ended_at(reason, left)));
-                (Verdict::of(&info), left_at, end_reason)
+                let call_end = info.end_reason.as_deref().map(recall_ai::call_end);
+                let bot_stayed = call_end
+                    .as_ref()
+                    .map_or(TimeDelta::zero(), |end| end.bot_stayed);
+                let left_at = left_call_at(&info).map(|left| left - bot_stayed);
+                (Verdict::of(&info), left_at, call_end.map(|end| end.reason))
             }
             Err(meeting_ai::Error::NotFound(_)) if expired => (
                 Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()),
@@ -405,12 +394,23 @@ impl Settler {
             verdict => verdict,
         };
 
-        if let Some(reason) = end_reason.filter(|_| !matches!(verdict, Verdict::Running)) {
-            recording_api::set_end_reason(db, recording.id, reason).await?;
-        }
+        // Whatever the verdict: a bot whose media is still processing has already left the
+        // call. A failure here must not hold up the verdict, which the next tick retries anyway.
+        let explained = match end_reason {
+            Some(reason) => recording_api::record_call_end(db, recording.id, left_at, reason)
+                .await
+                .inspect_err(|e| {
+                    warn!(
+                        "Recording {}: could not record its call end: {e:?}",
+                        recording.id
+                    )
+                })
+                .unwrap_or(false),
+            None => false,
+        };
 
-        match verdict {
-            Verdict::Running => Ok(()),
+        let told = match verdict {
+            Verdict::Running => false,
             Verdict::Recorded(output_id) => {
                 info!(
                     "Recording {} finished at the provider; completing it",
@@ -424,8 +424,7 @@ impl Settler {
                     &output_id,
                     left_at,
                 )
-                .await
-                .map(|_| ())
+                .await?
             }
             Verdict::NothingRecorded(reason) => {
                 if recording_api::fail_unless_ended(db, recording.id, Some(reason.clone()), left_at)
@@ -437,10 +436,16 @@ impl Settler {
                         recording.id
                     );
                     publish_updated(db, &self.publisher, recording.coaching_session_id).await;
+                    true
+                } else {
+                    false
                 }
-                Ok(())
             }
+        };
+        if explained && !told {
+            publish_updated(db, &self.publisher, recording.coaching_session_id).await;
         }
+        Ok(())
     }
 }
 

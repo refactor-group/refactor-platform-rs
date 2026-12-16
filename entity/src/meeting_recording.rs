@@ -54,7 +54,7 @@ pub enum EndReason {
     /// Every participant left; the call ended when the last one did.
     #[sea_orm(string_value = "everyone_left")]
     EveryoneLeft,
-    /// The host ended the meeting.
+    /// The host ended the meeting for everyone.
     #[sea_orm(string_value = "host_ended")]
     HostEnded,
     /// The host removed the bot from the call or its waiting room.
@@ -118,11 +118,12 @@ pub struct Model {
     /// not be started, or "The recording bot was never dispatched."
     pub error_message: Option<String>,
     /// Why the call ended, or null when unknown: a recording from before this was recorded,
-    /// or one whose bot never reached the call.
+    /// or one whose bot never left a call (never dispatched, or failed to join).
     ///
-    /// One of `everyone_left`, `host_ended`, `removed_by_host`, `no_one_joined`,
-    /// `inactivity`, `time_limit`, `stopped` (a participant stopped it; status `cancelled`)
-    /// or `other`. Set once and never changed.
+    /// One of `everyone_left`, `host_ended`, `removed_by_host`, `no_one_joined` (also a bot
+    /// never let in from the waiting room), `inactivity`, `time_limit`, `stopped` (a
+    /// participant stopped it; only with status `cancelled`) or `other`. Set once; a value
+    /// outside this list is never sent.
     pub end_reason: Option<EndReason>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]

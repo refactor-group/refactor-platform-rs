@@ -42,10 +42,8 @@ pub async fn handle(
         _ => None,
     };
 
-    let ended_at = match status {
-        MeetingRecordingStatus::Processing if recording.ended_at.is_none() => Some(now),
-        _ => None,
-    };
+    // Our own clock: `update_status` keeps any end time already recorded.
+    let ended_at = (status == MeetingRecordingStatus::Processing).then_some(now);
 
     // None when it ended after the read above, or was already `Processing`.
     let Some(updated) = recording_api::update_status(

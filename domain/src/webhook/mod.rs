@@ -66,8 +66,8 @@ struct CallEndedData {
 /// since a payload that fails to parse is acknowledged and never redelivered.
 #[derive(Deserialize)]
 struct CallEndedDetail {
-    sub_code: Option<String>,
-    updated_at: Option<String>,
+    sub_code: Option<serde_json::Value>,
+    updated_at: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -170,13 +170,16 @@ impl Event {
             "bot.call_ended" => {
                 let d: CallEndedData = serde_json::from_value(data)
                     .map_err(|e| validation_err(format!("bot.call_ended: {e}")))?;
-                let detail = d.data;
+                let (sub_code, updated_at) = d
+                    .data
+                    .map_or((None, None), |detail| (detail.sub_code, detail.updated_at));
                 Event::CallEnded {
                     bot_id: d.bot.id,
-                    sub_code: detail.as_ref().and_then(|d| d.sub_code.clone()),
-                    left_at: detail
-                        .and_then(|d| d.updated_at)
-                        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+                    sub_code: sub_code.and_then(|code| code.as_str().map(str::to_owned)),
+                    left_at: updated_at
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
                         .map(|at| at.to_utc()),
                 }
             }

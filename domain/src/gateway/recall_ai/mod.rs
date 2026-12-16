@@ -259,15 +259,27 @@ fn recall_transcript_status(status_str: Option<&str>) -> transcription_types::St
 /// Maximum silence gap (seconds) between same-speaker words before starting a new segment.
 const SEGMENT_GAP_SECS: f64 = 1.5;
 
-/// Stable per-transcription key: Recall id, else the name, else a shared "unknown" bucket.
-/// Why the call ended, from the sub-code Recall.ai gives when its bot leaves a call or fails.
-/// Recall.ai adds sub-codes without notice, so any it has not documented is `Other`.
-pub(crate) fn end_reason(sub_code: &str) -> EndReason {
-    match sub_code {
+/// A call's end, read from the sub-code Recall.ai gives when its bot leaves a call or fails.
+pub(crate) struct CallEnd {
+    pub(crate) reason: EndReason,
+    /// How long the bot stayed after the call ended, before it left.
+    pub(crate) bot_stayed: TimeDelta,
+}
+
+/// Why the call ended, and how long the bot stayed after, from Recall.ai's sub-code. Recall.ai
+/// adds sub-codes without notice, so any it has not documented is `Other`.
+///
+/// `bot_received_leave_call` is the host ending the meeting for everyone: our own stop has
+/// already cancelled the recording before it asks the bot to leave. Only the everyone-left
+/// wait has a known length; the bot-detection waits run from when Recall.ai decided the others
+/// were bots, which it does not report, so those ends are when the bot left.
+pub(crate) fn call_end(sub_code: &str) -> CallEnd {
+    let reason = match sub_code {
         "timeout_exceeded_everyone_left"
+        | "timeout_exceeded_only_bots_in_call"
         | "timeout_exceeded_only_bots_detected_using_participant_names"
         | "timeout_exceeded_only_bots_detected_using_participant_events" => EndReason::EveryoneLeft,
-        "call_ended_by_host" => EndReason::HostEnded,
+        "call_ended_by_host" | "bot_received_leave_call" => EndReason::HostEnded,
         "bot_kicked_from_call" | "bot_kicked_from_waiting_room" => EndReason::RemovedByHost,
         "timeout_exceeded_noone_joined"
         | "timeout_exceeded_waiting_room"
@@ -276,11 +288,16 @@ pub(crate) fn end_reason(sub_code: &str) -> EndReason {
             EndReason::Inactivity
         }
         "call_ended_by_platform_max_length" => EndReason::TimeLimit,
-        "bot_received_leave_call" => EndReason::Stopped,
         _ => EndReason::Other,
-    }
+    };
+    let bot_stayed = match sub_code {
+        "timeout_exceeded_everyone_left" => EVERYONE_LEFT_TIMEOUT,
+        _ => TimeDelta::zero(),
+    };
+    CallEnd { reason, bot_stayed }
 }
 
+/// Stable per-transcription key: Recall id, else the name, else a shared "unknown" bucket.
 fn participant_key(participant: &Participant) -> String {
     participant
         .id
@@ -1331,6 +1348,10 @@ mod tests {
         for (sub_code, reason) in [
             ("timeout_exceeded_everyone_left", EndReason::EveryoneLeft),
             (
+                "timeout_exceeded_only_bots_in_call",
+                EndReason::EveryoneLeft,
+            ),
+            (
                 "timeout_exceeded_only_bots_detected_using_participant_names",
                 EndReason::EveryoneLeft,
             ),
@@ -1339,6 +1360,7 @@ mod tests {
                 EndReason::EveryoneLeft,
             ),
             ("call_ended_by_host", EndReason::HostEnded),
+            ("bot_received_leave_call", EndReason::HostEnded),
             ("bot_kicked_from_call", EndReason::RemovedByHost),
             ("bot_kicked_from_waiting_room", EndReason::RemovedByHost),
             ("timeout_exceeded_noone_joined", EndReason::NoOneJoined),
@@ -1350,11 +1372,29 @@ mod tests {
             ("timeout_exceeded_silence_detected", EndReason::Inactivity),
             ("call_ended_by_platform_idle", EndReason::Inactivity),
             ("call_ended_by_platform_max_length", EndReason::TimeLimit),
-            ("bot_received_leave_call", EndReason::Stopped),
             ("meeting_not_found", EndReason::Other),
             ("a_code_recall_adds_later", EndReason::Other),
         ] {
-            assert_eq!(end_reason(sub_code), reason, "{sub_code}");
+            assert_eq!(call_end(sub_code).reason, reason, "{sub_code}");
+        }
+    }
+
+    #[test]
+    fn only_the_everyone_left_wait_moves_the_end_back() {
+        assert_eq!(
+            call_end("timeout_exceeded_everyone_left").bot_stayed,
+            EVERYONE_LEFT_TIMEOUT
+        );
+        for sub_code in [
+            "timeout_exceeded_only_bots_detected_using_participant_events",
+            "timeout_exceeded_only_bots_in_call",
+            "call_ended_by_host",
+        ] {
+            assert_eq!(
+                call_end(sub_code).bot_stayed,
+                TimeDelta::zero(),
+                "{sub_code}"
+            );
         }
     }
 

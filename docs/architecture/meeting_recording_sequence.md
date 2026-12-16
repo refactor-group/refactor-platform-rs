@@ -67,10 +67,9 @@ sequenceDiagram
     rect rgb(225, 235, 255)
         Note over BE,Recall: Phase 4b — Bot Leaves the Call
         Recall->>BE: POST /webhooks/recall_ai { event: "bot.call_ended",<br/>data: { data: { sub_code, updated_at }, bot: { id } } }
-        BE->>DB: update_status → Processing, ended_at = updated_at<br/>(minus the 3 min everyone-left wait for everyone_left);<br/>skipped if already Processing or terminal
-        BE->>DB: end_reason from sub_code, only if not yet set (also after completion)
-        BE-->>FE: SSE event: meeting_recording_updated { coaching_session_id }, only if either wrote
-        Note over BE: The bot is created with automatic_leave.everyone_left_timeout = 180 s.<br/>Phase 5's GET /bot/{id}/ fills a reason this webhook never delivered.
+        BE->>DB: record_call_end, one locked write: not ended → Processing,<br/>ended_at = updated_at (minus the 3 min wait for timeout_exceeded_everyone_left),<br/>replacing our own clock; end_reason filled if null.<br/>Completed → end_reason only. Failed or Cancelled → nothing.
+        BE-->>FE: SSE event: meeting_recording_updated { coaching_session_id }, only on a change
+        Note over BE: Bots are created with automatic_leave.everyone_left_timeout = 180 s.<br/>bot_received_leave_call is the host ending the meeting for everyone:<br/>our own stop has already cancelled the recording.<br/>Phase 5's GET /bot/{id}/ records the same end when this webhook never came.
     end
 
     rect rgb(235, 220, 255)

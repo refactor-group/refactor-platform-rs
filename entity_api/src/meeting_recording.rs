@@ -126,26 +126,64 @@ pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Er
     .await
 }
 
-/// Records why the recording's call ended, unless a reason is already recorded; true when it
-/// was. It does not matter whether the recording has ended: a reason that arrives after
-/// completion is still the reason.
-pub async fn set_end_reason(
+/// Records that the recording's call ended at `ended_at`, the provider's time, for `reason`;
+/// true when anything changed.
+///
+/// A recording that has not ended moves to `Processing`, takes `ended_at` (kept within its
+/// lifetime, and replacing a time our own clock gave) with the duration it implies, and the
+/// reason unless one is recorded. A `Completed` recording takes only a missing reason. Any
+/// other ended recording is left alone: its bot was recalled or failed, and the reason it left
+/// says nothing about the call. The row is locked, so racing webhooks apply in turn.
+pub async fn record_call_end(
     db: &DatabaseConnection,
     id: Id,
+    ended_at: Option<DateTimeWithTimeZone>,
     reason: EndReason,
 ) -> Result<bool, Error> {
-    Ok(Entity::update_many()
-        .set(ActiveModel {
-            end_reason: Set(Some(reason)),
-            updated_at: Set(chrono::Utc::now().into()),
-            ..Default::default()
+    db.transaction::<_, bool, Error>(|txn| {
+        Box::pin(async move {
+            let Some(model) = Entity::find_by_id(id).lock_exclusive().one(txn).await? else {
+                return Ok(false);
+            };
+            let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+            let end_reason = model.end_reason.or(Some(reason));
+            let (status, ended_at) = match &model.status {
+                MeetingRecordingStatus::Completed => (model.status.clone(), model.ended_at),
+                status if TERMINAL_RECORDING_STATUSES.contains(status) => return Ok(false),
+                _ => (
+                    MeetingRecordingStatus::Processing,
+                    ended_at
+                        .map(|at| at.clamp(model.created_at, now))
+                        .or(model.ended_at)
+                        .or(Some(now)),
+                ),
+            };
+            if status == model.status
+                && ended_at == model.ended_at
+                && end_reason == model.end_reason
+            {
+                return Ok(false);
+            }
+            let duration_seconds =
+                derive_duration_seconds(model.started_at, ended_at).or(model.duration_seconds);
+            ActiveModel {
+                status: Set(status),
+                ended_at: Set(ended_at),
+                duration_seconds: Set(duration_seconds),
+                end_reason: Set(end_reason),
+                updated_at: Set(now),
+                ..model.into_active_model()
+            }
+            .update(txn)
+            .await?;
+            Ok(true)
         })
-        .filter(Column::Id.eq(id))
-        .filter(Column::EndReason.is_null())
-        .exec(db)
-        .await?
-        .rows_affected
-        > 0)
+    })
+    .await
+    .map_err(|e| match e {
+        TransactionError::Connection(db_err) => db_err.into(),
+        TransactionError::Transaction(err) => err,
+    })
 }
 
 /// Locks the recording and, unless it is missing or has already ended, writes what `write`
@@ -422,7 +460,8 @@ pub async fn update_status(
             return None;
         }
         let new_started_at = artifacts.started_at.or(existing.started_at);
-        let new_ended_at = artifacts.ended_at.or(existing.ended_at);
+        // Our own clock only fills a gap; a provider's time comes through `record_call_end`.
+        let new_ended_at = existing.ended_at.or(artifacts.ended_at);
         // Derive the duration from start and end whenever both are known and none is given.
         let new_duration_seconds = artifacts
             .duration_seconds

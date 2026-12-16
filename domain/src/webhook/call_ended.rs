@@ -5,14 +5,15 @@ use log::*;
 use sea_orm::DatabaseConnection;
 
 use crate::error::Error;
-use crate::gateway::recall_ai;
-use crate::meeting_recording::{
-    self as recording_api, call_ended_at, EndReason, MeetingRecordingStatus, RecordingArtifacts,
-};
+use crate::gateway::recall_ai::{self, CallEnd};
+use crate::meeting_recording::{self as recording_api, EndReason};
 
-/// Moves the bot's recording to `Processing`, ended when the call did, and records why the
-/// call ended. A redelivery, or one that arrives after the recording ended, writes nothing
-/// more than the reason it may still lack, and tells the participants only when it wrote.
+/// Longest sub-code logged as given; Recall.ai's are far shorter.
+const LOGGED_SUB_CODE_CHARS: usize = 64;
+
+/// Records the call's end on the bot's recording, in one locked write: a recording still in
+/// progress moves to `Processing`, ended when the call did; it gets the reason unless it has
+/// one. A redelivery changes nothing, and the participants are told only of a change.
 pub async fn handle(
     db: &DatabaseConnection,
     event_publisher: &events::EventPublisher,
@@ -25,33 +26,21 @@ pub async fn handle(
         return Ok(());
     };
 
-    let reason = sub_code.map_or(EndReason::Other, recall_ai::end_reason);
+    let CallEnd { reason, bot_stayed } = sub_code.map_or(
+        CallEnd {
+            reason: EndReason::Other,
+            bot_stayed: chrono::TimeDelta::zero(),
+        },
+        recall_ai::call_end,
+    );
     info!(
-        "bot.call_ended: recording {} bot {bot_id} left the call: {} ({reason:?})",
+        "bot.call_ended: recording {} bot {bot_id} left the call: {:?} ({reason:?})",
         recording.id,
-        sub_code.unwrap_or("no sub_code")
+        sub_code.map(|code| code.chars().take(LOGGED_SUB_CODE_CHARS).collect::<String>())
     );
 
-    // A recording already `Processing` has an end time from the webhook that moved it.
-    let moved = match recording.status {
-        MeetingRecordingStatus::Processing => None,
-        _ => {
-            let ended_at = call_ended_at(reason, left_at.unwrap_or_else(Utc::now).into());
-            recording_api::update_status(
-                db,
-                recording.id,
-                MeetingRecordingStatus::Processing,
-                RecordingArtifacts {
-                    ended_at: Some(ended_at),
-                    ..Default::default()
-                },
-            )
-            .await?
-        }
-    };
-    let explained = recording_api::set_end_reason(db, recording.id, reason).await?;
-
-    if moved.is_some() || explained {
+    let ended_at = left_at.map(|left| (left - bot_stayed).into());
+    if recording_api::record_call_end(db, recording.id, ended_at, reason).await? {
         recording_api::publish_updated(db, event_publisher, recording.coaching_session_id).await;
     }
     Ok(())
