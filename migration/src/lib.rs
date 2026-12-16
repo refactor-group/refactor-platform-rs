@@ -82,6 +82,7 @@ mod m20261202_000000_add_created_entity_type_to_transcript_suggestions;
 mod m20261204_000000_create_user_notification_settings;
 mod m20261204_000001_create_transcript_analysis_effects;
 mod m20261209_000000_create_action_reviews;
+mod m20261216_000000_add_end_reason_to_meeting_recordings;
 
 pub struct Migrator;
 
@@ -173,6 +174,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261204_000000_create_user_notification_settings::Migration),
             Box::new(m20261204_000001_create_transcript_analysis_effects::Migration),
             Box::new(m20261209_000000_create_action_reviews::Migration),
+            Box::new(m20261216_000000_add_end_reason_to_meeting_recordings::Migration),
         ]
     }
 }

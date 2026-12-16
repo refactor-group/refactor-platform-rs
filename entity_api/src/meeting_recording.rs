@@ -1,5 +1,7 @@
 use super::error::{EntityApiErrorKind, Error};
-use entity::meeting_recording::{ActiveModel, Column, Entity, MeetingRecordingStatus, Model};
+use entity::meeting_recording::{
+    ActiveModel, Column, EndReason, Entity, MeetingRecordingStatus, Model,
+};
 use entity::Id;
 use log::debug;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
@@ -33,6 +35,7 @@ pub async fn claim(db: &DatabaseConnection, session_id: Id) -> Result<Option<Mod
         started_at: Set(None),
         ended_at: Set(None),
         error_message: Set(None),
+        end_reason: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
@@ -98,10 +101,12 @@ pub async fn fail_pending_claim(
         .next())
 }
 
-/// Marks the recording `Cancelled` and ended, unless it already ended or is `Processing`.
+/// Marks the recording `Cancelled`, ended and `Stopped`, unless it already ended or is
+/// `Processing`.
 ///
 /// A `Processing` recording's bot has left the call and its media is on the way, so
-/// cancelling it would only throw the recording away. An end time already recorded is kept.
+/// cancelling it would only throw the recording away. An end time or reason already recorded
+/// is kept.
 ///
 /// Returns the cancelled recording, with whatever bot id it holds at that moment, or `None`
 /// when it was left alone. The row is locked while it is read and written, so a bot id
@@ -116,12 +121,35 @@ pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Er
         (model.status != MeetingRecordingStatus::Processing).then(|| ActiveModel {
             status: Set(MeetingRecordingStatus::Cancelled),
             ended_at: Set(ended_at),
+            end_reason: Set(model.end_reason.or(Some(EndReason::Stopped))),
             duration_seconds: Set(duration_seconds),
             updated_at: Set(now),
             ..model.into_active_model()
         })
     })
     .await
+}
+
+/// Records why the recording's call ended, unless a reason is already recorded; true when it
+/// was. It does not matter whether the recording has ended: a reason that arrives after
+/// completion is still the reason.
+pub async fn set_end_reason(
+    db: &DatabaseConnection,
+    id: Id,
+    reason: EndReason,
+) -> Result<bool, Error> {
+    Ok(Entity::update_many()
+        .set(ActiveModel {
+            end_reason: Set(Some(reason)),
+            updated_at: Set(chrono::Utc::now().into()),
+            ..Default::default()
+        })
+        .filter(Column::Id.eq(id))
+        .filter(Column::EndReason.is_null())
+        .exec(db)
+        .await?
+        .rows_affected
+        > 0)
 }
 
 /// Locks the recording and, unless it is missing or has already ended, writes what `write`
@@ -473,6 +501,7 @@ mod tests {
             started_at: None,
             ended_at: None,
             error_message: None,
+            end_reason: None,
             created_at: now.into(),
             updated_at: now.into(),
         }

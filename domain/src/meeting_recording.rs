@@ -1,9 +1,10 @@
 //! Business logic for meeting recording lifecycle management.
 
-pub use entity::meeting_recording::{MeetingRecordingStatus, Model};
+pub use entity::meeting_recording::{EndReason, MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
     claim_stalled, fail_completed, fail_unless_ended, find_by_bot_id, find_by_id,
-    find_latest_by_coaching_session, try_claim_completed, update_status, RecordingArtifacts,
+    find_latest_by_coaching_session, set_end_reason, try_claim_completed, update_status,
+    RecordingArtifacts,
 };
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
 
 use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::gateway::recall_ai;
 use crate::organization::ensure_not_archived;
 
 /// How long a claim may wait for its bot id before it is taken as abandoned.
@@ -310,6 +312,19 @@ impl Verdict {
     }
 }
 
+/// When the call ended, given why and when the bot left. A bot that saw everyone leave
+/// waited [`recall_ai::EVERYONE_LEFT_TIMEOUT`] before following, so the call ended that long
+/// before it left.
+pub(crate) fn call_ended_at(
+    reason: EndReason,
+    bot_left_at: DateTimeWithTimeZone,
+) -> DateTimeWithTimeZone {
+    match reason {
+        EndReason::EveryoneLeft => bot_left_at - recall_ai::EVERYONE_LEFT_TIMEOUT,
+        _ => bot_left_at,
+    }
+}
+
 /// When the provider says the bot left the call: its first status after being in it.
 fn left_call_at(info: &recording_types::Info) -> Option<DateTimeWithTimeZone> {
     info.status_history
@@ -369,11 +384,19 @@ impl Settler {
         .map_err(|_| meeting_ai::Error::Timeout(format!("looking up bot {bot_id}")))?;
 
         let expired = recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION;
-        let (verdict, left_at) = match lookup {
-            Ok(info) => (Verdict::of(&info), left_call_at(&info)),
-            Err(meeting_ai::Error::NotFound(_)) if expired => {
-                (Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()), None)
+        let (verdict, left_at, end_reason) = match lookup {
+            Ok(info) => {
+                // Set only once the bot has left the call or failed.
+                let end_reason = info.end_reason.as_deref().map(recall_ai::end_reason);
+                let left_at = left_call_at(&info)
+                    .map(|left| end_reason.map_or(left, |reason| call_ended_at(reason, left)));
+                (Verdict::of(&info), left_at, end_reason)
             }
+            Err(meeting_ai::Error::NotFound(_)) if expired => (
+                Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()),
+                None,
+                None,
+            ),
             Err(e) => return Err(e.into()),
         };
         let verdict = match verdict {
@@ -382,6 +405,10 @@ impl Settler {
             }
             verdict => verdict,
         };
+
+        if let Some(reason) = end_reason.filter(|_| !matches!(verdict, Verdict::Running)) {
+            recording_api::set_end_reason(db, recording.id, reason).await?;
+        }
 
         match verdict {
             Verdict::Running => Ok(()),

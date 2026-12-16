@@ -227,6 +227,7 @@ fn recording(transcription: &Model) -> meeting_recording::Model {
         started_at: Some(now.into()),
         ended_at: Some(now.into()),
         error_message: None,
+        end_reason: None,
         created_at: now.into(),
         updated_at: now.into(),
     }

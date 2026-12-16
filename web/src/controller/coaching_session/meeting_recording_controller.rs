@@ -29,7 +29,7 @@ pub struct StartRecordingParams {
         ("coaching_session_id" = Uuid, Path, description = "Coaching session id"),
     ),
     responses(
-        (status = 200, description = "Recording status retrieved"),
+        (status = 200, description = "The session's latest recording, or null when it has none", body = Option<domain::meeting_recording::Model>),
         (status = 401, description = "Unauthorized"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),

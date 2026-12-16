@@ -89,6 +89,7 @@ mod tests {
             started_at: None,
             ended_at: None,
             error_message: None,
+            end_reason: None,
             created_at: now.into(),
             updated_at: now.into(),
         }

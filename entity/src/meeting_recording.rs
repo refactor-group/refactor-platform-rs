@@ -43,6 +43,40 @@ pub enum MeetingRecordingStatus {
     Cancelled,
 }
 
+/// Why a recording's call ended.
+#[derive(
+    Debug, Clone, Copy, Eq, PartialEq, EnumIter, Deserialize, Serialize, DeriveActiveEnum, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[sea_orm(rs_type = "String", db_type = "Text")]
+#[schema(as = entity::meeting_recording::EndReason)]
+pub enum EndReason {
+    /// Every participant left; the call ended when the last one did.
+    #[sea_orm(string_value = "everyone_left")]
+    EveryoneLeft,
+    /// The host ended the meeting.
+    #[sea_orm(string_value = "host_ended")]
+    HostEnded,
+    /// The host removed the bot from the call or its waiting room.
+    #[sea_orm(string_value = "removed_by_host")]
+    RemovedByHost,
+    /// Nobody joined, or the bot was never let in from the waiting room.
+    #[sea_orm(string_value = "no_one_joined")]
+    NoOneJoined,
+    /// The call went silent or idle, so the bot left; people may still be in it.
+    #[sea_orm(string_value = "inactivity")]
+    Inactivity,
+    /// The meeting platform's length limit ended the call.
+    #[sea_orm(string_value = "time_limit")]
+    TimeLimit,
+    /// A participant stopped the recording.
+    #[sea_orm(string_value = "stopped")]
+    Stopped,
+    /// Any other reason the provider gave, including ones added after this was written.
+    #[sea_orm(string_value = "other")]
+    Other,
+}
+
 #[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize, ToSchema)]
 #[schema(as = entity::meeting_recording::Model)]
@@ -63,6 +97,9 @@ pub struct Model {
     pub audio_url: Option<String>,
     pub duration_seconds: Option<i32>,
     pub started_at: Option<DateTimeWithTimeZone>,
+    /// When the call ended, as the provider reports it: for `everyone_left`, when the last
+    /// participant left, not when the bot followed. Our own clock only until the provider's
+    /// time arrives. A stop keeps an end time already recorded.
     pub ended_at: Option<DateTimeWithTimeZone>,
     /// Why a `failed` recording failed; null otherwise.
     ///
@@ -80,6 +117,13 @@ pub struct Model {
     /// Otherwise free text, not for matching: the bot could not be sent, the transcript could
     /// not be started, or "The recording bot was never dispatched."
     pub error_message: Option<String>,
+    /// Why the call ended, or null when unknown: a recording from before this was recorded,
+    /// or one whose bot never reached the call.
+    ///
+    /// One of `everyone_left`, `host_ended`, `removed_by_host`, `no_one_joined`,
+    /// `inactivity`, `time_limit`, `stopped` (a participant stopped it; status `cancelled`)
+    /// or `other`. Set once and never changed.
+    pub end_reason: Option<EndReason>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeWithTimeZone,

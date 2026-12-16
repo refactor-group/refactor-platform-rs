@@ -56,12 +56,21 @@ sequenceDiagram
         FE->>BE: DELETE /coaching_sessions/:id/meeting_recording
         BE->>Recall: POST /api/v1/bot/:bot_id/leave_call/
         Recall-->>BE: 200 (4xx also treated as success — bot may have already left)
-        BE->>DB: cancel → Cancelled, set ended_at unless already set
+        BE->>DB: cancel → Cancelled, end_reason stopped, set ended_at unless already set
         DB-->>BE: recording
         BE-->>FE: SSE event: meeting_recording_updated { coaching_session_id }
         BE-->>FE: 200 { status: "cancelled" }
         FE->>FE: mutate SWR cache
         Note over BE,FE: A latest recording already Completed, Failed or Cancelled,<br/>or Processing (its bot already left), is returned unchanged:<br/>no Recall call, no write, no SSE event
+    end
+
+    rect rgb(225, 235, 255)
+        Note over BE,Recall: Phase 4b — Bot Leaves the Call
+        Recall->>BE: POST /webhooks/recall_ai { event: "bot.call_ended",<br/>data: { data: { sub_code, updated_at }, bot: { id } } }
+        BE->>DB: update_status → Processing, ended_at = updated_at<br/>(minus the 3 min everyone-left wait for everyone_left);<br/>skipped if already Processing or terminal
+        BE->>DB: end_reason from sub_code, only if not yet set (also after completion)
+        BE-->>FE: SSE event: meeting_recording_updated { coaching_session_id }, only if either wrote
+        Note over BE: The bot is created with automatic_leave.everyone_left_timeout = 180 s.<br/>Phase 5's GET /bot/{id}/ fills a reason this webhook never delivered.
     end
 
     rect rgb(235, 220, 255)

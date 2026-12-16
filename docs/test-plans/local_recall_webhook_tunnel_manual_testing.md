@@ -59,7 +59,7 @@ tunnel keeps working (rerun A1 after stopping the second).
 
 **Pass:**
 - the tunnel terminal stays up; the backend log shows `bot.joining_call`, `bot.in_call_recording`,
-  `bot.done`, `recording.done`, `transcript.processing`, then `transcript.done` arriving at
+  `bot.call_ended`, `bot.done`, `recording.done`, `transcript.processing`, then `transcript.done` arriving at
   `/webhooks/recall_ai` with no signature errors;
 - the session page's recording status moves through joining, recording, processing, completed;
 - the transcript appears in the session's transcript panel without a page reload.

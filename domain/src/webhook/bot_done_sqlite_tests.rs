@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use entity::meeting_recording::{self, MeetingRecordingStatus};
+use entity::meeting_recording::{self, EndReason, MeetingRecordingStatus};
 use events::EventPublisher;
 use meeting_ai::traits::recording_bot;
 use meeting_ai::types::recording::Status;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use service::config::Config;
 
+use crate::gateway::recall_ai::EVERYONE_LEFT_TIMEOUT;
 use crate::test_utils::recording_bot::{report, ReportingBot};
 use crate::test_utils::sqlite::read_back::meeting_recording;
 use crate::test_utils::sqlite::{
@@ -136,6 +137,58 @@ async fn a_bot_done_with_no_provider_to_ask_leaves_the_recording_processing() {
         assert_eq!(
             meeting_recording(&db, id).await.status,
             MeetingRecordingStatus::Processing
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_records_why_the_call_ended_when_no_webhook_said() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_noone_joined"),
+            ),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.end_reason,
+            Some(EndReason::NoOneJoined)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_ends_a_call_everyone_left_when_the_last_participant_left() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let left = Utc::now() - TimeDelta::minutes(4);
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_everyone_left"),
+            )
+            .left_call_at(left),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.end_reason, Some(EndReason::EveryoneLeft));
+        assert_eq!(
+            row.ended_at.map(|t| t.timestamp()),
+            Some((left - EVERYONE_LEFT_TIMEOUT).timestamp())
         );
     })
     .await;

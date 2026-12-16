@@ -103,6 +103,7 @@ async fn fixture() -> Fixture {
         started_at: Set(None),
         ended_at: Set(None),
         error_message: Set(None),
+        end_reason: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }

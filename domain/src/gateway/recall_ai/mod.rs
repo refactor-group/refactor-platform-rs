@@ -3,13 +3,14 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use log::*;
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use meeting_ai::types::{recording as recording_types, transcription as transcription_types};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, ExternalErrorKind, InternalErrorKind};
+use crate::meeting_recording::EndReason;
 
 /// Recall.ai provider client. Built once at startup and shared via `AppState`.
 #[derive(Clone)]
@@ -24,12 +25,29 @@ pub struct Provider {
 /// How long Recall.ai keeps a recording's media, transcript included, before deleting it.
 pub(crate) const RETENTION_HOURS: u32 = 168;
 
+/// How long the bot waits in a call everyone else has left before it leaves too. Long enough
+/// that a participant whose connection drops, or who switches devices, rejoins a call the bot
+/// is still recording; short enough that an ended call stops recording, and billing, soon.
+pub(crate) const EVERYONE_LEFT_TIMEOUT: TimeDelta = TimeDelta::minutes(3);
+
 #[derive(Debug, Serialize)]
 struct CreateBotRequest {
     meeting_url: String,
     bot_name: String,
     metadata: BotMetadata,
     recording_config: RecordingConfig,
+    automatic_leave: AutomaticLeave,
+}
+
+#[derive(Debug, Serialize)]
+struct AutomaticLeave {
+    everyone_left_timeout: EveryoneLeftTimeout,
+}
+
+#[derive(Debug, Serialize)]
+struct EveryoneLeftTimeout {
+    /// Seconds.
+    timeout: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -242,6 +260,27 @@ fn recall_transcript_status(status_str: Option<&str>) -> transcription_types::St
 const SEGMENT_GAP_SECS: f64 = 1.5;
 
 /// Stable per-transcription key: Recall id, else the name, else a shared "unknown" bucket.
+/// Why the call ended, from the sub-code Recall.ai gives when its bot leaves a call or fails.
+/// Recall.ai adds sub-codes without notice, so any it has not documented is `Other`.
+pub(crate) fn end_reason(sub_code: &str) -> EndReason {
+    match sub_code {
+        "timeout_exceeded_everyone_left"
+        | "timeout_exceeded_only_bots_detected_using_participant_names"
+        | "timeout_exceeded_only_bots_detected_using_participant_events" => EndReason::EveryoneLeft,
+        "call_ended_by_host" => EndReason::HostEnded,
+        "bot_kicked_from_call" | "bot_kicked_from_waiting_room" => EndReason::RemovedByHost,
+        "timeout_exceeded_noone_joined"
+        | "timeout_exceeded_waiting_room"
+        | "call_ended_by_platform_waiting_room_timeout" => EndReason::NoOneJoined,
+        "timeout_exceeded_silence_detected" | "call_ended_by_platform_idle" => {
+            EndReason::Inactivity
+        }
+        "call_ended_by_platform_max_length" => EndReason::TimeLimit,
+        "bot_received_leave_call" => EndReason::Stopped,
+        _ => EndReason::Other,
+    }
+}
+
 fn participant_key(participant: &Participant) -> String {
     participant
         .id
@@ -495,6 +534,11 @@ impl Provider {
             recording_config: RecordingConfig {
                 retention: Retention::Timed {
                     hours: RETENTION_HOURS,
+                },
+            },
+            automatic_leave: AutomaticLeave {
+                everyone_left_timeout: EveryoneLeftTimeout {
+                    timeout: EVERYONE_LEFT_TIMEOUT.num_seconds(),
                 },
             },
         };
@@ -1258,6 +1302,60 @@ mod tests {
             .await;
 
         assert!(result.is_ok(), "the request carried no 7-day retention");
+    }
+
+    #[tokio::test]
+    async fn create_bot_waits_three_minutes_in_a_call_everyone_left() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/bot/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "automatic_leave": { "everyone_left_timeout": { "timeout": 180 } }
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"id":"bot-test-123"}"#)
+            .create_async()
+            .await;
+
+        let provider = test_provider(&server.url());
+        let result = provider
+            .create_bot("session-abc", "https://zoom.us/j/123", "Bot")
+            .await;
+
+        assert!(result.is_ok(), "the request carried no everyone-left wait");
+    }
+
+    #[test]
+    fn sub_codes_map_to_why_the_call_ended() {
+        for (sub_code, reason) in [
+            ("timeout_exceeded_everyone_left", EndReason::EveryoneLeft),
+            (
+                "timeout_exceeded_only_bots_detected_using_participant_names",
+                EndReason::EveryoneLeft,
+            ),
+            (
+                "timeout_exceeded_only_bots_detected_using_participant_events",
+                EndReason::EveryoneLeft,
+            ),
+            ("call_ended_by_host", EndReason::HostEnded),
+            ("bot_kicked_from_call", EndReason::RemovedByHost),
+            ("bot_kicked_from_waiting_room", EndReason::RemovedByHost),
+            ("timeout_exceeded_noone_joined", EndReason::NoOneJoined),
+            ("timeout_exceeded_waiting_room", EndReason::NoOneJoined),
+            (
+                "call_ended_by_platform_waiting_room_timeout",
+                EndReason::NoOneJoined,
+            ),
+            ("timeout_exceeded_silence_detected", EndReason::Inactivity),
+            ("call_ended_by_platform_idle", EndReason::Inactivity),
+            ("call_ended_by_platform_max_length", EndReason::TimeLimit),
+            ("bot_received_leave_call", EndReason::Stopped),
+            ("meeting_not_found", EndReason::Other),
+            ("a_code_recall_adds_later", EndReason::Other),
+        ] {
+            assert_eq!(end_reason(sub_code), reason, "{sub_code}");
+        }
     }
 
     #[tokio::test]
