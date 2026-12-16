@@ -609,6 +609,103 @@ async fn stopping_a_completed_recording_leaves_it_alone() {
 }
 
 #[tokio::test]
+async fn stopping_a_processing_recording_keeps_what_its_bot_captured() {
+    within_time_limit(async {
+        let (db, session_id, _) = two_member_session_db().await;
+        let processing = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Processing,
+            Some("bot-left"),
+            TimeDelta::zero(),
+        )
+        .await;
+        let bot = Arc::new(CountingBot::default());
+        let recorder = Arc::new(Recorder::default());
+        let publisher = EventPublisher::new().with_handler(recorder.clone());
+
+        let answered = stop(&db, &publisher, Some(&*bot), session_id)
+            .await
+            .expect("the stop answers");
+
+        assert_eq!(answered.id, processing);
+        assert_eq!(answered.status, MeetingRecordingStatus::Processing);
+        assert_eq!(
+            meeting_recording(&db, processing).await.status,
+            MeetingRecordingStatus::Processing
+        );
+        assert!(bot.stopped().is_empty());
+        assert!(recorder.0.lock().expect("the lock is free").is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_keeps_an_end_time_already_recorded() {
+    within_time_limit(async {
+        let (db, session_id) = session_db().await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Recording,
+            Some("bot-recording"),
+            TimeDelta::zero(),
+        )
+        .await;
+        let left_at = ended_at(&db, id, TimeDelta::minutes(5)).await;
+
+        let cancelled = recording_api::cancel(&db, id)
+            .await
+            .expect("the cancel answers")
+            .expect("an active recording is cancelled");
+
+        assert_eq!(cancelled.status, MeetingRecordingStatus::Cancelled);
+        assert_eq!(meeting_recording(&db, id).await.ended_at, Some(left_at));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_processing_recording_does_not_move_back_to_an_earlier_status() {
+    within_time_limit(async {
+        let (db, session_id) = session_db().await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Processing,
+            Some("bot-left"),
+            TimeDelta::zero(),
+        )
+        .await;
+        let left_at = ended_at(&db, id, TimeDelta::minutes(1)).await;
+
+        let updated = update_status(
+            &db,
+            id,
+            MeetingRecordingStatus::Recording,
+            RecordingArtifacts::default(),
+        )
+        .await
+        .expect("the update runs");
+
+        assert!(updated.is_none(), "{updated:?}");
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.status, MeetingRecordingStatus::Processing);
+        assert_eq!(row.ended_at, Some(left_at));
+    })
+    .await;
+}
+
+/// Records that the recording's bot left `ago`, and returns that time.
+async fn ended_at(db: &DatabaseConnection, id: Id, ago: TimeDelta) -> DateTimeWithTimeZone {
+    let left_at: DateTimeWithTimeZone = (chrono::Utc::now() - ago).into();
+    let mut row = meeting_recording(db, id).await.into_active_model();
+    row.ended_at = Set(Some(left_at));
+    row.update(db).await.expect("the end time is written");
+    left_at
+}
+
+#[tokio::test]
 async fn a_status_update_does_not_overwrite_a_recording_that_already_ended() {
     within_time_limit(async {
         let (db, session_id) = session_db().await;

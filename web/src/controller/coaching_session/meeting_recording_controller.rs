@@ -111,7 +111,7 @@ pub async fn create(
         ("coaching_session_id" = Uuid, Path, description = "Coaching session id"),
     ),
     responses(
-        (status = 200, description = "Recording bot stopped, or the latest recording unchanged when it had already ended"),
+        (status = 200, description = "Recording bot stopped, or the latest recording unchanged when it had already ended or is processing (its bot already left)"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "No active recording found for this session"),
         (status = 500, description = "Internal Server Error"),
