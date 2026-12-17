@@ -5,7 +5,7 @@ use super::{
     error::{EntityApiErrorKind, Error},
     organization,
 };
-use crate::user::{self, parse_timezone};
+use crate::user::{self, zone_or_utc};
 use crate::user_role::is_member;
 use chrono::Utc;
 use entity::{
@@ -444,7 +444,7 @@ impl Participant {
 
 /// The name of the zone the backend uses for a stored `timezone`.
 fn zone_name(timezone: &str) -> String {
-    parse_timezone(timezone).name().to_string()
+    zone_or_utc(timezone).name().to_string()
 }
 
 /// What a relationship lets its caller do, and whose leaving its organization blocks

@@ -24,7 +24,7 @@ use utoipa::{IntoParams, ToSchema};
 pub use entity::users::Role;
 
 /// The IANA zone `raw` names, or UTC when it does not parse.
-pub fn parse_timezone(raw: &str) -> Tz {
+pub fn zone_or_utc(raw: &str) -> Tz {
     raw.parse().unwrap_or(chrono_tz::UTC)
 }
 
