@@ -56,7 +56,7 @@ sequenceDiagram
         FE->>BE: DELETE /coaching_sessions/:id/meeting_recording
         BE->>Recall: POST /api/v1/bot/:bot_id/leave_call/
         Recall-->>BE: 200 (4xx also treated as success — bot may have already left)
-        BE->>DB: update_status → Cancelled, set ended_at
+        BE->>DB: cancel → Cancelled, set ended_at unless already set
         DB-->>BE: recording
         BE-->>FE: SSE event: meeting_recording_updated { coaching_session_id }
         BE-->>FE: 200 { status: "cancelled" }
@@ -67,7 +67,8 @@ sequenceDiagram
     rect rgb(235, 220, 255)
         Note over BE,Recall: Phase 5 — Bot Shutdown
         Recall->>BE: POST /webhooks/recall_ai { event: "bot.done",<br/>data: { bot: { id } } }
-        BE->>DB: update_status → Processing (idempotent — already Processing, skipped if terminal)
+        BE->>DB: update_status → Processing (skipped if already Processing or terminal;<br/>no write and no SSE event on a redelivery)
+        Note over BE: A later webhook for an earlier bot status never moves<br/>a Processing recording back
         BE->>Recall: GET /api/v1/bot/{id}/ (5s limit)
         Note over BE,Recall: No recording → Failed (call_ended sub_code as error_message)<br/>Finished recording → same path as recording.done<br/>Lookup fails → stays Processing for the stall sweep
     end

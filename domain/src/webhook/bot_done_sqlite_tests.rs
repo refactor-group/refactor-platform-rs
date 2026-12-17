@@ -140,3 +140,61 @@ async fn a_bot_done_with_no_provider_to_ask_leaves_the_recording_processing() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_redelivered_bot_done_writes_nothing_to_a_processing_recording() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let (session_id, _) = seed_coaching_session(&db).await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Processing,
+            Some("bot-1"),
+            TimeDelta::hours(1),
+        )
+        .await;
+        let before = meeting_recording(&db, id).await;
+
+        bot_done(&db, None).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.updated_at,
+            before.updated_at,
+            "a redelivery must not hold off the stall sweep"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_redelivered_bot_done_still_settles_a_processing_recording() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let (session_id, _) = seed_coaching_session(&db).await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Processing,
+            Some("bot-1"),
+            TimeDelta::zero(),
+        )
+        .await;
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_noone_joined"),
+            ),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.status,
+            MeetingRecordingStatus::Failed
+        );
+    })
+    .await;
+}

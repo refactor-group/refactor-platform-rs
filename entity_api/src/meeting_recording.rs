@@ -98,7 +98,8 @@ pub async fn fail_pending_claim(
         .next())
 }
 
-/// Marks the recording `Cancelled` and ended now, unless it already ended.
+/// Marks the recording `Cancelled` and ended, unless it already ended. An end time already
+/// recorded is kept.
 ///
 /// Returns the cancelled recording, with whatever bot id it holds at that moment, or `None`
 /// when it had already ended. The row is locked while it is read and written, so a bot id
@@ -106,22 +107,24 @@ pub async fn fail_pending_claim(
 pub async fn cancel(db: &DatabaseConnection, id: Id) -> Result<Option<Model>, Error> {
     write_unless_ended(db, id, |model| {
         let now: DateTimeWithTimeZone = chrono::Utc::now().into();
+        let ended_at = model.ended_at.or(Some(now));
         let duration_seconds = model
             .duration_seconds
-            .or_else(|| derive_duration_seconds(model.started_at, Some(now)));
-        ActiveModel {
+            .or_else(|| derive_duration_seconds(model.started_at, ended_at));
+        Some(ActiveModel {
             status: Set(MeetingRecordingStatus::Cancelled),
-            ended_at: Set(Some(now)),
+            ended_at: Set(ended_at),
             duration_seconds: Set(duration_seconds),
             updated_at: Set(now),
             ..model.into_active_model()
-        }
+        })
     })
     .await
 }
 
 /// Locks the recording and, unless it is missing or has already ended, writes what `write`
-/// makes of it; returns the written row, or `None`.
+/// makes of it; returns the written row, or `None` when nothing was written. `write` may
+/// also decline, by returning `None`.
 ///
 /// Every write that must leave an ended recording alone goes through here, so a webhook, a
 /// stop and the stall sweep racing on one recording cannot overwrite one another.
@@ -131,7 +134,7 @@ async fn write_unless_ended<F>(
     write: F,
 ) -> Result<Option<Model>, Error>
 where
-    F: FnOnce(Model) -> ActiveModel + Send + 'static,
+    F: FnOnce(Model) -> Option<ActiveModel> + Send + 'static,
 {
     db.transaction::<_, Option<Model>, Error>(|txn| {
         Box::pin(async move {
@@ -143,7 +146,10 @@ where
             else {
                 return Ok(None);
             };
-            Ok(Some(write(model).update(txn).await?))
+            let Some(changes) = write(model) else {
+                return Ok(None);
+            };
+            Ok(Some(changes.update(txn).await?))
         })
     })
     .await
@@ -327,14 +333,14 @@ async fn end_unless_ended(
                 .or_else(|| derive_duration_seconds(model.started_at, new_ended_at)),
         };
         let new_error_message = error_message.or_else(|| model.error_message.clone());
-        ActiveModel {
+        Some(ActiveModel {
             status: Set(status),
             ended_at: Set(new_ended_at),
             duration_seconds: Set(new_duration_seconds),
             error_message: Set(new_error_message),
             updated_at: Set(now),
             ..model.into_active_model()
-        }
+        })
     })
     .await
 }
@@ -371,10 +377,13 @@ pub struct RecordingArtifacts {
 }
 
 /// Moves a recording that has not ended to `status`, with optional artifact fields;
-/// returns it, or `None` when there is none or it had already ended.
+/// returns it, or `None` when there is none, it had already ended, or it is `Processing`.
 ///
-/// The row is locked while it is read and written, so a webhook arriving alongside the one
-/// that ends the recording cannot write over its final status.
+/// A `Processing` recording's bot has left the call, so a late webhook for an earlier status,
+/// or a redelivered one, leaves it alone: no move back, and no fresh `updated_at` to hold off
+/// the stall sweep. The row is locked while it is read and written, so a
+/// webhook arriving alongside the one that ends the recording cannot write over its final
+/// status.
 pub async fn update_status(
     db: &DatabaseConnection,
     id: Id,
@@ -383,6 +392,9 @@ pub async fn update_status(
 ) -> Result<Option<Model>, Error> {
     debug!("Updating meeting recording status: {id}");
     write_unless_ended(db, id, move |existing| {
+        if existing.status == MeetingRecordingStatus::Processing {
+            return None;
+        }
         let new_started_at = artifacts.started_at.or(existing.started_at);
         let new_ended_at = artifacts.ended_at.or(existing.ended_at);
         // Derive the duration from start and end whenever both are known and none is given.
@@ -390,7 +402,7 @@ pub async fn update_status(
             .duration_seconds
             .or(existing.duration_seconds)
             .or_else(|| derive_duration_seconds(new_started_at, new_ended_at));
-        ActiveModel {
+        Some(ActiveModel {
             status: Set(status),
             video_url: Set(artifacts.video_url.or(existing.video_url.clone())),
             audio_url: Set(artifacts.audio_url.or(existing.audio_url.clone())),
@@ -400,7 +412,7 @@ pub async fn update_status(
             error_message: Set(artifacts.error_message.or(existing.error_message.clone())),
             updated_at: Set(chrono::Utc::now().into()),
             ..existing.into_active_model()
-        }
+        })
     })
     .await
 }
