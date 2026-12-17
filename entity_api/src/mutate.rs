@@ -77,6 +77,14 @@ pub struct UpdateMap {
     map: HashMap<String, Option<Value>>,
 }
 
+impl FromIterator<(String, Option<Value>)> for UpdateMap {
+    fn from_iter<I: IntoIterator<Item = (String, Option<Value>)>>(entries: I) -> Self {
+        Self {
+            map: entries.into_iter().collect(),
+        }
+    }
+}
+
 impl UpdateMap {
     /// Creates a new empty UpdateMap.
     pub fn new() -> Self {

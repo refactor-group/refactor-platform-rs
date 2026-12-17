@@ -64,6 +64,7 @@ pub async fn index(
     request_body = CreateMemberParams,
     responses(
         (status = 201, description = "User created successfully", body = domain::users::Model),
+        (status = 400, description = "`timezone` names no IANA zone: JSON `{status_code, error: \"invalid_timezone\", message}`; nothing is created and no email sent"),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
         (status = 409, description = "The relationship is refused, and nothing is created and no email sent: the organization is archived, the person named in `relationship` is not a member of it, or the two people already have a relationship of the other kind in the organization (`details.reason` `pair_already_related`, `details.relationship_id` the existing relationship)"),
@@ -84,14 +85,15 @@ pub(crate) async fn create(
     }: OrganizationAdminAccess,
     Json(params): Json<CreateMemberParams>,
 ) -> Result<impl IntoResponse, Error> {
+    let (user, relationship) = params.into_parts()?;
     let user = UserApi::create_in_organization(
         app_state.db_conn_ref(),
         &app_state.config,
         &DatabaseRecorder,
         &authenticated_user,
         &organization,
-        params.user,
-        params.relationship.map(Into::into),
+        user,
+        relationship.map(Into::into),
     )
     .await?;
     // Id only. The Debug form of the model carries the hashed password.

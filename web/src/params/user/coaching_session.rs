@@ -69,9 +69,8 @@ pub(crate) struct IndexParams {
     /// Optional: IANA timezone for evaluating `from_date`/`to_date` as
     /// calendar-day boundaries in that zone. Omitted = UTC-naive boundaries.
     ///
-    /// Validated in the handler via `chrono_tz::Tz::from_str`; invalid → 400
-    /// `invalid_timezone`. Kept as `String` so the offending value is
-    /// preserved for the structured discriminator response.
+    /// Parsed in the handler as a `Timezone`; an unknown zone is the `invalid_timezone`
+    /// 400. Kept as `String` so that 400 can name the value sent.
     pub(crate) tz: Option<String>,
     /// Optional: field to sort by (e.g., "date", "created_at")
     pub(crate) sort_by: Option<SortField>,
@@ -277,12 +276,8 @@ pub enum GroupByParam {
 
 /// Query parameters for GET `/users/{user_id}/coaching_sessions/counts`.
 ///
-/// The `tz` field carries an IANA timezone identifier as a raw string; the
-/// handler parses it via `chrono_tz::Tz::from_str` and returns
-/// `WebErrorKind::InvalidTimezone` (400) if it does not match. Keeping the
-/// type as `String` rather than `chrono_tz::Tz` here lets the handler
-/// produce a structured discriminator response with the offending value
-/// rather than Axum's default plain-text rejection.
+/// `tz` stays a `String` and the handler parses it as a `Timezone`, so an unknown zone
+/// is the structured `invalid_timezone` 400 naming it, not Axum's plain-text rejection.
 #[derive(Debug, Deserialize, IntoParams)]
 pub(crate) struct CountsByMonthParams {
     #[serde(skip)]

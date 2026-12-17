@@ -3,8 +3,6 @@
 //! layer — the domain never raises boundary-validation errors (which would
 //! surface as 422 through the domain error chain).
 
-use std::str::FromStr;
-
 use chrono::{NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use domain::search::{self, Cursor, Filters, HitType, Spec, TimeRange};
@@ -15,6 +13,7 @@ use sea_orm::entity::prelude::DateTimeWithTimeZone;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
+use super::timezone::Timezone;
 use crate::error::WebErrorKind;
 use crate::Error;
 
@@ -134,13 +133,12 @@ impl IndexParams {
 
         let types = resolve_types(self.types.as_deref())?;
 
-        // The shared `InvalidTimezone`, not `InvalidParam`, so every `tz` endpoint
-        // has one source for `invalid_timezone`.
-        let tz = match self.tz.as_deref() {
-            Some(raw) => Tz::from_str(raw)
-                .map_err(|_| Error::Web(WebErrorKind::InvalidTimezone(raw.to_string())))?,
-            None => Tz::UTC,
-        };
+        let tz = self
+            .tz
+            .as_deref()
+            .map(str::parse::<Timezone>)
+            .transpose()?
+            .map_or(Tz::UTC, Tz::from);
 
         let cursor = self
             .cursor

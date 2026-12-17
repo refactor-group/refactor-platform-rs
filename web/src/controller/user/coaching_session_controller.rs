@@ -1,17 +1,15 @@
 use crate::controller::ApiResponse;
-use crate::error::WebErrorKind;
 use crate::extractors::{compare_api_version::CompareApiVersion, user_self_access::UserSelfAccess};
+use crate::params::timezone::Timezone;
 use crate::params::user::coaching_session::{
     include_options, CountsByMonthParams, GroupByParam, IndexParams, NearestParams,
 };
 use crate::{AppState, Error};
-use std::str::FromStr;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use chrono_tz::Tz;
 use domain::search::visibility_for;
 use domain::{coaching_session as CoachingSessionApi, QuerySort};
 use log::*;
@@ -67,19 +65,13 @@ pub async fn index(
     // Set user_id from path parameter and apply defaults
     let params = params.with_user_id(user_id).apply_defaults();
 
-    // Validate the optional IANA timezone identifier before touching the DB.
-    // Mirrors the counts handler: on failure surface a structured 400 with
-    // `error: "invalid_timezone"`. Normalize to the canonical IANA name via
-    // `tz.name()` so deprecated aliases are accepted but a single canonical
-    // string is propagated downstream.
-    let tz_name = match params.tz.as_deref() {
-        Some(raw) => {
-            let tz = Tz::from_str(raw)
-                .map_err(|_| Error::Web(WebErrorKind::InvalidTimezone(raw.to_string())))?;
-            Some(tz.name().to_string())
-        }
-        None => None,
-    };
+    // An unknown zone is the `invalid_timezone` 400, refused before touching the DB.
+    let tz_name = params
+        .tz
+        .as_deref()
+        .map(str::parse::<Timezone>)
+        .transpose()?
+        .map(|zone| zone.to_string());
 
     let includes = include_options(&params.include);
     let sort_column = params.get_sort_column();
@@ -221,11 +213,8 @@ pub async fn counts(
         GroupByParam::Month => (),
     }
 
-    // Validate the IANA timezone identifier before touching the DB. On failure
-    // surface a structured 400 with `error: "invalid_timezone"` so callers can
-    // branch on the discriminator (see web/src/error.rs).
-    let tz = Tz::from_str(&params.tz)
-        .map_err(|_| Error::Web(WebErrorKind::InvalidTimezone(params.tz.clone())))?;
+    // An unknown zone is the `invalid_timezone` 400, refused before touching the DB.
+    let tz: Timezone = params.tz.parse()?;
 
     let counts = CoachingSessionApi::find_counts_by_month_for_user(
         app_state.db_conn_ref(),
