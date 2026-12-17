@@ -27,7 +27,8 @@ secrecy = { version = "0.8", features = ["serde"] }
 service = { path = "../service" }
 log = "0.4.22"
 rand = "0.8"
-reqwest = { version = "0.12.12", features = ["json", "stream"] }
+# No `default-tls`: every client is rustls via the `tls` crate.
+reqwest = { version = "0.12.12", default-features = false, features = ["json", "stream", "charset", "http2"] }
 tls = { path = "../tls" }
 rusty-s3 = { version = "0.10", default-features = false, features = ["rustcrypto"] }
 sha2 = "0.10"
