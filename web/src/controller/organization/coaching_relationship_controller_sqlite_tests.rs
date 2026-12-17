@@ -292,6 +292,21 @@ async fn a_coaching_relationship_lists_its_coach_then_its_coachee() {
     .await;
 }
 
+#[tokio::test]
+async fn a_participant_whose_stored_zone_does_not_parse_reads_as_utc() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let r1 = app.fixture.r1;
+        let coachee = app.fixture.user(Caller::Coachee);
+        set_timezone(app.db(), coachee, "Mars/Base").await;
+
+        let data = read_as(&mut app, Caller::Coach, r1).await;
+
+        assert_eq!(data["participants"][1]["timezone"], "UTC", "{data}");
+    })
+    .await;
+}
+
 /// KIND-48
 #[tokio::test]
 async fn a_colleague_relationship_lists_both_as_colleagues_coach_seat_first() {

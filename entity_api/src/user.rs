@@ -4,6 +4,7 @@ use super::mutate::{self, UpdateMap};
 use async_trait::async_trait;
 use axum_login::{AuthnBackend, UserId};
 use chrono::{NaiveTime, Utc};
+use chrono_tz::Tz;
 
 use entity::users::{ActiveModel, Column, Entity, Model};
 use entity::working_hours::{self, Field, Invalid};
@@ -21,6 +22,11 @@ use std::sync::Arc;
 use utoipa::{IntoParams, ToSchema};
 
 pub use entity::users::Role;
+
+/// The IANA zone `raw` names, or UTC when it does not parse.
+pub fn parse_timezone(raw: &str) -> Tz {
+    raw.parse().unwrap_or(chrono_tz::UTC)
+}
 
 /// Postgres index backing the global uniqueness of `users.email`.
 const EMAIL_UNIQUE_INDEX: &str = "users_email_key";

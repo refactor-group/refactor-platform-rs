@@ -5,7 +5,7 @@ use super::{
     error::{EntityApiErrorKind, Error},
     organization,
 };
-use crate::user;
+use crate::user::{self, parse_timezone};
 use crate::user_role::is_member;
 use chrono::Utc;
 use entity::{
@@ -418,7 +418,8 @@ pub struct Participant {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
-    /// This person's profile time zone, an IANA name such as `Europe/London`.
+    /// This person's profile time zone, an IANA name such as `Europe/London`; `UTC` when
+    /// the stored zone is not one.
     pub timezone: String,
     /// What this person is to the relationship, from its kind and their seat.
     pub role: Role,
@@ -434,11 +435,16 @@ impl Participant {
             first_name: user.first_name.clone(),
             last_name: user.last_name.clone(),
             email: user.email.clone(),
-            timezone: user.timezone.clone(),
+            timezone: zone_name(&user.timezone),
             role: relationship.kind.rules().role(seat),
             is_member,
         }
     }
+}
+
+/// The name of the zone the backend uses for a stored `timezone`.
+fn zone_name(timezone: &str) -> String {
+    parse_timezone(timezone).name().to_string()
 }
 
 /// What a relationship lets its caller do, and whose leaving its organization blocks
@@ -1034,7 +1040,7 @@ impl CoachingRelationshipWithUserNames {
                 first_name: self.coach_first_name.clone(),
                 last_name: self.coach_last_name.clone(),
                 email: self.coach_email.clone(),
-                timezone: self.coach_timezone.clone(),
+                timezone: zone_name(&self.coach_timezone),
                 role: rules.role(Seat::CoachId),
                 is_member: self.membership.coach_is_member,
             },
@@ -1043,7 +1049,7 @@ impl CoachingRelationshipWithUserNames {
                 first_name: self.coachee_first_name.clone(),
                 last_name: self.coachee_last_name.clone(),
                 email: self.coachee_email.clone(),
-                timezone: self.coachee_timezone.clone(),
+                timezone: zone_name(&self.coachee_timezone),
                 role: rules.role(Seat::CoacheeId),
                 is_member: self.membership.coachee_is_member,
             },
