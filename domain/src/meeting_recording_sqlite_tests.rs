@@ -574,6 +574,7 @@ async fn stopping_an_active_recording_cancels_it_and_tells_both_participants() {
         .expect("the stop succeeds");
 
     assert_eq!(stopped.status, MeetingRecordingStatus::Cancelled);
+    assert_eq!(stopped.end_reason, Some(EndReason::Stopped));
     assert_eq!(bot.stopped(), vec![bot_id]);
     assert_one_update_to(&recorder, session_id, participants);
 }

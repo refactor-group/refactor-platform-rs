@@ -418,6 +418,7 @@ pub async fn seed_active_recording(db: &DatabaseConnection, session_id: Id) -> S
         started_at: Set(None),
         ended_at: Set(None),
         error_message: Set(None),
+        end_reason: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
@@ -762,6 +763,7 @@ pub async fn seed_completed_transcription(
         started_at: Set(None),
         ended_at: Set(None),
         error_message: Set(None),
+        end_reason: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }

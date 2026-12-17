@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use entity::meeting_recording::{self, MeetingRecordingStatus};
+use entity::meeting_recording::{self, EndReason, MeetingRecordingStatus};
 use events::EventPublisher;
 use meeting_ai::traits::recording_bot;
 use meeting_ai::types::recording::Status;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use service::config::Config;
 
+use crate::gateway::recall_ai::EVERYONE_LEFT_TIMEOUT;
 use crate::test_utils::recording_bot::{report, ReportingBot};
 use crate::test_utils::sqlite::read_back::meeting_recording;
 use crate::test_utils::sqlite::{
@@ -18,7 +19,7 @@ use crate::test_utils::sqlite::{
 use crate::webhook::{dispatch, Event};
 use crate::Id;
 
-/// A session whose recording is in a call with bot `bot-1`; returns the recording.
+/// A session whose recording, made an hour ago, is in a call with bot `bot-1`; returns it.
 async fn recording_in_call(db: &DatabaseConnection) -> Id {
     let (session_id, _) = seed_coaching_session(db).await;
     seed_meeting_recording(
@@ -26,7 +27,7 @@ async fn recording_in_call(db: &DatabaseConnection) -> Id {
         session_id,
         MeetingRecordingStatus::WaitingRoom,
         Some("bot-1"),
-        TimeDelta::zero(),
+        TimeDelta::hours(1),
     )
     .await
 }
@@ -195,6 +196,127 @@ async fn a_redelivered_bot_done_still_settles_a_processing_recording() {
             meeting_recording(&db, id).await.status,
             MeetingRecordingStatus::Failed
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_records_why_the_call_ended_when_no_webhook_said() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_noone_joined"),
+            ),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        assert_eq!(
+            meeting_recording(&db, id).await.end_reason,
+            Some(EndReason::NoOneJoined)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_done_ends_a_call_everyone_left_when_the_last_participant_left() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let id = recording_in_call(&db).await;
+        let left = Utc::now() - TimeDelta::minutes(4);
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_everyone_left"),
+            )
+            .left_call_at(left),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.end_reason, Some(EndReason::EveryoneLeft));
+        assert_eq!(
+            row.ended_at.map(|t| t.timestamp()),
+            Some((left - EVERYONE_LEFT_TIMEOUT).timestamp())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_still_processing_its_media_records_why_and_when_the_call_ended() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let (session_id, _) = seed_coaching_session(&db).await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Processing,
+            Some("bot-1"),
+            TimeDelta::hours(1),
+        )
+        .await;
+        let left = Utc::now() - TimeDelta::minutes(4);
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(Status::Processing, &[], Some("call_ended_by_host")).left_call_at(left),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.status, MeetingRecordingStatus::Processing);
+        assert_eq!(row.end_reason, Some(EndReason::HostEnded));
+        assert_eq!(row.ended_at.map(|t| t.timestamp()), Some(left.timestamp()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bot_never_let_in_keeps_its_reason_when_its_recording_fails() {
+    within_time_limit(async {
+        let db = Arc::new(database().await);
+        let (session_id, _) = seed_coaching_session(&db).await;
+        let id = seed_meeting_recording(
+            &db,
+            session_id,
+            MeetingRecordingStatus::Pending,
+            Some("bot-1"),
+            TimeDelta::hours(1),
+        )
+        .await;
+        crate::webhook::call_ended::handle(
+            &db,
+            &EventPublisher::new(),
+            "bot-1",
+            Some("timeout_exceeded_waiting_room"),
+            Some(Utc::now()),
+        )
+        .await
+        .expect("bot.call_ended is handled");
+        let bot = ReportingBot::default().reports(
+            "bot-1",
+            report(
+                Status::Completed,
+                &[],
+                Some("timeout_exceeded_waiting_room"),
+            ),
+        );
+
+        bot_done(&db, Some(Arc::new(bot))).await;
+
+        let row = meeting_recording(&db, id).await;
+        assert_eq!(row.status, MeetingRecordingStatus::Failed);
+        assert_eq!(row.end_reason, Some(EndReason::NoOneJoined));
     })
     .await;
 }
