@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
+use entity_api::meeting_recording as recording_api;
 use events::{DomainEvent, EventHandler, EventPublisher};
 use sea_orm::DatabaseConnection;
 
@@ -17,7 +18,6 @@ use crate::test_utils::sqlite::{
 };
 use crate::webhook::bot_status;
 use crate::Id;
-use entity_api::meeting_recording as recording_api;
 
 /// Counts the events it is handed.
 #[derive(Default)]

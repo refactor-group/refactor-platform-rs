@@ -1,7 +1,6 @@
 use super::error::{EntityApiErrorKind, Error};
-use entity::meeting_recording::{
-    ActiveModel, Column, EndReason, Entity, MeetingRecordingStatus, Model,
-};
+use entity::meeting_recording::{ActiveModel, Column, Entity};
+pub use entity::meeting_recording::{EndReason, MeetingRecordingStatus, Model};
 use entity::Id;
 use log::debug;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};

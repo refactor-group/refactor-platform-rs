@@ -1,10 +1,9 @@
 //! Business logic for meeting recording lifecycle management.
 
-pub use entity::meeting_recording::{EndReason, MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
     claim_stalled, fail_completed, fail_unless_ended, find_by_bot_id, find_by_id,
     find_latest_by_coaching_session, record_call_end, try_claim_completed, update_status,
-    RecordingArtifacts,
+    EndReason, MeetingRecordingStatus, Model, RecordingArtifacts,
 };
 
 use std::collections::HashMap;
