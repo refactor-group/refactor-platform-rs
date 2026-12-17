@@ -17,3 +17,16 @@ async fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::crypto::aws_lc_rs::default_provider;
+    use rustls::NamedGroup;
+
+    #[test]
+    fn default_provider_prefers_hybrid_post_quantum_key_exchange() {
+        let preferred = default_provider().kx_groups.first().map(|g| g.name());
+
+        assert_eq!(preferred, Some(NamedGroup::X25519MLKEM768));
+    }
+}

@@ -5,7 +5,8 @@ edition = "2021"
 
 [dependencies]
 # HTTP client with middleware
-reqwest = { version = "0.12.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12.12", features = ["json"] }
+tls = { path = "../tls" }
 reqwest-middleware = "0.3"
 reqwest-retry = "0.6"
 

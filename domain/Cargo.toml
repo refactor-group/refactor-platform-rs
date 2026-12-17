@@ -27,7 +27,8 @@ secrecy = { version = "0.8", features = ["serde"] }
 service = { path = "../service" }
 log = "0.4.22"
 rand = "0.8"
-reqwest = { version = "0.12.12", features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12.12", features = ["json", "stream"] }
+tls = { path = "../tls" }
 rusty-s3 = { version = "0.10", default-features = false, features = ["rustcrypto"] }
 sha2 = "0.10"
 tempfile = "3"

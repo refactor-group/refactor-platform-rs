@@ -165,8 +165,8 @@ async fn an_unknown_bot_is_not_found() {
         .create_async()
         .await;
     let provider = Provider {
-        client: reqwest::Client::new(),
-        download_client: reqwest::Client::new(),
+        client: tls::http_client_builder().build().expect("client builds"),
+        download_client: tls::http_client_builder().build().expect("client builds"),
         base_url: server.url(),
     };
 

@@ -24,8 +24,7 @@ pub(crate) async fn client(config: &Config) -> Result<reqwest::Client, Error> {
     })?;
     let headers = SecretAuth::new(secret).headers()?;
 
-    Ok(reqwest::Client::builder()
-        .use_rustls_tls()
+    Ok(tls::http_client_builder()
         .default_headers(headers)
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)

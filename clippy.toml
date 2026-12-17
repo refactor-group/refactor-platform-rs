@@ -1,0 +1,8 @@
+# Every reqwest client must come from `tls::http_client_builder()` so it offers
+# post-quantum key exchange with the aws-lc-rs provider.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "use tls::http_client_builder()" },
+    { path = "reqwest::Client::builder", reason = "use tls::http_client_builder()" },
+    { path = "reqwest::ClientBuilder::new", reason = "use tls::http_client_builder()" },
+    { path = "reqwest::get", reason = "use tls::http_client_builder()" },
+]

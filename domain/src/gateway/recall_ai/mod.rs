@@ -508,15 +508,13 @@ impl Provider {
         header_value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, header_value);
 
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let client = tls::http_client_builder()
             .default_headers(headers)
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
 
-        let download_client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let download_client = tls::http_client_builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
@@ -1093,8 +1091,8 @@ mod tests {
 
     fn test_provider(base_url: &str) -> Provider {
         Provider {
-            client: reqwest::Client::new(),
-            download_client: reqwest::Client::new(),
+            client: tls::http_client_builder().build().expect("client builds"),
+            download_client: tls::http_client_builder().build().expect("client builds"),
             base_url: base_url.to_string(),
         }
     }

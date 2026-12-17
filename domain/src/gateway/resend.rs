@@ -156,8 +156,7 @@ enum Posted {
 async fn build_client(config: &Config) -> Result<reqwest::Client, Error> {
     let headers = build_auth_headers(config).await?;
 
-    Ok(reqwest::Client::builder()
-        .use_rustls_tls()
+    Ok(tls::http_client_builder()
         .default_headers(headers)
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)

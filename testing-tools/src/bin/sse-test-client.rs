@@ -67,6 +67,8 @@ enum ScenarioChoice {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    tls::install_crypto_provider()?;
+
     let cli = Cli::parse();
 
     if cli.verbose {
@@ -83,7 +85,7 @@ async fn main() -> Result<()> {
 
     // Authenticate users
     println!("{} Authenticating users...", "→".blue());
-    let client = reqwest::Client::new();
+    let client = tls::http_client_builder().build()?;
     let user1 = login(&client, &cli.base_url, &user1_creds).await?;
     let user2 = login(&client, &cli.base_url, &user2_creds).await?;
 

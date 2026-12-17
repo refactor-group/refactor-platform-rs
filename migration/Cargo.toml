@@ -16,7 +16,7 @@ uuid = { version = "1.11.0", features = ["v4", "serde"] }
 
 [dependencies.sea-orm-migration]
 version = "2.0.3"
-features = ["runtime-tokio-rustls", "sqlx-postgres"]
+features = ["runtime-tokio-native-tls", "sqlx-postgres"]
 
 [lints]
 workspace = true
