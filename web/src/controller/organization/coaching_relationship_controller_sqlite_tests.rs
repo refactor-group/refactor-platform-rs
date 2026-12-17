@@ -13,7 +13,7 @@ use chrono::TimeDelta;
 use domain::coaching_relationship_kind::Kind;
 use domain::test_utils::sqlite::fixture::{
     archive_organization, make_colleagues, remove_roles, seed_action_assigned_to,
-    seed_content_free_session, seed_session_starting_in, set_role,
+    seed_content_free_session, seed_session_starting_in, set_role, set_timezone,
 };
 use domain::test_utils::sqlite::read_back::{
     pending_invites, relationship_row, relationships_between, reminders_sent, session_schedule,
@@ -257,6 +257,7 @@ async fn a_coaching_relationship_lists_its_coach_then_its_coachee() {
             app.fixture.user(Caller::Coach),
             app.fixture.user(Caller::Coachee),
         );
+        set_timezone(app.db(), coachee, "Europe/London").await;
 
         let data = read_as(&mut app, Caller::Coach, r1).await;
 
@@ -268,6 +269,7 @@ async fn a_coaching_relationship_lists_its_coach_then_its_coachee() {
                     "first_name": "Coach",
                     "last_name": "Access",
                     "email": Caller::Coach.email(),
+                    "timezone": "UTC",
                     "role": "coach",
                     "is_member": true,
                 },
@@ -276,6 +278,7 @@ async fn a_coaching_relationship_lists_its_coach_then_its_coachee() {
                     "first_name": "Coachee",
                     "last_name": "Access",
                     "email": Caller::Coachee.email(),
+                    "timezone": "Europe/London",
                     "role": "coachee",
                     "is_member": true,
                 },

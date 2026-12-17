@@ -418,6 +418,8 @@ pub struct Participant {
     pub first_name: String,
     pub last_name: String,
     pub email: String,
+    /// This person's profile time zone, an IANA name such as `Europe/London`.
+    pub timezone: String,
     /// What this person is to the relationship, from its kind and their seat.
     pub role: Role,
     /// Whether this person still holds a role in the relationship's organization.
@@ -425,20 +427,14 @@ pub struct Participant {
 }
 
 impl Participant {
-    /// The person in `relationship`'s `seat`, their role taken from its kind.
-    pub fn new(
-        relationship: &Model,
-        seat: Seat,
-        first_name: String,
-        last_name: String,
-        email: String,
-        is_member: bool,
-    ) -> Self {
+    /// `user` in `relationship`'s `seat`, their role taken from its kind.
+    pub fn new(relationship: &Model, seat: Seat, user: &users::Model, is_member: bool) -> Self {
         Self {
             id: relationship.participant(seat),
-            first_name,
-            last_name,
-            email,
+            first_name: user.first_name.clone(),
+            last_name: user.last_name.clone(),
+            email: user.email.clone(),
+            timezone: user.timezone.clone(),
             role: relationship.kind.rules().role(seat),
             is_member,
         }
@@ -582,6 +578,8 @@ fn select_with_user_names(
         .column_as(Expr::cust("coachees.last_name"), "coachee_last_name")
         .column_as(Expr::cust("coaches.email"), "coach_email")
         .column_as(Expr::cust("coachees.email"), "coachee_email")
+        .column_as(Expr::cust("coaches.timezone"), "coach_timezone")
+        .column_as(Expr::cust("coachees.timezone"), "coachee_timezone")
 }
 
 /// Pairs a coaching relationship with the names and emails of its coach and coachee.
@@ -605,6 +603,8 @@ fn with_user_names(
         coachee_last_name: coachee.last_name.clone(),
         coach_email: coach.email.clone(),
         coachee_email: coachee.email.clone(),
+        coach_timezone: coach.timezone.clone(),
+        coachee_timezone: coachee.timezone.clone(),
         created_at: coaching_relationship.created_at,
         updated_at: coaching_relationship.updated_at,
         membership: Membership {
@@ -991,6 +991,8 @@ pub struct CoachingRelationshipWithUserNames {
     pub coachee_last_name: String,
     pub coach_email: String,
     pub coachee_email: String,
+    pub coach_timezone: String,
+    pub coachee_timezone: String,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     #[sea_orm(nested)]
@@ -1032,6 +1034,7 @@ impl CoachingRelationshipWithUserNames {
                 first_name: self.coach_first_name.clone(),
                 last_name: self.coach_last_name.clone(),
                 email: self.coach_email.clone(),
+                timezone: self.coach_timezone.clone(),
                 role: rules.role(Seat::CoachId),
                 is_member: self.membership.coach_is_member,
             },
@@ -1040,6 +1043,7 @@ impl CoachingRelationshipWithUserNames {
                 first_name: self.coachee_first_name.clone(),
                 last_name: self.coachee_last_name.clone(),
                 email: self.coachee_email.clone(),
+                timezone: self.coachee_timezone.clone(),
                 role: rules.role(Seat::CoacheeId),
                 is_member: self.membership.coachee_is_member,
             },
@@ -1157,6 +1161,8 @@ mod wire_tests {
             coachee_last_name: String::new(),
             coach_email: String::new(),
             coachee_email: String::new(),
+            coach_timezone: String::new(),
+            coachee_timezone: String::new(),
             created_at: now,
             updated_at: now,
             membership: Membership::default(),
@@ -1326,7 +1332,7 @@ mod tests {
             db.into_transaction_log(),
             [Transaction::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                r#"SELECT "coaching_relationships"."id", "coaching_relationships"."organization_id", "coaching_relationships"."coach_id", "coaching_relationships"."coachee_id", CAST("coaching_relationships"."kind" AS "text"), "coaching_relationships"."slug", "coaching_relationships"."created_at", "coaching_relationships"."updated_at", coaches.first_name AS "coach_first_name", coaches.last_name AS "coach_last_name", coachees.first_name AS "coachee_first_name", coachees.last_name AS "coachee_last_name", coaches.email AS "coach_email", coachees.email AS "coachee_email", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coach_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($1 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coach_is_member", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coachee_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($2 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coachee_is_member" FROM "refactor_platform"."coaching_relationships" JOIN "refactor_platform"."users" AS "coaches" ON "coaching_relationships"."coach_id" = "coaches"."id" JOIN "refactor_platform"."users" AS "coachees" ON "coaching_relationships"."coachee_id" = "coachees"."id" WHERE "coaching_relationships"."organization_id" IN (SELECT "organizations"."id" FROM "refactor_platform"."organizations" WHERE "organizations"."id" = $3)"#,
+                r#"SELECT "coaching_relationships"."id", "coaching_relationships"."organization_id", "coaching_relationships"."coach_id", "coaching_relationships"."coachee_id", CAST("coaching_relationships"."kind" AS "text"), "coaching_relationships"."slug", "coaching_relationships"."created_at", "coaching_relationships"."updated_at", coaches.first_name AS "coach_first_name", coaches.last_name AS "coach_last_name", coachees.first_name AS "coachee_first_name", coachees.last_name AS "coachee_last_name", coaches.email AS "coach_email", coachees.email AS "coachee_email", coaches.timezone AS "coach_timezone", coachees.timezone AS "coachee_timezone", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coach_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($1 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coach_is_member", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coachee_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($2 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coachee_is_member" FROM "refactor_platform"."coaching_relationships" JOIN "refactor_platform"."users" AS "coaches" ON "coaching_relationships"."coach_id" = "coaches"."id" JOIN "refactor_platform"."users" AS "coachees" ON "coaching_relationships"."coachee_id" = "coachees"."id" WHERE "coaching_relationships"."organization_id" IN (SELECT "organizations"."id" FROM "refactor_platform"."organizations" WHERE "organizations"."id" = $3)"#,
                 [
                     "super_admin".into(),
                     "super_admin".into(),
