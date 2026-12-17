@@ -113,6 +113,15 @@ pub struct UpdateParams {
 }
 
 impl UpdateParams {
+    /// These params without a `timezone` equal to `stored`: resending the stored zone is no
+    /// change, so an unparseable zone already stored cannot block other edits.
+    pub(crate) fn without_stored_timezone(self, stored: &str) -> Self {
+        Self {
+            timezone: self.timezone.filter(|zone| zone != stored),
+            ..self
+        }
+    }
+
     /// The profile fields sent, by column; time zone and working hours go only through
     /// [`UpdateUser`], parsed.
     fn profile_fields(self) -> impl Iterator<Item = (&'static str, Value)> {

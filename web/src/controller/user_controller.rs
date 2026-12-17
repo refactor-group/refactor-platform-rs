@@ -138,7 +138,7 @@ pub async fn update(
     UserApi::update(
         app_state.db_conn_ref(),
         user_id,
-        UpdateUser::try_from(params)?,
+        UpdateUser::try_from(params.without_stored_timezone(&user.timezone))?,
     )
     .await?;
     Ok(Json(ApiResponse::new(StatusCode::NO_CONTENT.into(), ())))

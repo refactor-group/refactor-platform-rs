@@ -8,6 +8,7 @@
 //! `web/src/test_utils/README.md` describes the people and the database.
 
 use axum::http::{Method, StatusCode};
+use domain::test_utils::sqlite::fixture::set_timezone;
 use domain::test_utils::sqlite::read_back::{timezone, working_hours};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use serde_json::json;
@@ -82,6 +83,31 @@ async fn a_time_zone_that_names_none_is_refused_and_not_stored() {
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
         assert_eq!(reply.body["error"], "invalid_timezone", "{}", reply.body);
         assert_eq!(timezone(app.db(), coachee).await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resending_an_unparseable_stored_zone_does_not_block_other_edits() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let coachee = app.fixture.user(Caller::Coachee);
+        set_timezone(app.db(), coachee, "America/Bogus").await;
+
+        let reply = app
+            .send(
+                Caller::Coachee,
+                Method::PUT,
+                &format!("/users/{coachee}"),
+                Some(json!({ "timezone": "America/Bogus", "first_name": "Changed" })),
+            )
+            .await;
+
+        assert!(reply.status.is_success(), "{}", reply.body);
+        assert_eq!(
+            timezone(app.db(), coachee).await.as_deref(),
+            Some("America/Bogus")
+        );
     })
     .await;
 }
