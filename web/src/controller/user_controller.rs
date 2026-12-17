@@ -117,7 +117,7 @@ pub async fn read(
     request_body = UpdateParams,
     responses(
         (status = 204, description = "Successfully updated a User", body = ()),
-        (status = 400, description = "Invalid user_id"),
+        (status = 400, description = "Invalid user_id, or `timezone` names no IANA zone: JSON `{status_code, error: \"invalid_timezone\", message}`, nothing written"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 422, description = "Invalid working hours. JSON `{status_code, error: \"validation_error\", message}`"),

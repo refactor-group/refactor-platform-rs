@@ -304,6 +304,32 @@ async fn a_member_body_with_the_replaced_coach_id_is_refused() {
     .await;
 }
 
+#[tokio::test]
+async fn a_member_whose_time_zone_names_none_is_not_added_or_emailed() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (o1, coach) = (app.fixture.o1, app.fixture.user(Caller::Coach));
+        let mut body = new_member_body(coach);
+        body["timezone"] = json!("Mars/Base");
+        app.take_emailed().await;
+
+        let reply = app
+            .send(
+                Caller::Admin,
+                Method::POST,
+                &format!("/organizations/{o1}/users"),
+                Some(body),
+            )
+            .await;
+
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.body["error"], "invalid_timezone", "{}", reply.body);
+        assert_eq!(user_with_email(app.db(), NEW_EMAIL).await, None);
+        assert_eq!(app.take_emailed().await, Vec::<String>::new());
+    })
+    .await;
+}
+
 /// ORG-02
 #[tokio::test]
 async fn non_admins_cannot_add_a_member() {

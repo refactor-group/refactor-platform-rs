@@ -4,7 +4,6 @@ pub(crate) mod coaching_session;
 pub(crate) mod goal;
 pub(crate) mod notification_settings;
 
-use domain::error::Error;
 use domain::user::{self as UserApi, WorkingHoursPatch};
 use domain::{users, users::Role, IntoUpdateMap, UpdateMap};
 use sea_orm::Value;
@@ -14,6 +13,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::coaching_relationship::InviteeRelationshipParams;
 use super::deserialize_clearable;
+use super::timezone::Timezone;
+use crate::Error;
 
 /// Query parameters for an exact-match user lookup by email.
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
@@ -62,6 +63,23 @@ pub struct CreateMemberParams {
     _coach_id: Option<IgnoredAny>,
 }
 
+impl CreateMemberParams {
+    /// The member to create, refused when their time zone names none, and the relationship
+    /// to create with them.
+    pub(crate) fn into_parts(
+        self,
+    ) -> Result<(users::Model, Option<InviteeRelationshipParams>), Error> {
+        let timezone = self.user.timezone.parse::<Timezone>()?.to_string();
+        Ok((
+            users::Model {
+                timezone,
+                ..self.user
+            },
+            self.relationship,
+        ))
+    }
+}
+
 /// Refuses a `coach_id` key as the unknown field it now is.
 fn refuse_coach_id<'de, D: Deserializer<'de>>(_: D) -> Result<Option<IgnoredAny>, D::Error> {
     Err(D::Error::custom(
@@ -77,6 +95,8 @@ pub struct UpdateParams {
     pub last_name: Option<String>,
     pub display_name: Option<String>,
     pub github_profile_url: Option<String>,
+    /// An IANA zone name such as `Europe/London`; any other string is the `invalid_timezone`
+    /// 400.
     pub timezone: Option<String>,
     /// Per-coach default coaching-session duration in minutes (1..=480).
     /// Validated in entity_api via the `Duration` newtype. `i16` matches
@@ -93,53 +113,35 @@ pub struct UpdateParams {
 }
 
 impl UpdateParams {
-    /// The profile fields; working hours are written only through [`UpdateUser`].
-    fn profile_update_map(self) -> UpdateMap {
-        let mut update_map = UpdateMap::new();
-        if let Some(email) = self.email {
-            update_map.insert("email".to_string(), Some(Value::String(Some(email))));
-        }
-        if let Some(first_name) = self.first_name {
-            update_map.insert(
-                "first_name".to_string(),
-                Some(Value::String(Some(first_name))),
-            );
-        }
-        if let Some(last_name) = self.last_name {
-            update_map.insert(
-                "last_name".to_string(),
-                Some(Value::String(Some(last_name))),
-            );
-        }
-        if let Some(display_name) = self.display_name {
-            update_map.insert(
-                "display_name".to_string(),
-                Some(Value::String(Some(display_name))),
-            );
-        }
-        if let Some(github_profile_url) = self.github_profile_url {
-            update_map.insert(
-                "github_profile_url".to_string(),
-                Some(Value::String(Some(github_profile_url))),
-            );
-        }
-        if let Some(timezone) = self.timezone {
-            update_map.insert("timezone".to_string(), Some(Value::String(Some(timezone))));
-        }
-        if let Some(default_duration) = self.default_coaching_session_duration_minutes {
-            update_map.insert(
-                "default_coaching_session_duration_minutes".to_string(),
-                Some(Value::SmallInt(Some(default_duration))),
-            );
-        }
-        update_map
+    /// The profile fields sent, by column; time zone and working hours go only through
+    /// [`UpdateUser`], parsed.
+    fn profile_fields(self) -> impl Iterator<Item = (&'static str, Value)> {
+        [
+            ("email", self.email),
+            ("first_name", self.first_name),
+            ("last_name", self.last_name),
+            ("display_name", self.display_name),
+            ("github_profile_url", self.github_profile_url),
+        ]
+        .into_iter()
+        .filter_map(|(key, text)| text.map(|text| (key, Value::String(Some(text)))))
+        .chain(
+            self.default_coaching_session_duration_minutes
+                .map(|minutes| {
+                    (
+                        "default_coaching_session_duration_minutes",
+                        Value::SmallInt(Some(minutes)),
+                    )
+                }),
+        )
     }
 }
 
-/// A user update with its working hours already parsed into times.
+/// A user update with its time zone and working hours already parsed.
 #[derive(Debug)]
 pub struct UpdateUser {
     params: UpdateParams,
+    timezone: Option<Timezone>,
     working_hours: WorkingHoursPatch,
 }
 
@@ -154,12 +156,18 @@ impl TryFrom<UpdateParams> for UpdateUser {
     type Error = Error;
 
     fn try_from(params: UpdateParams) -> Result<Self, Self::Error> {
+        let timezone = params
+            .timezone
+            .as_deref()
+            .map(str::parse::<Timezone>)
+            .transpose()?;
         let working_hours = UserApi::parse_working_hours(
             sent(&params.working_hours_start),
             sent(&params.working_hours_end),
         )?;
         Ok(Self {
             params,
+            timezone,
             working_hours,
         })
     }
@@ -167,17 +175,22 @@ impl TryFrom<UpdateParams> for UpdateUser {
 
 impl IntoUpdateMap for UpdateUser {
     fn into_update_map(self) -> UpdateMap {
-        let mut update_map = self.params.profile_update_map();
-        [
+        let timezone = self
+            .timezone
+            .map(|zone| ("timezone", Value::String(Some(zone.to_string()))));
+        let working_hours = [
             ("working_hours_start", self.working_hours.start),
             ("working_hours_end", self.working_hours.end),
         ]
         .into_iter()
-        .filter_map(|(key, time)| time.map(|time| (key, time)))
-        .for_each(|(key, time)| {
-            update_map.insert(key.to_string(), Some(Value::ChronoTime(Some(time))));
-        });
-        update_map
+        .filter_map(|(key, time)| time.map(|time| (key, Value::ChronoTime(Some(time)))));
+
+        self.params
+            .profile_fields()
+            .chain(timezone)
+            .chain(working_hours)
+            .map(|(key, value)| (key.to_string(), Some(value)))
+            .collect()
     }
 }
 

@@ -1,4 +1,5 @@
 use super::{AttachRoleParams, CreateMemberParams, UpdateParams, UpdateRoleParams, UpdateUser};
+use crate::error::WebErrorKind;
 use crate::Error;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
@@ -143,7 +144,13 @@ fn update_user_rejects_working_hours_off_the_step() {
     let error = UpdateUser::try_from(update_params(Some("09:15"), None))
         .expect_err("09:15 is not on a 30-minute step");
 
-    assert!(matches!(error.error_kind, DomainErrorKind::Validation(_)));
+    assert!(matches!(
+        error,
+        Error::Domain(DomainError {
+            error_kind: DomainErrorKind::Validation(_),
+            ..
+        })
+    ));
 }
 
 /// A null cannot clear a NOT NULL column, so it must fail rather than read as omitted.
@@ -156,8 +163,44 @@ fn update_user_rejects_a_null_working_hours_value() {
     let error = UpdateUser::try_from(params).expect_err("null is not HH:MM");
 
     assert!(matches!(
-        error.error_kind,
-        DomainErrorKind::Validation(ref message) if message.starts_with("working_hours_end")
+        error,
+        Error::Domain(DomainError {
+            error_kind: DomainErrorKind::Validation(ref message),
+            ..
+        }) if message.starts_with("working_hours_end")
+    ));
+}
+
+/// Only a parsed zone may reach the column.
+#[test]
+fn update_user_writes_the_parsed_time_zone() {
+    let params = UpdateParams {
+        timezone: Some("Europe/London".to_string()),
+        ..update_params(None, None)
+    };
+
+    let map = UpdateUser::try_from(params)
+        .expect("an IANA zone")
+        .into_update_map();
+
+    assert_eq!(
+        map.get_value("timezone"),
+        Some(&Value::String(Some("Europe/London".to_string())))
+    );
+}
+
+#[test]
+fn update_user_refuses_a_zone_that_names_none() {
+    let params = UpdateParams {
+        timezone: Some("Mars/Base".to_string()),
+        ..update_params(None, None)
+    };
+
+    let error = UpdateUser::try_from(params).expect_err("no such zone");
+
+    assert!(matches!(
+        error,
+        Error::Web(WebErrorKind::InvalidTimezone(ref raw)) if raw == "Mars/Base"
     ));
 }
 
@@ -166,6 +209,7 @@ fn update_user_carries_only_the_parsed_working_hours_sent() {
     let start = NaiveTime::from_hms_opt(9, 30, 0).expect("valid time");
     let map = UpdateUser {
         params: update_params(None, None),
+        timezone: None,
         working_hours: WorkingHoursPatch {
             start: Some(start),
             end: None,

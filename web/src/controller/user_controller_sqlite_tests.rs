@@ -8,7 +8,7 @@
 //! `web/src/test_utils/README.md` describes the people and the database.
 
 use axum::http::{Method, StatusCode};
-use domain::test_utils::sqlite::read_back::working_hours;
+use domain::test_utils::sqlite::read_back::{timezone, working_hours};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use serde_json::json;
 
@@ -59,6 +59,29 @@ async fn only_the_user_changes_their_own_settings() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
             assert_eq!(working_hours(app.db(), coachee).await, before, "{caller:?}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_time_zone_that_names_none_is_refused_and_not_stored() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let coachee = app.fixture.user(Caller::Coachee);
+        let before = timezone(app.db(), coachee).await;
+
+        let reply = app
+            .send(
+                Caller::Coachee,
+                Method::PUT,
+                &format!("/users/{coachee}"),
+                Some(json!({ "timezone": "Mars/Base", "first_name": "Changed" })),
+            )
+            .await;
+
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.body["error"], "invalid_timezone", "{}", reply.body);
+        assert_eq!(timezone(app.db(), coachee).await, before);
     })
     .await;
 }
