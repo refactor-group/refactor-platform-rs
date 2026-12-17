@@ -1803,16 +1803,9 @@ fn participants(
     users: &HashMap<Id, users::Model>,
 ) -> Option<[Participant; 2]> {
     let participant = |seat: Seat, is_member: bool| {
-        users.get(&rel.relationship.participant(seat)).map(|user| {
-            Participant::new(
-                &rel.relationship,
-                seat,
-                user.first_name.clone(),
-                user.last_name.clone(),
-                user.email.clone(),
-                is_member,
-            )
-        })
+        users
+            .get(&rel.relationship.participant(seat))
+            .map(|user| Participant::new(&rel.relationship, seat, user, is_member))
     };
     Some([
         participant(Seat::CoachId, rel.membership.coach_is_member)?,

@@ -20,6 +20,8 @@ fn listed_row() -> BTreeMap<String, Value> {
         ("coachee_last_name".to_string(), name("Two")),
         ("coach_email".to_string(), name("coach@example.com")),
         ("coachee_email".to_string(), name("coachee@example.com")),
+        ("coach_timezone".to_string(), name("UTC")),
+        ("coachee_timezone".to_string(), name("UTC")),
         ("created_at".to_string(), now.into()),
         ("updated_at".to_string(), now.into()),
         ("coach_is_member".to_string(), true.into()),
