@@ -41,7 +41,7 @@ pub fn week_end(_user: &users::Model) -> Weekday {
 
 /// `user`'s IANA timezone, or UTC when theirs does not parse.
 pub fn timezone(user: &users::Model) -> Tz {
-    user.timezone.parse().unwrap_or(chrono_tz::UTC)
+    user::zone_or_utc(&user.timezone)
 }
 
 pub async fn find_by<P>(db: &DatabaseConnection, params: P) -> Result<Vec<users::Model>, Error>
