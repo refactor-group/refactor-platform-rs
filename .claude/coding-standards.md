@@ -301,12 +301,11 @@ pub async fn get_user(
 
 ### HTTP Clients (reqwest TLS)
 
-**CRITICAL:** Every `reqwest::Client` built in production code must opt into rustls explicitly with `.use_rustls_tls()`. Never use `reqwest::Client::new()`, bare `reqwest::get(...)`, or `Client::builder().build()` without the TLS opt-in.
+**CRITICAL:** Every `reqwest::Client` in this workspace, tests included, must start from `tls::http_client_builder()`. It installs the aws-lc-rs crypto provider, checks that it offers the post-quantum hybrid key exchange `X25519MLKEM768` first, and returns `reqwest::Client::builder().use_rustls_tls()`. `clippy.toml` disallows `reqwest::Client::new()`, `Client::builder()`, `ClientBuilder::new()` and `reqwest::get(...)` everywhere else.
 
 ```rust
-// ✅ Good — explicit rustls
-let client = reqwest::Client::builder()
-    .use_rustls_tls()
+// ✅ Good — rustls with the aws-lc-rs provider
+let client = tls::http_client_builder()
     .timeout(Duration::from_secs(30))
     .build()?;
 
@@ -314,13 +313,15 @@ let client = reqwest::Client::builder()
 let client = reqwest::Client::new();
 let response = reqwest::get(url).await?;
 let client = reqwest::Client::builder().timeout(...).build()?;
+// ❌ Bad — skips the provider check
+let client = reqwest::Client::builder().use_rustls_tls().build()?;
 ```
 
-**Why:** Cargo features are unioned across the workspace. Several deps pull in reqwest with default features, which enables `default-tls` (native-tls/OpenSSL). When both backends are compiled in, `Client::new()` / `reqwest::get(...)` default to native-tls, which reads CA roots from the runtime container's system trust store. The production runtime image (`debian:bookworm-slim`) intentionally ships **without** `ca-certificates` — keeping it out minimizes attack surface and acts as a tripwire that fails loudly when this rule is violated. Rustls bundles its trust roots via `webpki-roots` and works regardless of the system store, so `.use_rustls_tls()` is the only safe choice. **Do not "fix" a TLS failure by installing `ca-certificates` in the runtime image** — fix the offending reqwest call to use rustls.
+**Why:** Cargo features are unioned across the workspace. `domain` and `meeting-auth` declare reqwest with `default-features = false` so `default-tls` (native-tls/OpenSSL) stays out of the shipped binaries; a crate that re-enables reqwest's defaults brings it back, and then `Client::new()` / `reqwest::get(...)` default to native-tls, which reads CA roots from the runtime container's system trust store. The production runtime image (`debian:bookworm-slim`) intentionally ships **without** `ca-certificates` — keeping it out minimizes attack surface and acts as a tripwire that fails loudly when this rule is violated. Rustls bundles its trust roots via `webpki-roots` and works regardless of the system store, so rustls is the only safe choice. The `tls` crate enables reqwest's `-no-provider` rustls variant, so ring is not compiled in (CI fails if it returns). `http_client_builder()` installs aws-lc-rs, and the backend's `main` calls `tls::install_crypto_provider()` first so a conflicting provider fails at startup. **Do not "fix" a TLS failure by installing `ca-certificates` in the runtime image** — fix the offending reqwest call to use rustls.
 
-**Pre-signed download URLs:** Do not reuse a client whose `default_headers` includes `Authorization` for downloads from pre-signed URLs (e.g. S3, Recall.ai transcript downloads). Build a second header-less rustls client and store it alongside the authenticated one. See `domain::gateway::recall_ai::Provider::{client, download_client}` for the pattern.
+**Pre-signed download URLs:** Do not reuse a client whose `default_headers` includes `Authorization` for downloads from pre-signed URLs (e.g. S3, Recall.ai transcript downloads). Build a second header-less client from `tls::http_client_builder()` and store it alongside the authenticated one. See `domain::gateway::recall_ai::Provider::{client, download_client}` for the pattern.
 
-**Review checklist:** grep for `reqwest::Client::new()`, `reqwest::get(`, and `Client::builder()` whenever touching gateway/HTTP code. The only acceptable bare-default uses are test helpers under `#[cfg(test)]` and binaries in `testing-tools/`.
+**Enforcement:** clippy's `disallowed_methods` lint (configured in `clippy.toml`) rejects `Client::new()`, `Client::builder()`, `ClientBuilder::new()` and `reqwest::get(...)` in every crate, tests included; the only `#[expect]` is inside the `tls` crate. It cannot see `Client::default()`, `ClientBuilder::default()` or a derived `Default` on a struct holding a client, so reviewers check for those.
 
 ### Database Transactions
 
@@ -504,6 +505,6 @@ When reviewing or writing code, ensure:
 - [ ] Entity-derived types are accessed via `domain::<module>::<Type>` in web code (never `entity_api::...` or `entity::...`)
 - [ ] Async operations don't block the runtime
 - [ ] Public APIs have doc comments
-- [ ] Every `reqwest::Client` is built with `.use_rustls_tls()`; no `reqwest::Client::new()` or bare `reqwest::get(...)` in production code
+- [ ] Every `reqwest::Client` is built from `tls::http_client_builder()`; no `reqwest::Client::new()` or bare `reqwest::get(...)` in any code
 - [ ] Code passes `cargo clippy` without warnings
 - [ ] Code is formatted with `cargo fmt`

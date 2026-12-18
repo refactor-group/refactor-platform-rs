@@ -110,8 +110,7 @@ impl Provider {
         client_secret: SecretString,
         redirect_uri: String,
     ) -> Result<Self, reqwest::Error> {
-        let http_client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let http_client = tls::http_client_builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()?;

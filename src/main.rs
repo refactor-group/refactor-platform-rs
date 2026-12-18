@@ -35,6 +35,10 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
+    if let Err(err) = tls::install_crypto_provider() {
+        eprintln!("{err}");
+        process::exit(1);
+    }
     service::load_env_file();
     let config = Config::new();
     Logger::init_logger(&config);

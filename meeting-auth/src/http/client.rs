@@ -83,8 +83,7 @@ impl Builder {
     ///
     /// An authenticated HTTP client with middleware configured.
     pub fn build(self) -> Result<Client, reqwest::Error> {
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let client = tls::http_client_builder()
             .timeout(self.config.timeout)
             .user_agent(self.config.user_agent)
             .build()?;

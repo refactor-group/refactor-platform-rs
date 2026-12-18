@@ -73,6 +73,24 @@ jobs:
       - name: Run format check
         run: cargo fmt --all -- --check
 
+      # ring has no post-quantum key exchange; when compiled in, rustls and
+      # sqlx can pick it over aws-lc-rs. Shipped binaries must not link it.
+      - name: Check ring is not in shipped binaries
+        # Only "ring is not in the lockfile" counts as absent; any other cargo error fails.
+        run: |
+          for pkgs in "-p refactor_platform_rs -p migration" "-p docs-collab-server"; do
+            if ! out=$(cargo tree --locked -e normal,build $pkgs -i ring 2>cargo-tree.err); then
+              grep -q "did not match any packages" cargo-tree.err && continue
+              cat cargo-tree.err
+              exit 1
+            fi
+            if [ -n "$out" ]; then
+              echo "::error::ring is a dependency of $pkgs:"
+              echo "$out"
+              exit 1
+            fi
+          done
+
       # Each job keeps its own cache: clippy output cannot serve a real build.
       # Only main saves, so PRs never evict the entries they restore from.
       - name: Use cached dependencies

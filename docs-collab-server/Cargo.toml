@@ -17,7 +17,9 @@ path = "src/main.rs"
 axum = { version = "0.7", features = ["ws"] }
 
 # Storage
-sqlx = { version = "0.9", features = ["postgres", "time", "runtime-tokio", "tls-rustls"] }
+sqlx = { version = "0.9", features = ["postgres", "time", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+# sqlx uses the aws-lc-rs default provider; `prefer-post-quantum` puts X25519MLKEM768 first.
+rustls = { version = "0.23.27", features = ["aws_lc_rs", "prefer-post-quantum"] }
 
 # Concurrent map
 dashmap = "6"
@@ -57,7 +59,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 proptest = "1"
 tokio-tungstenite = "0.24"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
