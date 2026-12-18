@@ -79,6 +79,7 @@ FAKE=00000000-0000-0000-0000-000000000000
 | `james.hodapp@gmail.com` (**coach**, the two-org user) | User, coaches dinah | User |
 | `dmanley@hotmail.com` (**coachee**) | User, coached by caleb | |
 | `jim@refactorgroup.com` (**b_admin**) | | **Admin** |
+| `other_user@gmail.com` | User | |
 
 Add one org A member who never signs in, for sections F and H:
 
@@ -167,7 +168,7 @@ After a flush, with E's logins recorded:
 
 | # | Step | Expect |
 |---|---|---|
-| F1 | `activity a_admin $ORG_A` | One entry per org A member (caleb, james, dinah, never), each `user_id` once, ordered by `user_id`; compare with `q "SELECT DISTINCT user_id FROM refactor_platform.user_roles WHERE organization_id = '$ORG_A' ORDER BY 1;"` |
+| F1 | `activity a_admin $ORG_A` | One entry per org A member (caleb, james, dinah, `other_user@gmail.com`, never), each `user_id` once, ordered by `user_id`; compare with `q "SELECT DISTINCT user_id FROM refactor_platform.user_roles WHERE organization_id = '$ORG_A' ORDER BY 1;"` |
 | F2 | F1's entry for `$U_NEVER` | `last_login_at: null`, `last_active_at: null` |
 | F3 | Each entry's keys | Exactly `user_id`, `last_login_at`, `last_active_at` |
 | F4 | `activity super $ORG_A` and `activity super $ORG_B`, james's entry in each | The same two values in both: activity is platform-wide |
