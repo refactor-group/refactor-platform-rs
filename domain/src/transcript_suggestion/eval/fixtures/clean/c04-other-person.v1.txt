@@ -1,0 +1,13 @@
+# C4 one colleague commits to keep the other updated and to send them notes, and the other commits to an introduction; each body names the other person, worded as a script.
+# session: Tuesday 2026-12-01
+# next_session: Tuesday 2026-12-15 10:00
+# kind: colleague
+# coach: Alice Smith
+# coachee: Bob Lee
+[s1 00:05] Bob Lee: The vendor contract is signed, so I move to the platform team next month.
+[s2 00:12] Alice Smith: Nice. How do you want to keep me in the loop?
+[s3 00:18] Bob Lee: I'll keep you updated on how the contract and the move go.
+[s4 00:26] Alice Smith: Could you also send me your handover notes by Friday?
+[s5 00:32] Bob Lee: Sure, I can do that.
+[s6 00:37] Alice Smith: And I'll introduce you to Tomas on the platform team before our next session.
+[s7 00:45] Bob Lee: Thanks, that would help.

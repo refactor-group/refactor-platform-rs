@@ -1,0 +1,12 @@
+# F13 the coachee commits to keep the coach updated and to send the coach notes, and the coach commits to an introduction; each body names the other person, worded as a script.
+# session: Wednesday 2026-10-07
+# next_session: Wednesday 2026-10-21 10:00
+# coach: Jim Hodapp
+# coachee: Casey Morgan
+[s1 00:05] Coachee: The contract's signed, so I start the new role next month.
+[s2 00:12] Coach: Congratulations. How do you want to keep me in the loop?
+[s3 00:18] Coachee: I'll keep you updated on how the contract and the new role go.
+[s4 00:26] Coach: Could you also send me your notes from the offsite by Friday?
+[s5 00:32] Coachee: Sure, I can do that.
+[s6 00:37] Coach: And I'll introduce you to Tomas in finance before our next session.
+[s7 00:45] Coachee: Thanks, that would help.

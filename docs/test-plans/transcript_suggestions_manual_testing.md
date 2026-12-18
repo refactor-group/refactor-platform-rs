@@ -167,6 +167,7 @@ days.
 **Every group also passes these checks:**
 - every `quote` is text that appears in the stated line of the transcript (or the whole line);
 - a commitment repeated or recapped appears once;
+- no `body` calls Jim or Caleb "the coach" or "the coachee"; the other person is named (F13);
 - the `transcript_analyses` row is `completed` and the backend log has no spoken words.
 
 ### F1. Plain commitments
@@ -194,7 +195,7 @@ days.
 | 4 | Clean up the shared drive | Caleb | none |
 | 5 | Finish the vendor comparison | Caleb | blank or end of this week; phrase "this week" |
 | 6 | Leave work by six every day | Caleb | none |
-| 7 | Check with HR on headcount numbers and report back | Caleb | none |
+| 7 | Check with HR on headcount numbers and get back to Jim | Caleb | none |
 | 8 | Send Caleb the article on feedback | Jim | blank or `D`; phrase "after our call" if present |
 | 9 | Find Caleb a template for the project charter | Jim | none |
 
@@ -506,6 +507,32 @@ mean the first such day after the session.
 
 Watch for a deadline being invented for a commitment that had none: no suggestion here other than
 those listed should have a date.
+
+### F13. The other person is named
+
+**Setup:** next session `N` scheduled. No existing actions.
+
+**Script:**
+1. Caleb: "The contract's signed, so I start the new role next month."
+2. Jim: "Congratulations. How do you want to keep me in the loop?"
+3. Caleb: "I'll keep you updated on how the contract and the new role go."
+4. Jim: "Could you also send me your notes from the offsite by Friday?"
+5. Caleb: "Sure, I can do that."
+6. Jim: "And I'll introduce you to Tomas in finance before our next session."
+
+**Expected:**
+
+| Line | Suggestion | Assignees | Due |
+|---|---|---|---|
+| 3 | Keep Jim updated on how the contract and the new role go | Caleb | none |
+| 4-5 | Send Jim your notes from the offsite | Caleb | Fri+ (phrase "by Friday") |
+| 6 | Introduce Caleb to Tomas in finance | Jim | `N` |
+
+No body says "the coach", "the coachee", "your coach" or "your coachee".
+
+**Colleague variant:** record the same script in a colleague relationship between Jim and Caleb.
+Expect the same three suggestions, still naming
+"Jim" and "Caleb", and never "your colleague" or "the other person".
 
 ## Part G: seeing and starting a scan
 

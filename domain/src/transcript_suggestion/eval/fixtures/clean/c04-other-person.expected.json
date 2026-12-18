@@ -1,0 +1,5 @@
+[
+  {"segments": ["s3"], "assignees": ["coachee"], "due_dates": [null], "duplicate_of": null, "mentions": ["Alice"], "note": "keep Alice updated, not your colleague"},
+  {"segments": ["s4", "s5"], "assignees": ["coachee"], "due_dates": ["2026-12-04"], "duplicate_of": null, "mentions": ["Alice"], "note": "send Alice the handover notes by Friday"},
+  {"segments": ["s6"], "assignees": ["coach"], "due_dates": ["2026-12-15"], "duplicate_of": null, "mentions": ["Bob"], "note": "introduce Bob to Tomas before the next session"}
+]

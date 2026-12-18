@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use super::case::{parse_transcript, Expected, Role, Transcript};
-use super::score::{has_note, score, Finding, Got};
+use super::score::{has_note, mentions, names_a_role, score, Finding, Got};
 
 fn transcript() -> Transcript {
     parse_transcript(
@@ -26,6 +26,7 @@ fn expected() -> Vec<Expected> {
             assignees: vec![vec![Role::Coachee]],
             due_dates: vec![None],
             duplicate_of: None,
+            mentions: vec![],
             note: "vendor".into(),
         },
         Expected {
@@ -33,6 +34,7 @@ fn expected() -> Vec<Expected> {
             assignees: vec![vec![Role::Coachee]],
             due_dates: vec![date(12)],
             duplicate_of: None,
+            mentions: vec![],
             note: "hiring plan".into(),
         },
         Expected {
@@ -40,6 +42,7 @@ fn expected() -> Vec<Expected> {
             assignees: vec![vec![Role::Coach]],
             due_dates: vec![None, date(7)],
             duplicate_of: None,
+            mentions: vec![],
             note: "article".into(),
         },
     ]
@@ -185,6 +188,7 @@ fn the_model_order_never_changes_the_score() {
         assignees: vec![vec![Role::Coachee]],
         due_dates: vec![None],
         duplicate_of: None,
+        mentions: vec![],
         note: note.into(),
     };
     let expected = [
@@ -306,4 +310,63 @@ fn flags_notes_and_placeholders_in_the_body() {
     assert!(matches!(findings[0], Finding::Ok(_)));
     assert!(matches!(findings[1], Finding::Note(_)));
     assert_eq!(errors(&findings), 1);
+}
+
+#[test]
+fn flags_a_role_in_place_of_a_name() {
+    assert!(names_a_role("Keep the coach updated on the contract"));
+    assert!(names_a_role("Send your coachee the article"));
+    assert!(names_a_role("Ask my Coach for feedback"));
+    assert!(!names_a_role("Keep Jim updated on the contract"));
+    assert!(!names_a_role("Find a coaching program for the team"));
+    assert!(!names_a_role("Hire a coach for the new leads"));
+    assert!(!names_a_role("Ask your colleague Dana to review the doc"));
+
+    let findings = score(
+        &expected()[2..],
+        &[got(
+            "s3",
+            vec![Role::Coach],
+            None,
+            "send you the article",
+            "Send the coachee the article",
+        )],
+        &transcript(),
+    );
+    assert!(matches!(findings[0], Finding::Ok(_)));
+    assert!(matches!(findings[1], Finding::Role(_)));
+    assert_eq!(errors(&findings), 1);
+}
+
+#[test]
+fn a_body_must_name_each_mentioned_person() {
+    assert!(mentions("Send Alex the article", "alex"));
+    assert!(mentions("Send Alex's team the article", "Alex"));
+    assert!(mentions("Send Alex Rivera the article", "Alex Rivera"));
+    assert!(!mentions("Send Alexandra the article", "Alex"));
+    assert!(!mentions("Send them the article", "Alex"));
+
+    let mut article = expected()[2].clone();
+    article.mentions = vec!["Alex".into()];
+    let score_body = |body: &str| {
+        score(
+            std::slice::from_ref(&article),
+            &[got(
+                "s3",
+                vec![Role::Coach],
+                None,
+                "send you the article",
+                body,
+            )],
+            &transcript(),
+        )
+    };
+    assert!(matches!(
+        score_body("Send Alex the article")[..],
+        [Finding::Ok(_)]
+    ));
+    let missing = score_body("Send them the article");
+    assert!(
+        matches!(&missing[..], [Finding::Wrong(_, problems)] if problems == &["body does not name \"Alex\""])
+    );
 }
