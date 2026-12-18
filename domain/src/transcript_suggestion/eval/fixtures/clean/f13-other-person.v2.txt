@@ -1,0 +1,12 @@
+# F13 the other person is named in each body, reworded.
+# session: Wednesday 2026-10-07
+# next_session: Wednesday 2026-10-21 10:00
+# coach: Jim Hodapp
+# coachee: Casey Morgan
+[s1 00:05] Coachee: So the contract finally went through, and the new role kicks off in November.
+[s2 00:13] Coach: That's huge. Let's make sure we stay connected on it.
+[s3 00:19] Coachee: Yeah, I'll email you an update once the contract and the new role are settled.
+[s4 00:27] Coach: Would you mind getting me your offsite notes by Friday?
+[s5 00:33] Coachee: Not at all, I'll get them to you.
+[s6 00:38] Coach: I'll also connect you with Tomas in finance before our next session.
+[s7 00:46] Coachee: Great, thank you.
