@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use entity::user_activity::{ActiveModel, Column, Entity};
 use futures::{StreamExt, TryStreamExt};
 use sea_orm::prelude::DateTimeWithTimeZone;
-use sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, OnConflict};
+use sea_orm::sea_query::{Alias, Expr, Func, OnConflict};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, JoinType,
     QueryFilter, QueryOrder, QuerySelect,
@@ -40,6 +40,14 @@ impl Activity {
     }
 }
 
+/// Adds `activity` to its user's entry, merging with what is already there.
+pub fn merge_into(pending: &mut HashMap<Id, Activity>, activity: Activity) {
+    pending
+        .entry(activity.user_id)
+        .and_modify(|kept| *kept = kept.merge(activity))
+        .or_insert(activity);
+}
+
 impl From<&Activity> for ActiveModel {
     fn from(activity: &Activity) -> Self {
         Self {
@@ -63,12 +71,13 @@ pub struct MemberActivity {
     pub last_active_at: Option<DateTimeWithTimeZone>,
 }
 
-/// Writes each activity to its user's row and returns how many were written.
+/// Writes each activity to its user's row and returns how many rows were written.
 ///
-/// Creates the row on a user's first activity. A later activity moves `last_active_at`
-/// forward and replaces `last_login_at` only when it carries a login; an activity older than
-/// the stored one changes nothing. Activities of users that no longer exist are dropped.
-/// Several activities of one user are merged into one first, and count once.
+/// Creates the row on a user's first activity. On an existing row, `last_active_at` and
+/// `last_login_at` each keep the later of the stored and incoming time, so activities may
+/// arrive in any order; an incoming activity with no login leaves the stored login as is.
+/// Activities of users that no longer exist are dropped and not counted; every other one is
+/// written. Several activities of one user are merged into one first, and count once.
 /// An empty batch sends no statement.
 ///
 /// # Errors
@@ -78,7 +87,7 @@ pub struct MemberActivity {
 pub async fn record(db: &impl ConnectionTrait, activities: &[Activity]) -> Result<u64, Error> {
     // One upsert cannot touch a row twice, so each user appears once.
     let merged = merge_by_user(activities);
-    // Chunks commit apart: each upsert is idempotent and never moves a row back.
+    // Chunks commit apart: each upsert is idempotent and never moves a time back.
     futures::stream::iter(merged.chunks(CHUNK_SIZE))
         .then(|chunk| record_chunk(db, chunk))
         .try_fold(0, |kept, written| async move { Ok(kept + written) })
@@ -90,10 +99,7 @@ fn merge_by_user(activities: &[Activity]) -> Vec<Activity> {
     activities
         .iter()
         .fold(HashMap::<Id, Activity>::new(), |mut by_user, &activity| {
-            by_user
-                .entry(activity.user_id)
-                .and_modify(|kept| *kept = kept.merge(activity))
-                .or_insert(activity);
+            merge_into(&mut by_user, activity);
             by_user
         })
         .into_values()
@@ -118,26 +124,33 @@ async fn record_chunk(db: &impl ConnectionTrait, chunk: &[Activity]) -> Result<u
         .collect();
     let kept = rows.len() as u64;
 
-    // Without returning, a conflict `WHERE` that skips every row is zero rows, not an error.
     Entity::insert_many(rows)
-        .on_conflict(newer_activity_wins())
+        .on_conflict(later_times_win())
         .exec_without_returning(db)
         .await?;
     Ok(kept)
 }
 
-/// On an existing row, takes the incoming activity only when it is newer, keeping the stored
-/// login when the incoming activity has none.
-fn newer_activity_wins() -> OnConflict {
+/// On an existing row, keeps the later of the stored and incoming value of each time.
+/// A missing login is ignored, so a login is never replaced by none.
+fn later_times_win() -> OnConflict {
     let excluded = |column: Column| Expr::col((Alias::new("excluded"), column));
     let stored = |column: Column| Expr::col((Entity, column));
+    // GREATEST on Postgres, MAX on SQLite.
+    let later = |a: Expr, b: Expr| Func::greatest([a, b]);
+    let later_of = |column: Column| later(excluded(column), stored(column));
+    let login = Column::LastLoginAt;
     OnConflict::column(Column::UserId)
-        .update_columns([Column::LastActiveAt, Column::UpdatedAt])
+        .value(Column::LastActiveAt, later_of(Column::LastActiveAt))
+        .value(Column::UpdatedAt, later_of(Column::UpdatedAt))
+        // SQLite's MAX is NULL when either side is, so a missing login takes the other's.
         .value(
-            Column::LastLoginAt,
-            Func::coalesce([excluded(Column::LastLoginAt), stored(Column::LastLoginAt)]),
+            login,
+            later(
+                Func::coalesce([excluded(login), stored(login)]).into(),
+                Func::coalesce([stored(login), excluded(login)]).into(),
+            ),
         )
-        .action_and_where(stored(Column::LastActiveAt).lt(excluded(Column::LastActiveAt)))
         .to_owned()
 }
 

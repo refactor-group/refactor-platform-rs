@@ -3,7 +3,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sea_orm::prelude::DateTimeWithTimeZone;
 
-pub use entity_api::user_activity::{find_by_organization, record, Activity, MemberActivity};
+pub use entity_api::user_activity::{
+    find_by_organization, merge_into, record, Activity, MemberActivity,
+};
 
 use crate::Id;
 
@@ -53,14 +55,6 @@ impl Recorder {
     fn pending(&self) -> MutexGuard<'_, HashMap<Id, Activity>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Adds `activity` to its user's entry, merging with what is already there.
-fn merge_into(pending: &mut HashMap<Id, Activity>, activity: Activity) {
-    pending
-        .entry(activity.user_id)
-        .and_modify(|kept| *kept = kept.merge(activity))
-        .or_insert(activity);
 }
 
 #[cfg(test)]

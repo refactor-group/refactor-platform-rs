@@ -122,6 +122,55 @@ async fn an_older_activity_changes_nothing() -> Result<(), Error> {
 }
 
 #[tokio::test]
+async fn a_newer_login_is_kept_even_when_its_activity_is_older_than_the_stored_one(
+) -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        let (t1, t2, t3) = instants();
+        record(&db, &[activity(user_id, t3, Some(t1))]).await?;
+
+        record(&db, &[activity(user_id, t2, Some(t2))]).await?;
+
+        assert_eq!(stored_times(&db, user_id).await, (t3, Some(t2)));
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_newer_activity_carrying_an_older_login_keeps_the_stored_login() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        let (t1, t2, t3) = instants();
+        record(&db, &[activity(user_id, t2, Some(t2))]).await?;
+
+        record(&db, &[activity(user_id, t3, Some(t1))]).await?;
+
+        assert_eq!(stored_times(&db, user_id).await, (t3, Some(t2)));
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_older_activity_without_any_login_leaves_the_row_without_one() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        let (t1, _, t3) = instants();
+        record(&db, &[activity(user_id, t3, None)]).await?;
+
+        record(&db, &[activity(user_id, t1, None)]).await?;
+
+        assert_eq!(stored_times(&db, user_id).await, (t3, None));
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn an_activity_of_an_unknown_user_is_dropped_and_the_rest_written() -> Result<(), Error> {
     within_time_limit(async {
         let db = database().await;

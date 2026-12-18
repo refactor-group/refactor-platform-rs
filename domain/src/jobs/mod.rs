@@ -28,8 +28,8 @@
 //! commits). Both claim their rows under a lease through `entity_api::lease`.
 //!
 //! [`user_activity::Flush`] is the one job that sweeps no table: it drains the activity
-//! this replica's requests noted in memory. Its upsert never moves a row back, so replicas
-//! each flushing their own requests stay correct.
+//! this replica's requests noted in memory. Its upsert keeps the later of each stored and
+//! incoming time, so replicas each flushing their own requests stay correct.
 //!
 //! # Adding a job
 //!

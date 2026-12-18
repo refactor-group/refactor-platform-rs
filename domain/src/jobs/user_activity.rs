@@ -43,7 +43,7 @@ impl Job for Flush {
     async fn run(&self, ctx: &Context) -> Result<Outcome, Error> {
         let batch = self.recorder.take();
         if batch.is_empty() {
-            return Ok(Outcome::processed(0));
+            return Ok(Outcome::IDLE);
         }
         match record(ctx.db.as_ref(), &batch).await {
             Ok(written) => Ok(Outcome::processed(written)),
