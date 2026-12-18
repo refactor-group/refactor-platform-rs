@@ -119,6 +119,7 @@ use utoipa_rapidoc::RapiDoc;
             organization::user::role_controller::read_role,
             organization::user::role_controller::update_role,
             organization::user::role_controller::remove_role,
+            organization::user_activity_controller::index,
             goal_controller::create,
             goal_controller::update,
             goal_controller::index,
@@ -255,6 +256,7 @@ use utoipa_rapidoc::RapiDoc;
                 domain::topic_status::Status,
                 domain::transcript_suggestion_target::Target,
                 domain::user::Credentials,
+                domain::user_activity::MemberActivity,
                 domain::user_role::UserLookupResult,
                 domain::user_roles::Model,
                 domain::users::Role,
@@ -548,6 +550,10 @@ fn organization_user_routes(app_state: AppState) -> Router {
                 .post(organization::user::role_controller::attach_role)
                 .put(organization::user::role_controller::update_role)
                 .delete(organization::user::role_controller::remove_role),
+        )
+        .route(
+            "/organizations/:organization_id/user_activity",
+            get(organization::user_activity_controller::index),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
