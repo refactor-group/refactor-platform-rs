@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use entity::coaching_relationships::Visibility;
 use entity::meeting_recording::MeetingRecordingStatus;
 use entity::roles::Role;
@@ -49,6 +49,14 @@ pub async fn within_time_limit<F: Future>(test: F) -> F::Output {
                 "SQLite test ran past its {TEST_TIME_LIMIT:?} limit; a query likely escaped its transaction"
             )
         })
+}
+
+/// A fixed instant `hour` hours into 2026-12-01, UTC.
+pub fn at(hour: u32) -> DateTime<FixedOffset> {
+    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
+        .single()
+        .expect("the instant is valid")
+        .fixed_offset()
 }
 
 /// A fresh in-memory database holding every entity's table, with foreign keys enforced.

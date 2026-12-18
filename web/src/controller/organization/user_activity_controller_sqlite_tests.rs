@@ -5,28 +5,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset};
 use domain::test_utils::sqlite::fixture::set_role;
 use domain::test_utils::sqlite::read_back::holds_role;
-use domain::test_utils::sqlite::{within_time_limit, Caller};
+use domain::test_utils::sqlite::{at, within_time_limit, Caller};
 use domain::user_activity::{record, Activity};
 use domain::users::Role;
 use domain::Id;
 use serde_json::Value;
 
-use crate::test_utils::sqlite::{assert_signed_out_refused, field_ids, Reply, TestApp};
+use crate::test_utils::sqlite::{
+    assert_signed_out_refused, field_ids, id_at, instant, Reply, TestApp,
+};
 
-/// A fixed instant `hour` hours into 2026-12-01, UTC.
-fn at(hour: u32) -> DateTime<FixedOffset> {
-    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
-        .single()
-        .expect("the instant is valid")
-        .into()
-}
-
-/// O1's activity path.
-fn path(app: &TestApp) -> String {
-    format!("/organizations/{}/user_activity", app.fixture.o1)
+/// The organization's activity path.
+fn path(organization_id: Id) -> String {
+    format!("/organizations/{organization_id}/user_activity")
 }
 
 /// Records `activities` straight to the table, as a flush would.
@@ -42,15 +36,10 @@ async fn seed_coach_and_coachee(app: &TestApp) {
         app,
         &[
             Activity {
-                user_id: app.fixture.user(Caller::Coach),
-                active_at: at(2),
                 logged_in_at: Some(at(1)),
+                ..Activity::seen(app.fixture.user(Caller::Coach), at(2))
             },
-            Activity {
-                user_id: app.fixture.user(Caller::Coachee),
-                active_at: at(3),
-                logged_in_at: None,
-            },
+            Activity::seen(app.fixture.user(Caller::Coachee), at(3)),
         ],
     )
     .await;
@@ -75,26 +64,14 @@ fn entries(reply: &Reply) -> Vec<(Id, &Value)> {
         .as_array()
         .unwrap_or_else(|| panic!("an array, got {}", reply.body))
         .iter()
-        .map(|entry| {
-            let id = entry["user_id"]
-                .as_str()
-                .and_then(|id| id.parse().ok())
-                .unwrap_or_else(|| panic!("a valid `user_id`, got {entry}"));
-            (id, entry)
-        })
+        .map(|entry| (id_at(entry, "user_id"), entry))
         .collect()
 }
 
 /// The instant `entry` holds under `field`, or `None` when it is `null`.
 fn time(entry: &Value, field: &str) -> Option<DateTime<FixedOffset>> {
-    match &entry[field] {
-        Value::Null => None,
-        Value::String(text) => Some(
-            DateTime::parse_from_rfc3339(text)
-                .unwrap_or_else(|_| panic!("an RFC 3339 `{field}`, got {entry}")),
-        ),
-        other => panic!("a string or null `{field}`, got {other}"),
-    }
+    let value = &entry[field];
+    (!value.is_null()).then(|| instant(value))
 }
 
 /// ORG-55
@@ -110,7 +87,9 @@ async fn admins_and_super_admins_list_each_members_activity() {
             );
             let members = o1_members(&app).await;
 
-            let reply = app.send(caller, Method::GET, &path(&app), None).await;
+            let reply = app
+                .send(caller, Method::GET, &path(app.fixture.o1), None)
+                .await;
 
             assert_eq!(reply.status, StatusCode::OK, "{caller:?}");
             let listed = entries(&reply);
@@ -143,7 +122,7 @@ async fn only_the_organizations_admins_list_its_activity() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         seed_coach_and_coachee(&app).await;
-        let path = path(&app);
+        let path = path(app.fixture.o1);
 
         for caller in [
             Caller::Coach,
@@ -175,7 +154,7 @@ async fn only_the_organizations_admins_list_its_activity() {
 #[tokio::test]
 async fn signed_out_callers_cannot_list_activity() {
     within_time_limit(assert_signed_out_refused(|app| {
-        vec![(Method::GET, path(app))]
+        vec![(Method::GET, path(app.fixture.o1))]
     }))
     .await;
 }
@@ -187,12 +166,7 @@ async fn an_unknown_organization_has_no_activity_to_list() {
         let mut app = TestApp::new().await;
 
         let reply = app
-            .send(
-                Caller::Super,
-                Method::GET,
-                &format!("/organizations/{}/user_activity", Id::new_v4()),
-                None,
-            )
+            .send(Caller::Super, Method::GET, &path(Id::new_v4()), None)
             .await;
 
         assert_eq!(reply.status, StatusCode::NOT_FOUND);
@@ -213,15 +187,14 @@ async fn a_non_members_activity_is_never_listed() {
         let seen: Vec<Activity> = strangers
             .iter()
             .map(|&user_id| Activity {
-                user_id,
-                active_at: at(2),
                 logged_in_at: Some(at(1)),
+                ..Activity::seen(user_id, at(2))
             })
             .collect();
         seed(&app, &seen).await;
 
         let reply = app
-            .send(Caller::Admin, Method::GET, &path(&app), None)
+            .send(Caller::Admin, Method::GET, &path(app.fixture.o1), None)
             .await;
 
         assert_eq!(reply.status, StatusCode::OK);
@@ -239,7 +212,7 @@ async fn each_entry_names_only_the_user_and_their_two_times() {
         seed_coach_and_coachee(&app).await;
 
         let reply = app
-            .send(Caller::Admin, Method::GET, &path(&app), None)
+            .send(Caller::Admin, Method::GET, &path(app.fixture.o1), None)
             .await;
 
         assert_eq!(reply.status, StatusCode::OK);

@@ -24,10 +24,9 @@ async fn a_signed_in_request_notes_that_user() {
             .await;
 
         assert_eq!(reply.status, StatusCode::OK);
-        let noted = app.user_activity.take();
-        assert_eq!(noted.len(), 1, "{noted:?}");
-        assert_eq!(noted[0].user_id, app.fixture.user(Caller::Coach));
-        assert_eq!(noted[0].logged_in_at, None);
+        let noted = app.only_noted();
+        assert_eq!(noted.user_id, app.fixture.user(Caller::Coach));
+        assert_eq!(noted.logged_in_at, None);
     })
     .await
 }

@@ -29,6 +29,23 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// The user made a request at `at`.
+    pub fn seen(user_id: Id, at: DateTimeWithTimeZone) -> Activity {
+        Activity {
+            user_id,
+            active_at: at,
+            logged_in_at: None,
+        }
+    }
+
+    /// The user logged in at `at`, which also counts as activity.
+    pub fn logged_in(user_id: Id, at: DateTimeWithTimeZone) -> Activity {
+        Activity {
+            logged_in_at: Some(at),
+            ..Activity::seen(user_id, at)
+        }
+    }
+
     /// Combines two activities of one user: the later activity and the later login, keeping
     /// a login either one carries.
     pub fn merge(self, other: Activity) -> Activity {
@@ -64,9 +81,12 @@ impl From<&Activity> for ActiveModel {
 #[derive(Clone, Debug, PartialEq, Eq, FromQueryResult, Serialize, ToSchema)]
 #[schema(as = domain::user_activity::MemberActivity)]
 pub struct MemberActivity {
+    /// The member.
     pub user_id: Id,
+    /// Their last password login; null when they have not logged in since recording began.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_login_at: Option<DateTimeWithTimeZone>,
+    /// Their last signed-in request; null when they have never been seen.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_active_at: Option<DateTimeWithTimeZone>,
 }

@@ -13,10 +13,9 @@ async fn a_successful_login_notes_the_login() {
         let status = app.log_in(&Caller::Coach.email(), PASSWORD).await;
 
         assert_eq!(status, 200);
-        let noted = app.user_activity.take();
-        assert_eq!(noted.len(), 1, "{noted:?}");
-        assert_eq!(noted[0].user_id, app.fixture.user(Caller::Coach));
-        assert!(noted[0].logged_in_at.is_some(), "{noted:?}");
+        let noted = app.only_noted();
+        assert_eq!(noted.user_id, app.fixture.user(Caller::Coach));
+        assert!(noted.logged_in_at.is_some(), "{noted:?}");
     })
     .await
 }

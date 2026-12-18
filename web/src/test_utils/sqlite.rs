@@ -22,7 +22,7 @@ use axum_login::{
     AuthManagerLayerBuilder,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use domain::gateway::object_storage::{self, ObjectStore};
 use domain::jobs::coaching_session_pending_reschedule::Sweep;
 use domain::jobs::{Context as JobContext, Job};
@@ -35,7 +35,7 @@ use domain::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, Caller, Fixture,
 };
 use domain::user::Backend;
-use domain::user_activity::Recorder;
+use domain::user_activity::{Activity, Recorder};
 use domain::Id;
 use futures::StreamExt;
 use hmac::{Hmac, Mac};
@@ -283,6 +283,14 @@ pub(crate) fn ids_by_key(value: &Value) -> BTreeMap<Id, BTreeSet<Id>> {
         .collect()
 }
 
+/// A timestamp field of a response, as an instant.
+pub(crate) fn instant(value: &Value) -> DateTime<FixedOffset> {
+    value
+        .as_str()
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .unwrap_or_else(|| panic!("expected an RFC 3339 timestamp, got {value}"))
+}
+
 /// `days` from now, as the routes take a start.
 pub(crate) fn start_in(days: i64) -> String {
     (Utc::now() + TimeDelta::days(days))
@@ -300,7 +308,7 @@ pub(crate) fn ids_in(value: &Value) -> BTreeSet<Id> {
 }
 
 /// The id `item` holds under `field`. Panics, showing `item`, when it holds none.
-fn id_at(item: &Value, field: &str) -> Id {
+pub(crate) fn id_at(item: &Value, field: &str) -> Id {
     item.get(field)
         .and_then(Value::as_str)
         .and_then(|id| id.parse().ok())
@@ -375,6 +383,15 @@ impl TestApp {
     /// removed as they are read.
     pub(crate) async fn take_emailed(&self) -> Vec<String> {
         take_outbox_addressees(self.db()).await
+    }
+
+    /// The recorder's one pending entry, taken; fails when there is not exactly one.
+    pub(crate) fn only_noted(&self) -> Activity {
+        let noted = self.user_activity.take();
+        let [activity] = noted[..] else {
+            panic!("one noted entry, got {noted:?}");
+        };
+        activity
     }
 
     /// Runs one tick of the pending reschedule sweep, which also re-sends owed invites.

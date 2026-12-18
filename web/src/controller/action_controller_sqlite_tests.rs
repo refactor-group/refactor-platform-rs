@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, FixedOffset};
 use domain::status::Status;
 use domain::test_utils::sqlite::read_back::{
     action_assignees, action_review_markers, action_state, session_content,
@@ -18,7 +17,7 @@ use domain::Id;
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, created_id, ids, TestApp, NON_PARTICIPANTS,
+    assert_signed_out_refused, created_id, ids, instant, TestApp, NON_PARTICIPANTS,
 };
 
 /// An action body in `session` with `assignee_ids`.
@@ -46,14 +45,6 @@ async fn action_snapshot(
         action_assignees(app.db(), action).await,
         action_review_markers(app.db(), action).await,
     )
-}
-
-/// A timestamp field of a response, as an instant.
-fn instant(value: &Value) -> DateTime<FixedOffset> {
-    value
-        .as_str()
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .unwrap_or_else(|| panic!("expected an RFC 3339 timestamp, got {value}"))
 }
 
 /// The action as `caller` reads it.

@@ -1,6 +1,5 @@
 //! What activity writes leave in the table and which members the organization read lists.
 
-use chrono::{TimeZone, Utc};
 use entity::roles::Role;
 use entity::user_activity::{Entity, Model};
 use sea_orm::prelude::DateTimeWithTimeZone;
@@ -8,27 +7,11 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 
 use super::{find_by_organization, record, Activity, MemberActivity};
 use crate::error::Error;
+use crate::test_utils::sqlite::read_back::user_activity;
 use crate::test_utils::sqlite::{
-    database, seed_membership, seed_organization, seed_role, seed_user, within_time_limit,
+    at, database, seed_membership, seed_organization, seed_role, seed_user, within_time_limit,
 };
 use crate::Id;
-
-/// A fixed instant `hour` hours into 2026-12-01, UTC.
-fn at(hour: u32) -> DateTimeWithTimeZone {
-    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
-        .single()
-        .expect("the instant is valid")
-        .into()
-}
-
-/// Three distinct instants, earliest first.
-fn instants() -> (
-    DateTimeWithTimeZone,
-    DateTimeWithTimeZone,
-    DateTimeWithTimeZone,
-) {
-    (at(1), at(2), at(3))
-}
 
 /// An activity of `user_id` at `active_at`, with a login at `logged_in_at` if any.
 fn activity(
@@ -56,9 +39,9 @@ async fn stored_times(
     db: &DatabaseConnection,
     user_id: Id,
 ) -> (DateTimeWithTimeZone, Option<DateTimeWithTimeZone>) {
-    stored(db, user_id)
+    user_activity(db)
         .await
-        .map(|row| (row.last_active_at, row.last_login_at))
+        .remove(&user_id)
         .expect("the activity row exists")
 }
 
@@ -68,7 +51,7 @@ async fn a_first_record_creates_the_row_with_the_login_only_when_there_was_one()
     within_time_limit(async {
         let db = database().await;
         let (logged_in, browsing) = (seed_user(&db).await, seed_user(&db).await);
-        let (t1, _, _) = instants();
+        let t1 = at(1);
 
         record(
             &db,
@@ -92,7 +75,7 @@ async fn a_later_activity_without_a_login_advances_activity_and_keeps_the_login(
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, t2, _) = instants();
+        let (t1, t2) = (at(1), at(2));
         record(&db, &[activity(user_id, t1, Some(t1))]).await?;
 
         record(&db, &[activity(user_id, t2, None)]).await?;
@@ -108,7 +91,7 @@ async fn an_older_activity_changes_nothing() -> Result<(), Error> {
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, t2, _) = instants();
+        let (t1, t2) = (at(1), at(2));
         record(&db, &[activity(user_id, t2, Some(t2))]).await?;
         let before = stored(&db, user_id).await;
 
@@ -127,7 +110,7 @@ async fn a_newer_login_is_kept_even_when_its_activity_is_older_than_the_stored_o
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, t2, t3) = instants();
+        let (t1, t2, t3) = (at(1), at(2), at(3));
         record(&db, &[activity(user_id, t3, Some(t1))]).await?;
 
         record(&db, &[activity(user_id, t2, Some(t2))]).await?;
@@ -143,7 +126,7 @@ async fn a_newer_activity_carrying_an_older_login_keeps_the_stored_login() -> Re
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, t2, t3) = instants();
+        let (t1, t2, t3) = (at(1), at(2), at(3));
         record(&db, &[activity(user_id, t2, Some(t2))]).await?;
 
         record(&db, &[activity(user_id, t3, Some(t1))]).await?;
@@ -159,7 +142,7 @@ async fn an_older_activity_without_any_login_leaves_the_row_without_one() -> Res
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, _, t3) = instants();
+        let (t1, t3) = (at(1), at(3));
         record(&db, &[activity(user_id, t3, None)]).await?;
 
         record(&db, &[activity(user_id, t1, None)]).await?;
@@ -175,7 +158,7 @@ async fn an_activity_of_an_unknown_user_is_dropped_and_the_rest_written() -> Res
     within_time_limit(async {
         let db = database().await;
         let (known, unknown) = (seed_user(&db).await, Id::new_v4());
-        let (t1, _, _) = instants();
+        let t1 = at(1);
 
         let written = record(
             &db,
@@ -185,7 +168,7 @@ async fn an_activity_of_an_unknown_user_is_dropped_and_the_rest_written() -> Res
 
         assert_eq!(written, 1);
         assert_eq!(stored_times(&db, known).await, (t1, None));
-        assert_eq!(stored(&db, unknown).await, None);
+        assert!(!user_activity(&db).await.contains_key(&unknown));
         Ok::<(), Error>(())
     })
     .await
@@ -199,11 +182,7 @@ async fn an_empty_batch_writes_nothing() -> Result<(), Error> {
         let written = record(&db, &[]).await?;
 
         assert_eq!(written, 0);
-        assert!(Entity::find()
-            .all(&db)
-            .await
-            .expect("the activity table reads")
-            .is_empty());
+        assert!(user_activity(&db).await.is_empty());
         Ok::<(), Error>(())
     })
     .await
@@ -215,7 +194,7 @@ async fn an_organization_read_lists_each_of_its_members_once_with_their_activity
     within_time_limit(async {
         let db = database().await;
         let (org_a, org_b) = (seed_organization(&db).await, seed_organization(&db).await);
-        let (t1, t2, t3) = instants();
+        let (t1, t2, t3) = (at(1), at(2), at(3));
 
         let with_row = seed_user(&db).await;
         seed_membership(&db, with_row, org_a).await;
@@ -272,7 +251,7 @@ async fn one_user_twice_in_a_batch_is_written_once_with_both_merged() -> Result<
     within_time_limit(async {
         let db = database().await;
         let user_id = seed_user(&db).await;
-        let (t1, t2, _) = instants();
+        let (t1, t2) = (at(1), at(2));
 
         let written = record(
             &db,

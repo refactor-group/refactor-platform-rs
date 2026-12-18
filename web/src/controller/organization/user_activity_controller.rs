@@ -25,7 +25,7 @@ use crate::{controller::ApiResponse, AppState, Error};
         ("organization_id" = Uuid, Path, description = "The ID of the organization"),
     ),
     responses(
-        (status = 200, description = "One entry per member of the organization, ordered by `user_id`. Values are platform-wide: activity in any organization counts. `last_active_at` is the last signed-in request other than the event stream, to within about a minute (an open page that re-reads data after a live update also counts). `last_login_at` is the last password login; a member who stays signed in can go days without one. Both are `null` until anything is recorded; `last_login_at` alone is `null` for a member seen but not logged in since recording began", body = [domain::user_activity::MemberActivity]),
+        (status = 200, description = "One entry per member, ordered by `user_id`", body = [domain::user_activity::MemberActivity]),
         (status = 401, description = "Not signed in"),
         (status = 403, description = "Caller does not administer the organization"),
         (status = 404, description = "No such organization; only a super admin gets this, anyone else gets 403 first"),

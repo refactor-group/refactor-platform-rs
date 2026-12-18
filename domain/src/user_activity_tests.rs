@@ -1,17 +1,7 @@
 //! What the recorder keeps per user between flushes.
 
-use chrono::{TimeZone, Utc};
-use sea_orm::prelude::DateTimeWithTimeZone;
-
 use super::*;
-
-/// A fixed instant `hour` hours into 2026-12-01, UTC.
-fn at(hour: u32) -> DateTimeWithTimeZone {
-    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
-        .single()
-        .expect("the instant is valid")
-        .into()
-}
+use crate::test_utils::sqlite::at;
 
 /// The one pending entry, taken from `recorder`.
 fn only_entry(recorder: &Recorder) -> Activity {
@@ -69,11 +59,7 @@ fn a_restore_merges_with_what_was_noted_since() {
     let (recorder, user_id) = (Recorder::default(), Id::new_v4());
     recorder.saw(user_id, at(2));
 
-    recorder.restore(vec![Activity {
-        user_id,
-        active_at: at(1),
-        logged_in_at: Some(at(1)),
-    }]);
+    recorder.restore(vec![Activity::logged_in(user_id, at(1))]);
 
     let entry = only_entry(&recorder);
     assert_eq!(entry.active_at, at(2));

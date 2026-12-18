@@ -18,20 +18,12 @@ pub struct Recorder {
 impl Recorder {
     /// Notes that the user made a request at `at`.
     pub fn saw(&self, user_id: Id, at: DateTimeWithTimeZone) {
-        self.note(Activity {
-            user_id,
-            active_at: at,
-            logged_in_at: None,
-        });
+        self.note(Activity::seen(user_id, at));
     }
 
     /// Notes that the user logged in at `at`; also counts as activity.
     pub fn logged_in(&self, user_id: Id, at: DateTimeWithTimeZone) {
-        self.note(Activity {
-            user_id,
-            active_at: at,
-            logged_in_at: Some(at),
-        });
+        self.note(Activity::logged_in(user_id, at));
     }
 
     /// Removes and returns everything noted so far.
