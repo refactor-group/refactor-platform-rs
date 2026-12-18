@@ -1,0 +1,13 @@
+# C4 the other colleague is named in each body, reworded.
+# session: Tuesday 2026-12-01
+# next_session: Tuesday 2026-12-15 10:00
+# kind: colleague
+# coach: Alice Smith
+# coachee: Bob Lee
+[s1 00:05] Bob Lee: So the vendor contract finally went through, and I'm off to the platform team in January.
+[s2 00:13] Alice Smith: That's huge. Let's make sure we stay connected on it.
+[s3 00:19] Bob Lee: Yeah, I'll email you an update once the contract and the move are settled.
+[s4 00:27] Alice Smith: Would you mind getting me your handover notes by Friday?
+[s5 00:33] Bob Lee: Not at all, I'll get them to you.
+[s6 00:38] Alice Smith: I'll also connect you with Tomas on the platform team before our next session.
+[s7 00:46] Bob Lee: Great, thank you.
