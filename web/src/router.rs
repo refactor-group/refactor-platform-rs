@@ -1,12 +1,12 @@
 use crate::middleware::throttle::{PerIpThrottle, Throttle, ThrottlePolicy};
 use crate::{
     controller::{health_check_controller, oauth_callback_controller},
-    middleware::auth::require_auth,
+    middleware::{auth::require_auth, user_activity::record_activity},
     params, AppState,
 };
 use axum::{
     extract::DefaultBodyLimit,
-    middleware::from_fn,
+    middleware::{from_fn, from_fn_with_state},
     routing::{delete, get, patch, post, put},
     Router,
 };
@@ -295,7 +295,17 @@ impl Modify for SecurityAddon {
 
 pub fn define_routes(app_state: AppState) -> Router {
     Router::new()
-        .merge(sse_routes(app_state.clone()))
+        .merge(activity_routes(app_state.clone()))
+        // An open event stream is not activity.
+        .merge(sse_routes(app_state))
+        // **** FIXME: protect the OpenAPI web UI
+        .merge(RapiDoc::with_openapi("/api-docs/openapi2.json", ApiDoc::openapi()).path("/rapidoc"))
+        .fallback_service(static_routes())
+}
+
+/// Every API route whose signed-in requests count as user activity.
+fn activity_routes(app_state: AppState) -> Router {
+    Router::new()
         .merge(action_routes(app_state.clone()))
         .merge(agreement_routes(app_state.clone()))
         .merge(health_routes(app_state.clone()))
@@ -325,16 +335,14 @@ pub fn define_routes(app_state: AppState) -> Router {
         .merge(user_coaching_relationships_routes(app_state.clone()))
         .merge(magic_link_routes(app_state.clone()))
         .merge(password_reset_routes(app_state.clone()))
-        .merge(user_session_routes())
+        .merge(user_session_routes(app_state.clone()))
         .merge(user_session_protected_routes(app_state.clone()))
         .merge(coaching_sessions_routes(app_state.clone()))
         .merge(coaching_session_series_routes(app_state.clone()))
         .merge(search_routes(app_state.clone()))
         .merge(jwt_routes(app_state.clone()))
-        .merge(tiptap_metrics_routes(app_state))
-        // **** FIXME: protect the OpenAPI web UI
-        .merge(RapiDoc::with_openapi("/api-docs/openapi2.json", ApiDoc::openapi()).path("/rapidoc"))
-        .fallback_service(static_routes())
+        .merge(tiptap_metrics_routes(app_state.clone()))
+        .layer(from_fn_with_state(app_state, record_activity))
 }
 
 fn action_routes(app_state: AppState) -> Router {
@@ -643,8 +651,10 @@ pub fn user_session_protected_routes(app_state: AppState) -> Router {
         .with_state(app_state)
 }
 
-pub fn user_session_routes() -> Router {
-    Router::new().route("/login", post(user_session_controller::login))
+pub fn user_session_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route("/login", post(user_session_controller::login))
+        .with_state(app_state)
 }
 
 fn magic_link_routes(app_state: AppState) -> Router {

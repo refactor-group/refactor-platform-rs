@@ -9,7 +9,7 @@ use axum_login::{
 use domain::jobs::{
     coaching_session_image_purge, coaching_session_pending_reschedule, email_outbox,
     meeting_recording_stall, password_reset, session_reminder, transcript_analysis_effects,
-    transcript_suggestions, Scheduler,
+    transcript_suggestions, user_activity, Scheduler,
 };
 use domain::transcript_suggestion::effect::{Effect, Effects};
 use domain::transcript_suggestion::suggested_actions::SuggestedActions;
@@ -60,6 +60,8 @@ pub struct AppState {
     pub transcription_provider: Option<Arc<dyn transcription_trait::Provider>>,
     /// `None` when object storage is unconfigured, which the image endpoints report as 503.
     pub object_store: Option<Arc<dyn domain::gateway::object_storage::ObjectStore>>,
+    /// Activity noted by requests, written to the database by the `user-activity` job.
+    pub user_activity: Arc<domain::user_activity::Recorder>,
 }
 
 impl AppState {
@@ -80,6 +82,7 @@ impl AppState {
             recording_bot_provider,
             transcription_provider,
             object_store,
+            user_activity: Arc::default(),
         }
     }
 
@@ -220,6 +223,9 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
     }
     scheduler.spawn(active_users::ActiveUsers::new(Arc::clone(
         &app_state.sse_manager,
+    )));
+    scheduler.spawn(user_activity::Flush::new(Arc::clone(
+        &app_state.user_activity,
     )));
     let job_handles = scheduler.into_handles();
 

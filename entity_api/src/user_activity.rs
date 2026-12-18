@@ -1,6 +1,6 @@
 //! When each user was last seen and last logged in, written in batches and read per organization.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use entity::user_activity::{ActiveModel, Column, Entity};
 use futures::{StreamExt, TryStreamExt};
@@ -26,6 +26,18 @@ pub struct Activity {
     pub user_id: Id,
     pub active_at: DateTimeWithTimeZone,
     pub logged_in_at: Option<DateTimeWithTimeZone>,
+}
+
+impl Activity {
+    /// Combines two activities of one user: the later activity and the later login, keeping
+    /// a login either one carries.
+    pub fn merge(self, other: Activity) -> Activity {
+        Activity {
+            user_id: self.user_id,
+            active_at: Ord::max(self.active_at, other.active_at),
+            logged_in_at: Ord::max(self.logged_in_at, other.logged_in_at),
+        }
+    }
 }
 
 impl From<&Activity> for ActiveModel {
@@ -56,6 +68,7 @@ pub struct MemberActivity {
 /// Creates the row on a user's first activity. A later activity moves `last_active_at`
 /// forward and replaces `last_login_at` only when it carries a login; an activity older than
 /// the stored one changes nothing. Activities of users that no longer exist are dropped.
+/// Several activities of one user are merged into one first, and count once.
 /// An empty batch sends no statement.
 ///
 /// # Errors
@@ -63,11 +76,28 @@ pub struct MemberActivity {
 /// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when a
 /// query fails.
 pub async fn record(db: &impl ConnectionTrait, activities: &[Activity]) -> Result<u64, Error> {
+    // One upsert cannot touch a row twice, so each user appears once.
+    let merged = merge_by_user(activities);
     // Chunks commit apart: each upsert is idempotent and never moves a row back.
-    futures::stream::iter(activities.chunks(CHUNK_SIZE))
+    futures::stream::iter(merged.chunks(CHUNK_SIZE))
         .then(|chunk| record_chunk(db, chunk))
         .try_fold(0, |kept, written| async move { Ok(kept + written) })
         .await
+}
+
+/// One activity per user, each the merge of all of that user's activities.
+fn merge_by_user(activities: &[Activity]) -> Vec<Activity> {
+    activities
+        .iter()
+        .fold(HashMap::<Id, Activity>::new(), |mut by_user, &activity| {
+            by_user
+                .entry(activity.user_id)
+                .and_modify(|kept| *kept = kept.merge(activity))
+                .or_insert(activity);
+            by_user
+        })
+        .into_values()
+        .collect()
 }
 
 /// Upserts the chunk's activities whose user exists and returns how many that was.

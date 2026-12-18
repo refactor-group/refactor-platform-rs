@@ -35,6 +35,7 @@ use domain::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, Caller, Fixture,
 };
 use domain::user::Backend;
+use domain::user_activity::Recorder;
 use domain::Id;
 use futures::StreamExt;
 use hmac::{Hmac, Mac};
@@ -85,6 +86,8 @@ pub(crate) struct TestApp {
     pub(crate) fixture: Fixture,
     cookies: HashMap<Caller, String>,
     stand_ins: StandIns,
+    /// The app's activity recorder; signing a caller in notes their login here.
+    pub(crate) user_activity: Arc<Recorder>,
 }
 
 /// A response: transport status, the raw body, and the body parsed (a JSON string when it is
@@ -342,14 +345,16 @@ impl TestApp {
         store_img1(&stand_ins, &fixture).await;
         let sse = Arc::new(sse::Manager::default());
         let sessions = SessionBlobs::default();
+        let (app, user_activity) = app(&db, &stand_ins, &sse, &sessions);
         Self {
-            app: app(&db, &stand_ins, &sse, &sessions),
+            app,
             db,
             sse,
             sessions,
             fixture,
             cookies: HashMap::new(),
             stand_ins,
+            user_activity,
         }
     }
 
@@ -658,14 +663,14 @@ async fn store_img1(stand_ins: &StandIns, fixture: &Fixture) {
         .expect("IMG1 is stored");
 }
 
-/// The production route table behind the auth and session layers `init_server` adds.
-/// The session store is in memory; production's lives in Postgres.
+/// The production route table behind the auth and session layers `init_server` adds, and
+/// its activity recorder. The session store is in memory; production's lives in Postgres.
 fn app(
     db: &Arc<DatabaseConnection>,
     stand_ins: &StandIns,
     sse_manager: &Arc<sse::Manager>,
     sessions: &SessionBlobs,
-) -> Router {
+) -> (Router, Arc<Recorder>) {
     let sse_manager = Arc::clone(sse_manager);
     let events = domain::events::EventPublisher::new().with_handler(Arc::new(
         sse::SseDomainEventHandler::new(sse_manager.clone()),
@@ -683,7 +688,11 @@ fn app(
         .with_expiry(Expiry::OnInactivity(Duration::days(1)))
         .with_always_save(true);
     let auth_layer = AuthManagerLayerBuilder::new(Backend::new(db), session_layer).build();
-    crate::router::define_routes(app_state).layer(auth_layer)
+    let user_activity = Arc::clone(&app_state.user_activity);
+    (
+        crate::router::define_routes(app_state).layer(auth_layer),
+        user_activity,
+    )
 }
 
 /// An in-memory session store that keeps each record as MessagePack, the bytes production's
@@ -754,11 +763,19 @@ impl TestApp {
     }
 }
 
-async fn login(app: &Router, caller: Caller) -> String {
+impl TestApp {
+    /// Posts `email` and `password` to `/login` with no session cookie; the status.
+    pub(crate) async fn log_in(&self, email: &str, password: &str) -> StatusCode {
+        post_login(&self.app, email, password).await.status()
+    }
+}
+
+/// Posts `email` and `password` to `/login` with no session cookie.
+async fn post_login(app: &Router, email: &str, password: &str) -> Response {
     let form = format!(
         "email={}&password={}",
-        urlencoding::encode(&caller.email()),
-        urlencoding::encode(PASSWORD)
+        urlencoding::encode(email),
+        urlencoding::encode(password)
     );
     let request = Request::builder()
         .uri("/login")
@@ -766,11 +783,14 @@ async fn login(app: &Router, caller: Caller) -> String {
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(form))
         .expect("the login request builds");
-    let response = app
-        .clone()
+    app.clone()
         .oneshot(request)
         .await
-        .expect("the router answers");
+        .expect("the router answers")
+}
+
+async fn login(app: &Router, caller: Caller) -> String {
+    let response = post_login(app, &caller.email(), PASSWORD).await;
     assert_eq!(response.status(), StatusCode::OK, "{caller:?} signs in");
     response
         .headers()

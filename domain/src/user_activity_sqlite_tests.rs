@@ -217,3 +217,23 @@ async fn an_organization_read_lists_each_of_its_members_once_with_their_activity
     })
     .await
 }
+
+#[tokio::test]
+async fn one_user_twice_in_a_batch_is_written_once_with_both_merged() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        let (t1, t2, _) = instants();
+
+        let written = record(
+            &db,
+            &[activity(user_id, t1, Some(t1)), activity(user_id, t2, None)],
+        )
+        .await?;
+
+        assert_eq!(written, 1);
+        assert_eq!(stored_times(&db, user_id).await, (t2, Some(t1)));
+        Ok::<(), Error>(())
+    })
+    .await
+}
