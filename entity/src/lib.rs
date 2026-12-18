@@ -52,6 +52,7 @@ pub mod transcript_segment;
 pub mod transcript_suggestion;
 pub mod transcript_suggestion_target;
 pub mod transcription;
+pub mod user_activity;
 pub mod user_invite_status;
 pub mod user_lookup_attempts;
 pub mod user_notification_settings;
