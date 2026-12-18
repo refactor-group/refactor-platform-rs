@@ -73,8 +73,11 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use rustls::server::Acceptor;
     use tokio::net::TcpListener;
+    use tokio::time::timeout;
     use tokio_rustls::LazyConfigAcceptor;
 
     use super::*;
@@ -96,13 +99,16 @@ mod tests {
         });
 
         // The server drops the connection after reading the ClientHello.
-        let _ = http_client_builder()
-            .build()
-            .unwrap()
-            .get(format!("https://{addr}/"))
-            .send()
-            .await;
+        let client = http_client_builder().build().unwrap();
+        let request =
+            tokio::spawn(async move { client.get(format!("https://{addr}/")).send().await });
 
-        assert_eq!(server.await.unwrap(), Some(NamedGroup::X25519MLKEM768));
+        let preferred = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("ClientHello arrives within 10s")
+            .unwrap();
+        request.abort();
+
+        assert_eq!(preferred, Some(NamedGroup::X25519MLKEM768));
     }
 }

@@ -59,7 +59,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 proptest = "1"
 tokio-tungstenite = "0.24"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
