@@ -32,7 +32,7 @@ The AssemblyAI key comes from the environment or the repo's `.env`, as for the b
 cargo test -p domain suggestion_eval -- --ignored --nocapture
 ```
 
-A full run makes about 140 calls (47 transcripts, 3 runs each) and takes about 4 minutes. With
+A full run makes about 170 calls (57 transcripts, 3 runs each) and takes about 4 minutes. With
 `claude-sonnet-4-6` it costs about $2. The report prints when it finishes and is also written to
 `target/suggestion_eval/report.md`, next to each model answer
 (`target/suggestion_eval/<set>/<case>.<variant>.run<N>.json`).
@@ -76,6 +76,9 @@ clean/f12-later-deadlines          1/3
   - `MISS`: an expected suggestion that never came.
   - `NOTE`: the action text reads like a note or placeholder (brackets, a question mark,
     "unclear", "TBD", "not specified"). Wording quality otherwise stays a human review.
+  - `ROLE`: the action text says "the coach" or "your coachee" and the like instead of a name. It
+    knows only coaching words; a colleague case catches "your colleague" through `mentions`. A
+    third-party coach ("your coach at the gym") also trips it, so keep such lines out of fixtures.
   - `ERROR`: the model answered, but its answer failed verification (for example, no suggestions list).
 - Against the baseline, each variant shows `new`, nothing (unchanged), `improved from`,
   `dipped from` or `REGRESSED from`.
@@ -155,6 +158,8 @@ and against `<case>.expected.json` otherwise.
 - `due_dates`: every acceptable date in the coach's timezone; `null` means no date. List several
   only for a genuinely ambiguous deadline.
 - `duplicate_of`: the `existing` label the suggestion repeats, or `null`.
+- `mentions` (optional): names the action text must contain as whole words, such as `["Jim"]`
+  when the suggestion is about the other person. A missing name makes the item `WRONG`.
 - `note`: why the item exists; shown on a miss.
 - `[]` means the transcript must produce no suggestions at all.
 

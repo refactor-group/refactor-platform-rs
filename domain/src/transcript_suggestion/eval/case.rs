@@ -84,6 +84,9 @@ pub(super) struct Expected {
     pub due_dates: Vec<Option<NaiveDate>>,
     /// The existing action label it repeats, if any.
     pub duplicate_of: Option<String>,
+    /// Names the body must contain, each as a whole word.
+    #[serde(default)]
+    pub mentions: Vec<String>,
     pub note: String,
 }
 

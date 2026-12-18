@@ -17,6 +17,11 @@ const NOTE_WORDS: [&str; 6] = [
     "placeholder",
 ];
 
+/// Words that, directly before a role, mean the body calls a person by their seat.
+const DETERMINERS: [&str; 4] = ["the", "your", "my", "their"];
+/// Seats a body names the person in instead.
+const ROLES: [&str; 2] = ["coach", "coachee"];
+
 /// Cost of leaving a suggestion or an expectation unpaired; above any pairing's problem count, so a
 /// suggestion on an expected line is always paired with one.
 const UNPAIRED: i64 = 10;
@@ -51,6 +56,8 @@ pub(super) enum Finding {
     Miss(String),
     /// The body reads like a note or placeholder.
     Note(String),
+    /// The body calls the coach or coachee by their role, not their name.
+    Role(String),
 }
 
 impl Finding {
@@ -59,7 +66,7 @@ impl Finding {
         match self {
             Finding::Ok(_) => 0,
             Finding::Wrong(_, problems) => problems.len(),
-            Finding::Extra(_) | Finding::Miss(_) | Finding::Note(_) => 1,
+            Finding::Extra(_) | Finding::Miss(_) | Finding::Note(_) | Finding::Role(_) => 1,
         }
     }
 }
@@ -74,6 +81,7 @@ impl fmt::Display for Finding {
             Finding::Extra(what) => write!(f, "EXTRA {what}"),
             Finding::Miss(what) => write!(f, "MISS  {what}"),
             Finding::Note(body) => write!(f, "NOTE  body has a note or placeholder: {body:?}"),
+            Finding::Role(body) => write!(f, "ROLE  body names a role, not the person: {body:?}"),
         }
     }
 }
@@ -93,7 +101,8 @@ pub(super) fn score(expected: &[Expected], got: &[Got], transcript: &Transcript)
                 },
             };
             let note = has_note(&g.body).then(|| Finding::Note(g.body.clone()));
-            std::iter::once(finding).chain(note)
+            let role = names_a_role(&g.body).then(|| Finding::Role(g.body.clone()));
+            std::iter::once(finding).chain(note).chain(role)
         })
         .collect();
     findings.extend(
@@ -214,6 +223,11 @@ fn problems(expected: &Expected, got: &Got, transcript: &Transcript) -> Vec<Stri
             )
         }),
         (!quote_found).then(|| format!("quote {:?} is not in {}", got.quote, got.segment)),
+        expected
+            .mentions
+            .iter()
+            .find(|name| !mentions(&got.body, name))
+            .map(|name| format!("body does not name {name:?}")),
     ]
     .into_iter()
     .flatten()
@@ -237,6 +251,30 @@ fn contains(text: &str, quote: &str) -> bool {
 pub(super) fn has_note(body: &str) -> bool {
     let lower = body.to_lowercase();
     body.contains(['(', ')', '[', ']', '?']) || NOTE_WORDS.iter().any(|w| lower.contains(w))
+}
+
+/// Whether the body says "the coach", "your coachee" and the like.
+pub(super) fn names_a_role(body: &str) -> bool {
+    words(body)
+        .windows(2)
+        .any(|pair| DETERMINERS.contains(&pair[0].as_str()) && ROLES.contains(&pair[1].as_str()))
+}
+
+/// Whether `name` appears in the body as whole words, case ignored.
+pub(super) fn mentions(body: &str, name: &str) -> bool {
+    let name = words(name);
+    !name.is_empty()
+        && words(body)
+            .windows(name.len())
+            .any(|w| w == name.as_slice())
+}
+
+/// Lowercase words, split on anything not a letter or digit.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 fn describe(got: &Got) -> String {
