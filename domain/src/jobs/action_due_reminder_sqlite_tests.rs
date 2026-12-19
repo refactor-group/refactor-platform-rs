@@ -797,7 +797,7 @@ async fn each_group_opens_with_its_relationships_next_session() {
         };
         assert!(
             text.contains(
-                "Ahead of your next coaching session with Cal Coach on Tue, Dec 22 at 10:00 AM, \
+                "Ahead of your next coaching session with Cal Coach on Tuesday, December 22, 2026 at 10:00 AM, \
                  you have 1 action due tomorrow, Monday, December 21, 2026:"
             ),
             "{text}"

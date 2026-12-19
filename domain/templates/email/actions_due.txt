@@ -6,7 +6,7 @@
 {% for group in email.groups -%}
 {% if !loop.first %}
 {% endif -%}
-{% if let Some(next) = group.next %}Ahead of your next {{ group.session_label }} with {{ group.with }} on {{ next.day }} at {{ next.time }}, you have {{ group.action_count() }} due tomorrow, {{ email.due.date }}:{% else %}You have {{ group.action_count() }} due tomorrow, {{ email.due.date }}, from your {{ group.session_label_plural }} with {{ group.with }}:{% endif %}
+{% if let Some(next) = group.next %}Ahead of your next {{ group.session_label }} with {{ group.with }} on {{ next.date }} at {{ next.time }}, you have {{ group.action_count() }} due tomorrow, {{ email.due.date }}:{% else %}You have {{ group.action_count() }} due tomorrow, {{ email.due.date }}, from your {{ group.session_label_plural }} with {{ group.with }}:{% endif %}
 {% for item in group.items %}
 - {{ item.body }}{% if let Some(goal) = item.goal %}
   Goal: {{ goal }}{% endif %}

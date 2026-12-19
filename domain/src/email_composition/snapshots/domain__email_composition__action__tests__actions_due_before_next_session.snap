@@ -1,5 +1,6 @@
 ---
 source: domain/src/email_composition/action_tests.rs
+assertion_line: 59
 expression: copy(&actions_due())
 ---
 Subject: 2 actions due tomorrow from your session with Alex Smith
@@ -9,7 +10,7 @@ Actions due
 
 Hi Jane,
 
-Ahead of your next coaching session with Alex Smith on Thu, Mar 5 at 10:00 AM, you have 2 actions due tomorrow, Wednesday, March 4, 2026:
+Ahead of your next coaching session with Alex Smith on Thursday, March 5, 2026 at 10:00 AM, you have 2 actions due tomorrow, Wednesday, March 4, 2026:
 
 - Draft the hiring plan
   Goal: Grow the team

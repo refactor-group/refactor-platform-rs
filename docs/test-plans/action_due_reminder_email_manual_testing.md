@@ -188,7 +188,7 @@ Run `restart_backend`.
   WHERE f.id = :'session' AND s.date > now() AT TIME ZONE 'UTC';
   ```
 
-  With one: `Ahead of your next coaching session with <coach full name> on <Ddd, Mmm D> at
+  With one: `Ahead of your next coaching session with <coach full name> on <Weekday, Month D, YYYY> at
   <time>, you have 2 actions due tomorrow, <Weekday, Month D, YYYY>:`, the session's day and
   time as Chicago reads them. With none (`next_session` empty): `You have 2 actions due
   tomorrow, <Weekday, Month D, YYYY>, from your coaching sessions with <coach full name>:`.
