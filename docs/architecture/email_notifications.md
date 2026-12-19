@@ -116,10 +116,11 @@ most 100 emails a tick, each with all of its actions, the rest waiting for the n
 The subject names the other people: "2 actions due tomorrow from your session with A",
 "from your sessions with A and B", or "with A, B and N others". Headed "Actions due", the
 body groups the actions by relationship. Each group opens with the relationship's next
-session after now, in the kind's own session label and the recipient's zone ("Ahead of your
-next coaching session with A on Thursday, March 5, 2026 at 10:00 AM, you have 2 actions due
-tomorrow, Wednesday, March 4, 2026:"), or, with none scheduled, "You have 2 actions due tomorrow, ...,
-from your coaching sessions with A:". Groups come soonest next session first, those with
+session after now, in the kind's own session label and the recipient's zone ("Your next
+coaching session with A is Thursday, March 5 at 10:00 AM. Before then, 2 actions are due
+tomorrow, Wednesday, March 4."), or, with none scheduled, "2 actions are due tomorrow,
+Wednesday, March 4, from your coaching sessions with A." Both dates leave out the year
+unless it differs from the current one in the recipient's zone (`When::date_near`). Groups come soonest next session first, those with
 none last, then by name. Each action shows its goal and a link to its session's actions tab,
 and a button leads to `/actions`. The next sessions load in one grouped query
 (`coaching_session::find_next_dates`) with the rest of the notice. Below them, when there are any, comes "Still open

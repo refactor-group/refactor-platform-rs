@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::future::Future;
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
 use entity_api::coaching_relationship::notify_member_ids;
@@ -83,8 +83,11 @@ fn when_at<Z: TimeZone>(local: &DateTime<Z>, zone_suffix: &str) -> When
 where
     Z::Offset: Display,
 {
+    let date_without_year = local.format("%A, %B %-d").to_string();
     When {
-        date: local.format("%A, %B %-d, %Y").to_string(),
+        date: format!("{date_without_year}, {}", local.year()),
+        date_without_year,
+        year: local.year(),
         day: local.format("%a, %b %-d").to_string(),
         time: format!("{}{zone_suffix}", local.format("%-I:%M %p")),
     }
@@ -1434,6 +1437,8 @@ pub(crate) struct ActionsDueNotice {
     others: HashMap<Id, users::Model>,
     /// Each relationship's next session, by relationship, when one is scheduled.
     next: HashMap<Id, NaiveDateTime>,
+    /// The current year in the recipient's zone.
+    this_year: i32,
     earlier: EarlierActions,
 }
 
@@ -1465,6 +1470,7 @@ impl ActionsDueNotice {
             .await?
             .into_iter()
             .collect();
+        let this_year = session_when(now, &recipient.timezone).year;
         Ok(Self {
             composing,
             actions_url,
@@ -1472,6 +1478,7 @@ impl ActionsDueNotice {
             organization_name,
             others,
             next,
+            this_year,
             earlier,
         })
     }
@@ -1521,6 +1528,7 @@ impl ActionsDueNotice {
             recipient: Person::from(&self.recipient),
             organization_name: self.organization_name.clone(),
             due: session_when(first.due_by.naive_utc(), &self.recipient.timezone),
+            this_year: self.this_year,
             groups: groups.into_iter().map(|(_, group)| group).collect(),
             earlier: self
                 .earlier

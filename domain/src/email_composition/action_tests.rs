@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::test_utils::email_composition::{
-    action_assigned, actions_due, actions_due_with_earlier, bodies, colleague_group, copy,
+    action_assigned, actions_due, actions_due_with_earlier, bodies, colleague_group, copy, when,
 };
 
 #[test]
@@ -167,4 +167,58 @@ fn the_subject_names_whose_sessions_the_actions_come_from() {
     ] {
         assert_eq!(due_from(names, first_count).subject(), subject);
     }
+}
+
+/// [`actions_due`] due on `due`, with its next session on `next`, both like
+/// `Friday, January 1, 2027`, at a time when it is `this_year`.
+fn due_on(due: &str, next: &str, this_year: i32) -> ActionsDue {
+    let mut email = ActionsDue {
+        due: when(due, "", ""),
+        this_year,
+        ..actions_due()
+    };
+    email.groups[0].next = Some(when(next, "", "10:00 AM"));
+    email
+}
+
+#[test]
+fn dates_in_the_current_year_leave_the_year_out() {
+    let (_, text) = bodies(&due_on(
+        "Sunday, December 20, 2026",
+        "Tuesday, December 22, 2026",
+        2026,
+    ));
+
+    assert!(
+        text.contains("is Tuesday, December 22 at 10:00 AM. Before then, 2 actions are due tomorrow, Sunday, December 20."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_next_session_in_the_new_year_shows_its_year_and_only_its_own() {
+    let (_, text) = bodies(&due_on(
+        "Thursday, December 31, 2026",
+        "Saturday, January 2, 2027",
+        2026,
+    ));
+
+    assert!(
+        text.contains("is Saturday, January 2, 2027 at 10:00 AM. Before then, 2 actions are due tomorrow, Thursday, December 31."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_due_date_on_new_years_day_shows_its_year() {
+    let (_, text) = bodies(&due_on(
+        "Friday, January 1, 2027",
+        "Saturday, January 2, 2027",
+        2026,
+    ));
+
+    assert!(
+        text.contains("2 actions are due tomorrow, Friday, January 1, 2027."),
+        "{text}"
+    );
 }

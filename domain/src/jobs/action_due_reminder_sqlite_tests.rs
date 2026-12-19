@@ -240,13 +240,12 @@ async fn one_email_lists_every_action_due_tomorrow_in_the_assignees_own_conversa
         assert_eq!(subject, "2 actions due tomorrow from your session with Cal Coach");
         assert!(
             text.contains(
-                "You have 2 actions due tomorrow, Monday, December 21, 2026, from your coaching sessions with Cal Coach:"
+                "2 actions are due tomorrow, Monday, December 21, from your coaching sessions with Cal Coach."
             ),
             "{text}"
         );
         assert!(text.contains("- Draft the hiring plan\n"), "{text}");
         assert!(text.contains("- Send the interview rubric\n"), "{text}");
-        assert!(text.contains("Monday, December 21, 2026"), "{text}");
     })
     .await;
 }
@@ -797,8 +796,8 @@ async fn each_group_opens_with_its_relationships_next_session() {
         };
         assert!(
             text.contains(
-                "Ahead of your next coaching session with Cal Coach on Tuesday, December 22, 2026 at 10:00 AM, \
-                 you have 1 action due tomorrow, Monday, December 21, 2026:"
+                "Your next coaching session with Cal Coach is Tuesday, December 22 at 10:00 AM. \
+                 Before then, 1 action is due tomorrow, Monday, December 21."
             ),
             "{text}"
         );
@@ -840,8 +839,8 @@ async fn groups_are_ordered_by_their_next_session_then_by_name() {
             subject,
             "2 actions due tomorrow from your sessions with Zed Zephyr and Cal Coach"
         );
-        let zed_at = text.find("with Zed Zephyr on").expect("Zed's group");
-        let cal_at = text.find("with Cal Coach:").expect("Cal's group");
+        let zed_at = text.find("with Zed Zephyr is").expect("Zed's group");
+        let cal_at = text.find("with Cal Coach.").expect("Cal's group");
         assert!(zed_at < cal_at, "{text}");
     })
     .await;

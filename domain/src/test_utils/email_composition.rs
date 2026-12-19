@@ -36,9 +36,13 @@ pub(crate) fn parties() -> Parties {
     }
 }
 
+/// A [`When`] whose `date` reads `date`, for example `Wednesday, March 4, 2026`.
 pub(crate) fn when(date: &str, day: &str, time: &str) -> When {
+    let (date_without_year, year) = date.rsplit_once(", ").expect("a date with its year");
     When {
         date: date.into(),
+        date_without_year: date_without_year.into(),
+        year: year.parse().expect("a year"),
         day: day.into(),
         time: time.into(),
     }
@@ -174,6 +178,7 @@ pub(crate) fn actions_due() -> ActionsDue {
         recipient,
         organization_name,
         due: march_4(),
+        this_year: 2026,
         groups: vec![DueGroup {
             with: "Alex Smith".into(),
             session_label: "coaching session",

@@ -188,10 +188,11 @@ Run `restart_backend`.
   WHERE f.id = :'session' AND s.date > now() AT TIME ZONE 'UTC';
   ```
 
-  With one: `Ahead of your next coaching session with <coach full name> on <Weekday, Month D, YYYY> at
-  <time>, you have 2 actions due tomorrow, <Weekday, Month D, YYYY>:`, the session's day and
-  time as Chicago reads them. With none (`next_session` empty): `You have 2 actions due
-  tomorrow, <Weekday, Month D, YYYY>, from your coaching sessions with <coach full name>:`.
+  With one: `Your next coaching session with <coach full name> is <Weekday, Month D> at
+  <time>. Before then, 2 actions are due tomorrow, <Weekday, Month D>.`, the session's day
+  and time as Chicago reads them. With none (`next_session` empty): `2 actions are due
+  tomorrow, <Weekday, Month D>, from your coaching sessions with <coach full name>.`. Either
+  date adds `, YYYY` only when its year is not the current one in Chicago.
 - **Expect** both tomorrow actions listed under it, without a `With` line, each linking to
   `http://localhost:3000/coaching-sessions/<session>?tab=actions`; tomorrow's date, as
   Chicago reads it, in the intro; `Book the offsite` absent.
@@ -401,7 +402,7 @@ Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
 `restart_backend`.
 
 - **Expect** one email, subject `1 action due tomorrow from your session with <coach full
-  name>`, opening `Ahead of your next coaching session with <coach full name>` only if
+  name>`, opening `Your next coaching session with <coach full name> is` only if
   a session after now exists, listing `Draft the hiring plan`, and
   below it a `Still open from before your last session` section listing `Old not started`,
   `Old in progress` and `Old on hold` (plus any seed actions from the query above), oldest due

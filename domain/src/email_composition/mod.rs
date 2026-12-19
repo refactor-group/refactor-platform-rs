@@ -133,10 +133,26 @@ impl From<&users::Model> for Person {
 pub struct When {
     /// For example `Wednesday, March 4, 2026`.
     pub date: String,
+    /// [`When::date`] without its year, for example `Wednesday, March 4`.
+    pub date_without_year: String,
+    /// The year it falls in.
+    pub year: i32,
     /// The short date a subject line uses, for example `Wed, Mar 4`.
     pub day: String,
     /// For example `10:00 AM`.
     pub time: String,
+}
+
+impl When {
+    /// The full date, leaving out the year when it is `this_year`, as a date close to now
+    /// reads: `Tuesday, December 22`, but `Friday, January 1, 2027` in 2026.
+    pub fn date_near(&self, this_year: i32) -> &str {
+        if self.year == this_year {
+            &self.date_without_year
+        } else {
+            &self.date
+        }
+    }
 }
 
 /// Who an email is between and what their sessions are called.

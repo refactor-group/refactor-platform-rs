@@ -7,7 +7,7 @@
 
 {% block content -%}
 {% for group in email.groups -%}
-<p>{% if let Some(next) = group.next %}Ahead of your next {{ group.session_label }} with <strong>{{ group.with }}</strong> on {{ next.date }} at {{ next.time }}, you have {{ group.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>:{% else %}You have {{ group.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>, from your {{ group.session_label_plural }} with <strong>{{ group.with }}</strong>:{% endif %}</p>
+<p>{% if let Some(next) = group.next %}Your next {{ group.session_label }} with <strong>{{ group.with }}</strong> is {{ email.near(next) }} at {{ next.time }}. Before then, {{ group.actions_are() }} due tomorrow, <strong>{{ email.near(email.due) }}</strong>.{% else %}{{ group.actions_are() }} due tomorrow, <strong>{{ email.near(email.due) }}</strong>, from your {{ group.session_label_plural }} with <strong>{{ group.with }}</strong>.{% endif %}</p>
 {% for item in group.items -%}
 {% call m::suggestion(item.body, loop.last, item.url) -%}
 {% if let Some(goal) = item.goal %}<p class="suggestion-meta">Goal: {{ goal }}</p>{% endif %}

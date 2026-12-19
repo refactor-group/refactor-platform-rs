@@ -49,6 +49,8 @@ pub struct ActionsDue {
     pub organization_name: String,
     /// The day they are due, in the recipient's zone.
     pub due: When,
+    /// The current year in the recipient's zone, which dates near now leave out.
+    pub this_year: i32,
     /// The actions, one group per other person, soonest next session first; never empty.
     pub groups: Vec<DueGroup>,
     /// The recipient's actions still open from before their last session, oldest due first;
@@ -75,9 +77,10 @@ pub struct DueGroup {
 }
 
 impl DueGroup {
-    /// How many are due in this group, as the copy says it.
-    pub fn action_count(&self) -> String {
-        actions(self.items.len())
+    /// How many are due in this group, with its verb: "1 action is", "2 actions are".
+    pub fn actions_are(&self) -> String {
+        let verb = if self.items.len() == 1 { "is" } else { "are" };
+        format!("{} {verb}", actions(self.items.len()))
     }
 }
 
@@ -112,6 +115,13 @@ templates!(
     "email/actions_due.html",
     "email/actions_due.txt"
 );
+
+impl ActionsDue {
+    /// `when`'s full date, with its year only when that is not this year.
+    pub fn near<'a>(&self, when: &'a When) -> &'a str {
+        when.date_near(self.this_year)
+    }
+}
 
 /// `count` actions as the copy says it: "1 action", "3 actions".
 fn actions(count: usize) -> String {
