@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use entity::coaching_relationships::Visibility;
 use entity::meeting_recording::MeetingRecordingStatus;
 use entity::roles::Role;
@@ -22,8 +22,8 @@ use entity::{
     magic_link_tokens, meeting_recording, oauth_connections, organizations,
     password_reset_attempts, platform_cost_metrics, transcript_analysis,
     transcript_analysis_effects, transcript_participant, transcript_segment, transcript_suggestion,
-    transcription, user_lookup_attempts, user_notification_settings, user_role_changes, user_roles,
-    users, Id,
+    transcription, user_activity, user_lookup_attempts, user_notification_settings,
+    user_role_changes, user_roles, users, Id,
 };
 #[cfg(all(test, feature = "mock"))]
 use sea_orm::DbErr;
@@ -49,6 +49,14 @@ pub async fn within_time_limit<F: Future>(test: F) -> F::Output {
                 "SQLite test ran past its {TEST_TIME_LIMIT:?} limit; a query likely escaped its transaction"
             )
         })
+}
+
+/// A fixed instant `hour` hours into 2026-12-01, UTC.
+pub fn at(hour: u32) -> DateTime<FixedOffset> {
+    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
+        .single()
+        .expect("the instant is valid")
+        .fixed_offset()
 }
 
 /// A fresh in-memory database holding every entity's table, with foreign keys enforced.
@@ -113,6 +121,7 @@ pub async fn database() -> DatabaseConnection {
         .register(transcript_segment::Entity)
         .register(transcript_suggestion::Entity)
         .register(transcription::Entity)
+        .register(user_activity::Entity)
         .register(user_lookup_attempts::Entity)
         .register(user_notification_settings::Entity)
         .register(user_role_changes::Entity)

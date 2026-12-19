@@ -13,9 +13,10 @@ use entity::{
     coaching_session_images, coaching_session_pending_invites, coaching_session_reminders,
     coaching_session_series, coaching_session_topics, coaching_session_views, coaching_sessions,
     coaching_sessions_goals, email_outbox, goals, meeting_recording, oauth_connections,
-    organizations, transcript_analysis, transcript_segment, transcript_suggestion, user_roles,
-    users, Id,
+    organizations, transcript_analysis, transcript_segment, transcript_suggestion, user_activity,
+    user_roles, users, Id,
 };
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::Value;
 
@@ -74,6 +75,19 @@ async fn take_outbox_rows(db: &DatabaseConnection) -> Vec<email_outbox::Model> {
         .await
         .expect("the outbox clears");
     rows
+}
+
+/// Each user's stored `(last_active_at, last_login_at)`, by user.
+pub async fn user_activity(
+    db: &DatabaseConnection,
+) -> BTreeMap<Id, (DateTimeWithTimeZone, Option<DateTimeWithTimeZone>)> {
+    user_activity::Entity::find()
+        .all(db)
+        .await
+        .expect("the activity table reads")
+        .into_iter()
+        .map(|row| (row.user_id, (row.last_active_at, row.last_login_at)))
+        .collect()
 }
 
 /// Whether `user_id` holds any role in `organization_id`.

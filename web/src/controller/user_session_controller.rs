@@ -1,6 +1,8 @@
 use crate::controller::ApiResponse;
 use crate::error::{Error as WebError, Result as WebResult};
-use axum::{http::StatusCode, response::IntoResponse, Form, Json};
+use crate::AppState;
+use axum::{extract::State, http::StatusCode, response::IntoResponse, Form, Json};
+use chrono::Utc;
 use domain::user::{AuthSession, Credentials};
 use log::*;
 use serde_json::json;
@@ -29,6 +31,7 @@ use serde_json::json;
     )
 )]
 pub async fn login(
+    State(app_state): State<AppState>,
     mut auth_session: AuthSession,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
@@ -72,6 +75,9 @@ pub async fn login(
             ),
         }));
     }
+    app_state
+        .user_activity
+        .logged_in(user.id, Utc::now().into());
 
     let user_session_json = json!({
             "id": user.id,
@@ -116,3 +122,7 @@ pub async fn delete(mut auth_session: AuthSession) -> impl IntoResponse {
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
+
+#[cfg(test)]
+#[path = "user_session_controller_sqlite_tests.rs"]
+mod sqlite_tests;

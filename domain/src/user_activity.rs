@@ -1,0 +1,58 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use sea_orm::prelude::DateTimeWithTimeZone;
+
+pub use entity_api::user_activity::{
+    find_by_organization, merge_into, record, Activity, MemberActivity,
+};
+
+use crate::Id;
+
+/// Activity seen since the last flush, one entry per user, kept in memory.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    pending: Mutex<HashMap<Id, Activity>>,
+}
+
+impl Recorder {
+    /// Notes that the user made a request at `at`.
+    pub fn saw(&self, user_id: Id, at: DateTimeWithTimeZone) {
+        self.note(Activity::seen(user_id, at));
+    }
+
+    /// Notes that the user logged in at `at`; also counts as activity.
+    pub fn logged_in(&self, user_id: Id, at: DateTimeWithTimeZone) {
+        self.note(Activity::logged_in(user_id, at));
+    }
+
+    /// Removes and returns everything noted so far.
+    pub fn take(&self) -> Vec<Activity> {
+        std::mem::take(&mut *self.pending()).into_values().collect()
+    }
+
+    /// Puts back activities a failed flush could not write, merged with anything noted since.
+    pub fn restore(&self, activities: Vec<Activity>) {
+        let mut pending = self.pending();
+        activities
+            .into_iter()
+            .for_each(|activity| merge_into(&mut pending, activity));
+    }
+
+    fn note(&self, activity: Activity) {
+        merge_into(&mut self.pending(), activity);
+    }
+
+    /// The pending map; a panic elsewhere while it was held leaves it usable.
+    fn pending(&self) -> MutexGuard<'_, HashMap<Id, Activity>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+#[path = "user_activity_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "user_activity_sqlite_tests.rs"]
+mod sqlite_tests;

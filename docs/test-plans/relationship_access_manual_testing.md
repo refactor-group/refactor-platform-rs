@@ -614,6 +614,10 @@ Organization membership changes decide `is_participant_and_member`; these rows c
 | ORG-52 | ORG-06 for a member in a relationship without sessions | ADMIN | `relationship_deleted` by ADMIN per deleted relationship, in the relationship's organization, `details` its `kind`, `coach_id`, `coachee_id` | `domain/src/user.rs:260` | |
 | ORG-53 | ORG-06 | ADMIN | after any `relationship_deleted`, `member_removed` by ADMIN in each organization the user belonged to, `details` `{}` | `domain/src/user.rs:271` | The delete is refused for a member of two organizations, so there is at most one |
 | ORG-54 | Ten POST /organizations/O1/users at once, each with its own email (`seq 10 \| xargs -P 10 -I{} curl ...`) | ADMIN | all 200 (201); ten more `member_added`; the fork check below returns no rows | `entity_api/src/audit_event.rs:57` | Postgres only: SQLite has no advisory lock, so no automated test sees two appends race. Sends ten invites, so run it against the mock Resend |
+| ORG-55 | GET /organizations/O1/user_activity | ADMIN, SUPER | 200, one entry per O1 member, ordered by `user_id`: `{user_id, last_login_at, last_active_at}`, both `null` for a member with nothing recorded | `web/src/extractors/organization_admin_access.rs:43`; `entity_api/src/user_activity.rs` `find_by_organization` | Values are platform-wide. Recorded activity lands within a minute (`user-activity` job) |
+| ORG-56 | GET /organizations/O1/user_activity | COACH, COACHEE, OTHER_COACH, MEMBER, OUTSIDER, REMOVED; OUTSIDER made an `Admin` of O2 | 403 | `web/src/extractors/organization_admin_access.rs:49` | |
+| ORG-57 | GET /organizations/{unknown}/user_activity | SUPER | 404 | `web/src/extractors/organization_admin_access.rs:58` | A non-admin gets 403 first (ORG-14) |
+| ORG-58 | GET /organizations/O1/user_activity after activity is recorded for OUTSIDER, REMOVED and SUPER | ADMIN | 200; none of the three appears | `entity_api/src/user_activity.rs` `find_by_organization` (joins O1's `user_roles`) | |
 
 The audit rows' checks (each organization's `prev_hash` is its previous event's `hash`):
 
@@ -1133,7 +1137,7 @@ a frozen `domain` test, or by hand with the reason.
 | ORG-25 | `web/src/controller/organization_controller_sqlite_tests.rs::a_super_admin_creates_an_organization` |
 | ORG-26 | `web/src/controller/organization_controller_sqlite_tests.rs::only_a_super_admin_creates_an_organization` |
 | ORG-27 | `web/src/controller/organization_controller_sqlite_tests.rs::a_super_admin_role_held_in_one_org_cannot_create_an_organization` |
-| ORG-28 | `web/src/controller/organization/user_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_organizations` |
+| ORG-28 | `web/src/controller/organization/user_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_organizations`, `web/src/controller/organization/user_activity_controller_sqlite_tests.rs::signed_out_callers_cannot_list_activity` |
 | ORG-29 | `web/src/controller/organization_controller_sqlite_tests.rs::a_super_admin_renames_an_organization` |
 | ORG-30 | `web/src/controller/organization_controller_sqlite_tests.rs::only_a_super_admin_renames_an_organization` |
 | ORG-31 | `web/src/controller/organization_controller_sqlite_tests.rs::a_super_admin_deletes_an_empty_organization` |
@@ -1145,6 +1149,10 @@ a frozen `domain` test, or by hand with the reason.
 | ORG-37 | `web/src/controller/organization_controller_sqlite_tests.rs::members_and_super_admins_read_an_organization` |
 | ORG-38 | `web/src/controller/organization_controller_sqlite_tests.rs::non_members_cannot_read_an_organization` |
 | ORG-39 | `web/src/controller/organization_controller_sqlite_tests.rs::an_unknown_organization_is_not_found` |
+| ORG-55 | `web/src/controller/organization/user_activity_controller_sqlite_tests.rs::admins_and_super_admins_list_each_members_activity` |
+| ORG-56 | `web/src/controller/organization/user_activity_controller_sqlite_tests.rs::only_the_organizations_admins_list_its_activity` |
+| ORG-57 | `web/src/controller/organization/user_activity_controller_sqlite_tests.rs::an_unknown_organization_has_no_activity_to_list` |
+| ORG-58 | `web/src/controller/organization/user_activity_controller_sqlite_tests.rs::a_non_members_activity_is_never_listed` |
 | SSE-01 | `web/src/sse/handler_sqlite_tests.rs::every_caller_opens_an_event_stream` |
 | SSE-02 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_of_an_action_assigned_to_the_coach` |
 | SSE-03 | `web/src/sse/handler_sqlite_tests.rs::a_removed_coachee_hears_nothing_of_their_relationship` |

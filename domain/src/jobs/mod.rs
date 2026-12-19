@@ -27,6 +27,10 @@
 //! `transcript_analysis_effects` (`transcript-analysis-effects`, woken after the scan
 //! commits). Both claim their rows under a lease through `entity_api::lease`.
 //!
+//! [`user_activity::Flush`] is the one job that sweeps no table: it drains the activity
+//! this replica's requests noted in memory. Its upsert keeps the later of each stored and
+//! incoming time, so replicas each flushing their own requests stay correct.
+//!
 //! # Adding a job
 //!
 //! Implement [`Job`] on a unit-ish struct in its own submodule, then register it in
@@ -57,6 +61,7 @@ pub mod password_reset;
 pub mod session_reminder;
 pub mod transcript_analysis_effects;
 pub mod transcript_suggestions;
+pub mod user_activity;
 
 /// What every job is handed on each tick.
 ///

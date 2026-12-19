@@ -1,20 +1,12 @@
 //! What stamping notice leaves in the table, against a real SQL engine.
 
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use entity_api::coaching_session_notice::{self, Model};
 use sea_orm::DatabaseConnection;
 
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_coaching_session, seed_user, within_time_limit,
+    at, database, mirror_migration_defaults, seed_coaching_session, seed_user, within_time_limit,
 };
 use crate::Id;
-
-fn at(hour: u32) -> DateTime<FixedOffset> {
-    Utc.with_ymd_and_hms(2026, 12, 1, hour, 0, 0)
-        .single()
-        .expect("valid test time")
-        .fixed_offset()
-}
 
 /// A database with the notices table's unique key, holding one session and its participant.
 async fn session() -> (DatabaseConnection, Id, Id) {

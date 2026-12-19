@@ -26,7 +26,7 @@ use serde_json::json;
 
 use crate::test_utils::sqlite::{
     assert_emails_follow_seats, assert_signed_out_refused, created_id, field_ids, ids, Listener,
-    Reply, TestApp, NON_PARTICIPANTS,
+    Reply, TestApp, ALL_BUT_ADMINS, NON_PARTICIPANTS,
 };
 
 /// The goal progress path for R1.
@@ -1375,14 +1375,7 @@ async fn only_the_organizations_admins_switch_a_relationship() {
         let before = relationship_row(app.db(), r1).await;
         let body = json!({ "kind": "colleague", "confirmed": true });
 
-        for caller in [
-            Caller::Coach,
-            Caller::Coachee,
-            Caller::OtherCoach,
-            Caller::Member,
-            Caller::Outsider,
-            Caller::Removed,
-        ] {
+        for caller in ALL_BUT_ADMINS {
             let reply = switch_kind_in(&mut app, caller, o1, r1, body.clone()).await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{caller:?}");
         }
