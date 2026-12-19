@@ -1,7 +1,7 @@
 use chrono::Utc;
 use sea_orm::DbBackend;
 
-use super::super::{ActionHit, Core, GoalHit};
+use super::super::{ActionHit, Core, GoalHit, UserHit};
 use super::*;
 use entity::status::Status;
 
@@ -13,13 +13,13 @@ fn core(id: Id) -> Core {
         snippet: None,
         created_at: Utc::now().into(),
         updated_at: None,
-        organization_id: Id::new_v4(),
     }
 }
 
 fn goal_hit(id: Id) -> Hit {
     Hit::Goal(GoalHit {
         core: core(id),
+        organization_id: Id::new_v4(),
         coaching_relationship_id: Id::new_v4(),
         status: Status::NotStarted,
         created_in_session_id: None,
@@ -29,6 +29,7 @@ fn goal_hit(id: Id) -> Hit {
 fn action_hit(id: Id) -> Hit {
     Hit::Action(ActionHit {
         core: core(id),
+        organization_id: Id::new_v4(),
         coaching_session_id: Id::new_v4(),
         coaching_relationship_id: Id::new_v4(),
         goal_id: None,
@@ -36,6 +37,17 @@ fn action_hit(id: Id) -> Hit {
         due_by: None,
         session_date: Utc::now().naive_utc(),
         session_title: String::new(),
+    })
+}
+
+fn user_hit(id: Id) -> Hit {
+    Hit::User(UserHit {
+        core: core(id),
+        email: "jane@example.com".to_string(),
+        first_name: "Jane".to_string(),
+        last_name: "Doe".to_string(),
+        display_name: None,
+        organization_ids: vec![],
     })
 }
 
@@ -69,11 +81,10 @@ fn ampersands_are_escaped_so_entities_round_trip() {
 
 #[test]
 fn headline_strips_marker_characters_from_the_document() {
-    let sql = sql(&arm_for(
-        HitType::Goal,
-        &compile_query("quarterly"),
-        &[Id::new_v4()],
-    ));
+    let sql = sql(
+        &arm_for(HitType::Goal, &compile_query("quarterly"), &[Id::new_v4()])
+            .expect("goals have a document"),
+    );
     assert!(
         sql.contains(&format!(
             "translate({}, chr(2) || chr(3), '')",
@@ -107,6 +118,20 @@ fn a_mixed_page_is_one_union_over_the_types_present() {
 #[test]
 fn an_empty_page_builds_no_statement() {
     assert!(snippet_statement(&compile_query("quarterly"), &ids_by_type(&[])).is_none());
+}
+
+#[test]
+fn people_have_no_document_to_excerpt() {
+    let people = vec![user_hit(Id::new_v4())];
+    assert!(snippet_statement(&compile_query("jane"), &ids_by_type(&people)).is_none());
+
+    let mixed = vec![user_hit(Id::new_v4()), goal_hit(Id::new_v4())];
+    let sql = sql(
+        &snippet_statement(&compile_query("jane"), &ids_by_type(&mixed))
+            .expect("the goal still gets an arm"),
+    );
+    assert_eq!(sql.matches("ts_headline").count(), 1, "{sql}");
+    assert!(!sql.contains("UNION"), "{sql}");
 }
 
 #[test]
