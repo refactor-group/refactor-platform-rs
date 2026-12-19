@@ -15,15 +15,18 @@
 {% endfor -%}
 {% endfor -%}
 {% if !email.earlier.is_empty() -%}
-<p><strong>Still open from before your last session</strong></p>
-{% for item in email.earlier -%}
+<p>Still open from before your last session:</p>
+{% for section in email.earlier -%}
+<p><strong>{{ section.heading }}</strong></p>
+{% for item in section.items -%}
 {% call m::suggestion(item.body, loop.last, item.url) -%}
-<p class="suggestion-meta">{{ item.status }} · Due {{ item.due.day }} · With {{ item.with }}</p>
+<p class="suggestion-meta">Due {{ item.due.day }} · With {{ item.with }}</p>
 {%- endcall %}
 {% endfor -%}
-{% if email.earlier_more > 0 -%}
-<p class="secondary">And {{ email.earlier_more }} more in your actions.</p>
+{% if section.more > 0 -%}
+<p class="secondary">And {{ section.more }} more in your actions.</p>
 {% endif -%}
+{% endfor -%}
 {% endif -%}
 {% call m::button(email.url, "View your actions") %}{% endcall %}
 <p class="secondary">You can turn these emails off in <a class="link" href="{{ brand.notification_settings_url }}">Notification settings</a>.</p>

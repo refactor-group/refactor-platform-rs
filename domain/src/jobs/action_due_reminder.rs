@@ -28,7 +28,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use entity_api::action_due_reminder::{self, Candidate};
+use entity_api::action_due_reminder::{self, Candidate, Earlier};
 use entity_api::coaching_session::find_prior_dates;
 use entity_api::error::Error as EntityApiError;
 use entity_api::user::zone_or_utc;
@@ -41,6 +41,7 @@ use crate::coaching_session::recurrence::to_utc;
 use crate::emails::{self, ActionsDueNotice, EarlierActions};
 use crate::error::Error;
 use crate::jobs::{Context, FirstRun, Job, Outcome};
+use crate::status::Status;
 use crate::Id;
 
 /// How often the sweep looks for due reminders.
@@ -53,8 +54,11 @@ const MAX_EMAILS_PER_TICK: usize = 100;
 /// How many candidates one read returns.
 const PAGE_SIZE: u64 = 500;
 
-/// Most earlier actions one email lists; the rest are counted.
-const EARLIER_LISTED: u64 = 10;
+/// Most earlier actions one email lists per status; the rest are counted.
+const EARLIER_LISTED: u64 = 5;
+
+/// The statuses the earlier actions are listed under, in order.
+const EARLIER_SECTIONS: [Status; 3] = [Status::InProgress, Status::NotStarted, Status::OnHold];
 
 #[cfg(test)]
 #[path = "action_due_reminder_sqlite_tests.rs"]
@@ -220,14 +224,15 @@ async fn write(
 }
 
 /// The recipient's actions still open from before the last session of each relationship in
-/// `others`, which maps each to its other participant: oldest due first, at most
-/// [`EARLIER_LISTED`], beside how many more there are.
+/// `others`, which maps each to its other participant: one entry per status that has any, in
+/// [`EARLIER_SECTIONS`] order, each oldest due first, at most [`EARLIER_LISTED`], beside how
+/// many more there are.
 async fn find_earlier(
     db: &DatabaseConnection,
     user_id: Id,
     others: &HashMap<Id, Id>,
     now: DateTime<Utc>,
-) -> Result<EarlierActions, Error> {
+) -> Result<Vec<EarlierActions>, Error> {
     let relationship_ids: Vec<Id> = others.keys().copied().collect();
     let before: Vec<(Id, DateTimeWithTimeZone)> =
         find_prior_dates(db, &relationship_ids, now.naive_utc())
@@ -236,20 +241,31 @@ async fn find_earlier(
             .map(|(relationship_id, date)| (relationship_id, Utc.from_utc_datetime(&date).into()))
             .collect();
     if before.is_empty() {
-        return Ok(EarlierActions::default());
+        return Ok(Vec::new());
     }
-    let (listed, total) =
+    let found =
         action_due_reminder::find_earlier_open(db, user_id, &before, EARLIER_LISTED).await?;
-    Ok(EarlierActions {
-        more: total.saturating_sub(listed.len() as u64),
-        listed: listed
-            .into_iter()
-            .filter_map(|earlier| {
-                let other_id = *others.get(&earlier.coaching_relationship_id)?;
-                Some((earlier, other_id))
+    Ok(EARLIER_SECTIONS
+        .into_iter()
+        .filter_map(|status| {
+            let listed: Vec<(Earlier, Id)> = found
+                .iter()
+                .filter(|earlier| earlier.status == status)
+                .filter_map(|earlier| {
+                    let other_id = *others.get(&earlier.coaching_relationship_id)?;
+                    Some((earlier.clone(), other_id))
+                })
+                .collect();
+            let total = listed.first()?.0.status_total;
+            Some(EarlierActions {
+                status,
+                more: u64::try_from(total)
+                    .unwrap_or_default()
+                    .saturating_sub(listed.len() as u64),
+                listed,
             })
-            .collect(),
-    })
+        })
+        .collect())
 }
 
 /// The participant of `candidate`'s relationship who is not its assignee, or the assignee

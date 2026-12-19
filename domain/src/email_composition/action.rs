@@ -53,11 +53,9 @@ pub struct ActionsDue {
     pub this_year: i32,
     /// The actions, one group per other person, soonest next session first; never empty.
     pub groups: Vec<DueGroup>,
-    /// The recipient's actions still open from before their last session, oldest due first;
-    /// may be empty.
-    pub earlier: Vec<EarlierAction>,
-    /// How many more such actions there are than `earlier` lists.
-    pub earlier_more: u64,
+    /// The recipient's actions still open from before their last session, one section per
+    /// status that has any: in progress, not started, on hold; may be empty.
+    pub earlier: Vec<EarlierSection>,
     /// The recipient's actions page.
     pub url: String,
 }
@@ -95,13 +93,22 @@ pub struct DueAction {
     pub url: String,
 }
 
+/// The recipient's earlier actions in one status.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EarlierSection {
+    /// The status, for example `On hold`.
+    pub heading: String,
+    /// Oldest due first; never empty.
+    pub items: Vec<EarlierAction>,
+    /// How many more in this status there are than `items` lists.
+    pub more: u64,
+}
+
 /// One action still open from before the recipient's last session, as they read it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EarlierAction {
     /// What the action says.
     pub body: String,
-    /// Its status, for example `On hold`.
-    pub status: String,
     /// When it was due, in the recipient's zone.
     pub due: When,
     /// The full name of the other participant in the action's relationship.

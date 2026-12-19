@@ -1,6 +1,6 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
-use crate::email_composition::action::{DueAction, DueGroup, EarlierAction};
+use crate::email_composition::action::{DueAction, DueGroup, EarlierAction, EarlierSection};
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
@@ -198,7 +198,6 @@ pub(crate) fn actions_due() -> ActionsDue {
             ],
         }],
         earlier: Vec::new(),
-        earlier_more: 0,
         url: "https://app.example.com/actions".into(),
     }
 }
@@ -219,24 +218,61 @@ pub(crate) fn colleague_group() -> DueGroup {
     }
 }
 
-/// [`actions_due`], with two of Jane's actions still open from before her last session.
+/// [`actions_due`], with Jane's actions still open from before her last session: one in
+/// progress, two not started and one on hold.
 pub(crate) fn actions_due_with_earlier() -> ActionsDue {
+    let earlier = |body: &str, date: &str, day: &str, with: &str, session: u32| EarlierAction {
+        body: body.into(),
+        due: when(date, day, "5:00 PM"),
+        with: with.into(),
+        url: format!("https://app.example.com/coaching-sessions/{session}?tab=actions"),
+    };
+    let section = |heading: &str, items| EarlierSection {
+        heading: heading.into(),
+        items,
+        more: 0,
+    };
     ActionsDue {
         earlier: vec![
-            EarlierAction {
-                body: "Share the team charter".into(),
-                status: "On hold".into(),
-                due: when("Monday, February 23, 2026", "Mon, Feb 23", "5:00 PM"),
-                with: "Alex Smith".into(),
-                url: format!("{SESSION_URL}?tab=actions"),
-            },
-            EarlierAction {
-                body: "Read the onboarding guide".into(),
-                status: "Not started".into(),
-                due: when("Friday, February 27, 2026", "Fri, Feb 27", "5:00 PM"),
-                with: "Sam Lee".into(),
-                url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
-            },
+            section(
+                "In progress",
+                vec![earlier(
+                    "Share the team charter",
+                    "Monday, February 23, 2026",
+                    "Mon, Feb 23",
+                    "Alex Smith",
+                    1,
+                )],
+            ),
+            section(
+                "Not started",
+                vec![
+                    earlier(
+                        "Read the onboarding guide",
+                        "Tuesday, February 24, 2026",
+                        "Tue, Feb 24",
+                        "Sam Lee",
+                        2,
+                    ),
+                    earlier(
+                        "Book the offsite",
+                        "Friday, February 27, 2026",
+                        "Fri, Feb 27",
+                        "Alex Smith",
+                        1,
+                    ),
+                ],
+            ),
+            section(
+                "On hold",
+                vec![earlier(
+                    "Pick a recruiting agency",
+                    "Wednesday, February 25, 2026",
+                    "Wed, Feb 25",
+                    "Alex Smith",
+                    1,
+                )],
+            ),
         ],
         ..actions_due()
     }

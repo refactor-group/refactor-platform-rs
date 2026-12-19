@@ -1,6 +1,6 @@
 ---
 source: domain/src/email_composition/action_tests.rs
-expression: "copy(&ActionsDue { earlier_more: 3, ..actions_due_with_earlier() })"
+expression: copy(&not_started_with_more(3))
 ---
 Subject: 2 actions due tomorrow from your session with Alex Smith
 Preheader: Due Wednesday, March 4, 2026.
@@ -20,15 +20,29 @@ Your next coaching session with Alex Smith is Thursday, March 5 at 10:00 AM. Bef
 
 Still open from before your last session:
 
+In progress:
+
 - Share the team charter
-  On hold · Due Mon, Feb 23 · With Alex Smith
+  Due Mon, Feb 23 · With Alex Smith
   https://app.example.com/coaching-sessions/1?tab=actions
 
+Not started:
+
 - Read the onboarding guide
-  Not started · Due Fri, Feb 27 · With Sam Lee
+  Due Tue, Feb 24 · With Sam Lee
   https://app.example.com/coaching-sessions/2?tab=actions
 
+- Book the offsite
+  Due Fri, Feb 27 · With Alex Smith
+  https://app.example.com/coaching-sessions/1?tab=actions
+
 And 3 more in your actions.
+
+On hold:
+
+- Pick a recruiting agency
+  Due Wed, Feb 25 · With Alex Smith
+  https://app.example.com/coaching-sessions/1?tab=actions
 
 View your actions:
 https://app.example.com/actions

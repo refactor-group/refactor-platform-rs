@@ -126,10 +126,12 @@ and a button leads to `/actions`. The next sessions load in one grouped query
 (`coaching_session::find_next_dates`) with the rest of the notice. Below them, when there are any, comes "Still open
 from before your last session": the assignee's own actions in the same relationships that
 are not started, in progress or on hold and were due before each relationship's most recent
-past session, oldest due first, each with its status, due day and the other participant,
-at most 10 with "And N more" counting the rest, read in one query for the relationships'
-last sessions and one for their actions (with its count). A relationship with no past session adds
-none. That section never sends an email by itself.
+past session, in one section per status that has any ("In progress", "Not started", "On
+hold", in that order), each oldest due first with its due day and the other participant, at
+most 5 a section with "And N more in your actions." counting that section's rest. They are
+read in one query for the relationships' last sessions and one for their actions, which ranks
+and counts them per status in a window (`action_due_reminder::find_earlier_open`). A
+relationship with no past session adds none. That section never sends an email by itself.
 
 Each email is written in its own transaction. What it names, the earlier section included,
 loads first on the pool. The transaction then rereads the actions, records in

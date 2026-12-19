@@ -23,7 +23,7 @@ use crate::{
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
-        action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction},
+        action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction, EarlierSection},
         calendar_attachments, compose,
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
@@ -41,6 +41,7 @@ use crate::{
     magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
+    status::Status,
     text::capitalized,
     token_purpose::TokenPurpose,
     user, user_notification_settings, users,
@@ -1418,10 +1419,10 @@ pub(crate) struct SuggestedAction {
     pub(crate) duplicate_of: Option<String>,
 }
 
-/// The earlier actions an actions-due email lists, oldest due first, each beside the other
-/// participant of its relationship, and how many more there are.
-#[derive(Default)]
+/// The earlier actions in one status an actions-due email lists, oldest due first, each
+/// beside the other participant of its relationship, and how many more there are.
 pub(crate) struct EarlierActions {
+    pub(crate) status: Status,
     pub(crate) listed: Vec<(Earlier, Id)>,
     pub(crate) more: u64,
 }
@@ -1439,7 +1440,8 @@ pub(crate) struct ActionsDueNotice {
     next: HashMap<Id, NaiveDateTime>,
     /// The current year in the recipient's zone.
     this_year: i32,
-    earlier: EarlierActions,
+    /// One entry per status that has any, in the order the email lists them.
+    earlier: Vec<EarlierActions>,
 }
 
 impl ActionsDueNotice {
@@ -1452,7 +1454,7 @@ impl ActionsDueNotice {
         recipient_id: Id,
         organization_id: Id,
         relationships: &HashMap<Id, Id>,
-        earlier: EarlierActions,
+        earlier: Vec<EarlierActions>,
         now: NaiveDateTime,
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, ACTION_PAGE_PATH)?;
@@ -1532,11 +1534,17 @@ impl ActionsDueNotice {
             groups: groups.into_iter().map(|(_, group)| group).collect(),
             earlier: self
                 .earlier
-                .listed
                 .iter()
-                .map(|(action, other_id)| self.earlier_item(action, *other_id))
+                .map(|section| EarlierSection {
+                    heading: capitalized(&section.status.to_string().to_lowercase()),
+                    items: section
+                        .listed
+                        .iter()
+                        .map(|(action, other_id)| self.earlier_item(action, *other_id))
+                        .collect(),
+                    more: section.more,
+                })
                 .collect(),
-            earlier_more: self.earlier.more,
             url: self.actions_url.clone(),
         };
         let envelope = Envelope {
@@ -1558,12 +1566,10 @@ impl ActionsDueNotice {
         }
     }
 
-    /// The earlier `action`, shared with `other_id`, as the recipient reads it, its status in
-    /// sentence case.
+    /// The earlier `action`, shared with `other_id`, as the recipient reads it.
     fn earlier_item(&self, action: &Earlier, other_id: Id) -> EarlierAction {
         EarlierAction {
             body: action.body.clone().unwrap_or_default(),
-            status: capitalized(&action.status.to_string().to_lowercase()),
             due: session_when(action.due_by.naive_utc(), &self.recipient.timezone),
             with: self.name_of(other_id),
             url: self.composing.page.session(action.coaching_session_id),

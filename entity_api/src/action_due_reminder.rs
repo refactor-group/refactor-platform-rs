@@ -10,10 +10,10 @@ use entity::{
 };
 use sea_orm::{
     entity::prelude::*,
-    sea_query::{Expr, OnConflict, Query, SelectStatement},
+    sea_query::{Alias, Expr, OnConflict, Order, Query, SelectStatement, WindowStatement},
     ActiveValue::Set,
-    Condition, ConnectionTrait, ExprTrait, FromQueryResult, JoinType, PaginatorTrait, QueryOrder,
-    QuerySelect, QueryTrait,
+    Condition, ConnectionTrait, ExprTrait, FromQueryResult, JoinType, QueryOrder, QuerySelect,
+    QueryTrait,
 };
 
 use crate::error::Error;
@@ -269,22 +269,24 @@ pub struct Earlier {
     pub due_by: DateTimeWithTimeZone,
     pub coaching_session_id: Id,
     pub coaching_relationship_id: Id,
+    /// How many of these actions share its status, listed or not.
+    pub status_total: i64,
 }
 
 /// `user_id`'s actions that are not started, in progress or on hold and were due before
-/// their relationship's date in `before`, given as (relationship, date), oldest due first, at
-/// most `limit`, beside how many there are in all.
+/// their relationship's date in `before`, given as (relationship, date): for each status the
+/// `per_status` due first, oldest due first, each beside its status's total.
 ///
 /// # Errors
 ///
-/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when a
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the
 /// query fails.
 pub async fn find_earlier_open(
     db: &impl ConnectionTrait,
     user_id: Id,
     before: &[(Id, DateTimeWithTimeZone)],
-    limit: u64,
-) -> Result<(Vec<Earlier>, u64), Error> {
+    per_status: u64,
+) -> Result<Vec<Earlier>, Error> {
     let due_before = before
         .iter()
         .fold(Condition::any(), |any, &(relationship_id, date)| {
@@ -294,7 +296,15 @@ pub async fn find_earlier_open(
                     .add(actions::Column::DueBy.lt(date)),
             )
         });
-    let earlier = actions::Entity::find()
+    let by_status = || WindowStatement::partition_by((actions::Entity, actions::Column::Status));
+    let ranked = actions::Entity::find()
+        .select_only()
+        .column_as(actions::Column::Id, "action_id")
+        .column(actions::Column::Body)
+        .column_as(actions::Column::Status, "status")
+        .column(actions::Column::DueBy)
+        .column(actions::Column::CoachingSessionId)
+        .column(coaching_sessions::Column::CoachingRelationshipId)
         .join(JoinType::InnerJoin, actions::Relation::ActionsUsers.def())
         .join(
             JoinType::InnerJoin,
@@ -302,20 +312,39 @@ pub async fn find_earlier_open(
         )
         .filter(actions_users::Column::UserId.eq(user_id))
         .filter(actions::Column::Status.is_not_in(Status::COMPLETED))
-        .filter(due_before);
-    let total = earlier.clone().count(db).await?;
-    let listed = earlier
-        .select_only()
-        .column_as(actions::Column::Id, "action_id")
-        .column(actions::Column::Body)
-        .column(actions::Column::Status)
-        .column(actions::Column::DueBy)
-        .column(actions::Column::CoachingSessionId)
-        .column(coaching_sessions::Column::CoachingRelationshipId)
-        .order_by_asc(actions::Column::DueBy)
-        .limit(limit)
-        .into_model::<Earlier>()
-        .all(db)
-        .await?;
-    Ok((listed, total))
+        .filter(due_before)
+        .into_query()
+        .expr_window_as(
+            Expr::cust("ROW_NUMBER()"),
+            by_status()
+                .order_by((actions::Entity, actions::Column::DueBy), Order::Asc)
+                .order_by((actions::Entity, actions::Column::Id), Order::Asc)
+                .to_owned(),
+            "status_rank",
+        )
+        .expr_window_as(Expr::cust("COUNT(*)"), by_status(), "status_total")
+        .to_owned();
+    let listed = Query::select()
+        .columns(
+            [
+                "action_id",
+                "body",
+                "status",
+                "due_by",
+                "coaching_session_id",
+                "coaching_relationship_id",
+                "status_total",
+            ]
+            .map(Alias::new),
+        )
+        .from_subquery(ranked, "ranked")
+        .and_where(Expr::col("status_rank").lte(per_status))
+        .order_by("due_by", Order::Asc)
+        .order_by("action_id", Order::Asc)
+        .to_owned();
+    Ok(
+        Earlier::find_by_statement(db.get_database_backend().build(&listed))
+            .all(db)
+            .await?,
+    )
 }

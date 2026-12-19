@@ -404,19 +404,21 @@ Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
 - **Expect** one email, subject `1 action due tomorrow from your session with <coach full
   name>`, opening `Your next coaching session with <coach full name> is` only if
   a session after now exists, listing `Draft the hiring plan`, and
-  below it a `Still open from before your last session` section listing `Old not started`,
-  `Old in progress` and `Old on hold` (plus any seed actions from the query above), oldest due
-  first, each with its status (`Not started`, `In progress`, `On hold`), its due date as
-  Chicago reads it, `With <coach>`, and a link to its session's actions tab.
+  below it `Still open from before your last session:` and then the sections `In progress`
+  (`Old in progress`), `Not started` (`Old not started`) and `On hold` (`Old on hold`), in that
+  order, plus any seed actions from the query above under their status, each section oldest
+  due first; each item shows `Due <Mon D>` as Chicago reads it and `With <coach>`, with no
+  status of its own, and links to its session's actions tab.
 - **Expect** `Old completed`, `Old won't do`, `Old but the coach's` and `Due since the
   session` absent.
 - **Expect** one `action_due_reminders` row, for `Draft the hiring plan` only.
 
-Reset, seed eleven `not_started` actions assigned to the coachee due one to eleven days before
-`:'today'` and one due `:'tomorrow'`, and run `restart_backend`.
+Reset, seed seven `in_progress` and two `not_started` actions assigned to the coachee due one
+to nine days before `:'today'`, and one due `:'tomorrow'`, and run `restart_backend`.
 
-- **Expect** ten earlier actions listed, oldest first, and `And 1 more in your actions.`
-  (more if the seed query listed any) above the `View your actions` button.
+- **Expect** an `In progress` section listing its five oldest and ending `And 2 more in your
+  actions.`, then a `Not started` section listing both with no `more` line, and no `On hold`
+  section (each count higher by any seed actions the query above listed).
 
 ### M. Opting out or leaving after the sweep reads, before it writes
 

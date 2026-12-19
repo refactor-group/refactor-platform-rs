@@ -599,7 +599,7 @@ async fn the_email_lists_the_assignees_actions_still_open_from_before_the_last_s
         ] {
             assert!(
                 earlier.contains(&format!(
-                    "- {body}\n  {status} · Due Sat, Dec 5 · With Cal Coach"
+                    "{status}:\n\n- {body}\n  Due Sat, Dec 5 · With Cal Coach"
                 )),
                 "{body}: {text}"
             );
@@ -723,12 +723,15 @@ async fn an_assignee_who_turns_the_email_off_before_the_write_gets_nothing() {
 }
 
 #[tokio::test]
-async fn the_earlier_section_lists_ten_and_counts_the_rest() {
+async fn each_status_lists_five_counts_the_rest_and_is_left_out_when_empty() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        for day in 1..=12 {
+        let statuses = std::iter::repeat_n(Status::InProgress, 7)
+            .chain(std::iter::repeat_n(Status::NotStarted, 2));
+        for (day, status) in (1..).zip(statuses) {
             let due = Due {
                 due_by: utc(2026, 11, day, 18, 0),
+                status,
                 created_at: utc(2026, 10, 1, 12, 0),
                 ..seeded.dees()
             };
@@ -741,15 +744,25 @@ async fn the_earlier_section_lists_ten_and_counts_the_rest() {
         let [(.., text)] = written.as_slice() else {
             panic!("one email, not {written:?}");
         };
-        let listed: Vec<&str> = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("- Earlier "))
-            .collect();
-        assert_eq!(
-            listed,
-            (1..=10).map(|day| format!("{day:02}")).collect::<Vec<_>>()
+        let (in_progress, not_started) = text
+            .split_once("In progress:")
+            .and_then(|(_, rest)| rest.split_once("Not started:"))
+            .unwrap_or_else(|| panic!("both sections, in order: {text}"));
+        let listed = |section: &str| -> Vec<String> {
+            section
+                .lines()
+                .filter_map(|line| line.strip_prefix("- Earlier "))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(listed(in_progress), ["01", "02", "03", "04", "05"]);
+        assert!(
+            in_progress.contains("And 2 more in your actions."),
+            "{text}"
         );
-        assert!(text.contains("And 2 more in your actions."), "{text}");
+        assert_eq!(listed(not_started), ["08", "09"]);
+        assert!(!not_started.contains("more in your actions"), "{text}");
+        assert!(!text.contains("On hold:"), "{text}");
     })
     .await;
 }

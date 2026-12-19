@@ -73,10 +73,7 @@ fn actions_due_copy() {
     );
     insta::assert_snapshot!(
         "actions_due_with_earlier_and_more",
-        copy(&ActionsDue {
-            earlier_more: 3,
-            ..actions_due_with_earlier()
-        })
+        copy(&not_started_with_more(3))
     );
 }
 
@@ -96,15 +93,24 @@ fn the_earlier_section_shows_only_when_there_are_earlier_actions() {
     }
 }
 
-#[test]
-fn more_earlier_actions_than_listed_are_counted() {
-    for more in [0, 3] {
-        let email = ActionsDue {
-            earlier_more: more,
-            ..actions_due_with_earlier()
-        };
+/// [`actions_due_with_earlier`], with `more` not started actions beyond those listed.
+fn not_started_with_more(more: u64) -> ActionsDue {
+    let mut email = actions_due_with_earlier();
+    email.earlier[1].more = more;
+    email
+}
 
+#[test]
+fn more_earlier_actions_than_listed_are_counted_in_their_own_section() {
+    for more in [0, 3] {
+        let email = not_started_with_more(more);
         assert_both_say(&email, "And 3 more in your actions.", more > 0);
+
+        let (_, text) = bodies(&email);
+        let more_at = text.find("And 3 more").unwrap_or(usize::MAX);
+        let between =
+            |a: &str, b: &str| text.find(a) < Some(more_at) && Some(more_at) < text.find(b);
+        assert_eq!(between("Not started:", "On hold:"), more > 0, "{text}");
     }
 }
 

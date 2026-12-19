@@ -15,14 +15,17 @@
 {%- endfor %}
 {%- if !email.earlier.is_empty() %}
 Still open from before your last session:
-{% for item in email.earlier %}
+{% for section in email.earlier %}
+{{ section.heading }}:
+{% for item in section.items %}
 - {{ item.body }}
-  {{ item.status }} · Due {{ item.due.day }} · With {{ item.with }}
+  Due {{ item.due.day }} · With {{ item.with }}
   {{ item.url }}
 {% endfor %}
-{%- if email.earlier_more > 0 %}
-And {{ email.earlier_more }} more in your actions.
+{%- if section.more > 0 %}
+And {{ section.more }} more in your actions.
 {% endif %}
+{%- endfor %}
 {%- endif %}
 View your actions:
 {{ email.url }}
