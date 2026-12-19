@@ -758,6 +758,25 @@ pub async fn find_prior_session(
     )
 }
 
+/// The date of each of `relationship_ids`' most recent session strictly before `before`;
+/// a relationship with none is absent.
+pub async fn find_prior_dates(
+    db: &impl ConnectionTrait,
+    relationship_ids: &[Id],
+    before: NaiveDateTime,
+) -> Result<Vec<(Id, NaiveDateTime)>, Error> {
+    Ok(Entity::find()
+        .select_only()
+        .column(Column::CoachingRelationshipId)
+        .column_as(Column::Date.max(), "date")
+        .filter(Column::CoachingRelationshipId.is_in(relationship_ids.iter().copied()))
+        .filter(Column::Date.lt(before))
+        .group_by(Column::CoachingRelationshipId)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
 /// Earliest session in the relationship strictly after `after`. Used to eagerly
 /// carry a just-deferred topic into the already-existing next session.
 pub async fn find_next_session(

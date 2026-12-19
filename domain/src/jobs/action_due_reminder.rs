@@ -21,18 +21,19 @@
 //!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use entity_api::action_due_reminder::{self, Candidate, Earlier};
-use entity_api::coaching_session::find_prior_session;
+use entity_api::action_due_reminder::{self, Candidate};
+use entity_api::coaching_session::find_prior_dates;
 use entity_api::error::Error as EntityApiError;
 use entity_api::user::zone_or_utc;
 use log::*;
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
@@ -45,15 +46,15 @@ use crate::Id;
 /// How often the sweep looks for due reminders.
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// Once a tick has found this many owed reminders it reads no further pages; the rest stay
-/// due for the next tick.
-const MAX_PER_TICK: usize = 200;
+/// Most emails one tick writes; the rest stay due for the next tick. The cap falls between
+/// emails, so an email always lists every action it owes.
+const MAX_EMAILS_PER_TICK: usize = 100;
 
 /// How many candidates one read returns.
 const PAGE_SIZE: u64 = 500;
 
 /// Most earlier actions one email lists; the rest are counted.
-const EARLIER_LISTED: usize = 10;
+const EARLIER_LISTED: u64 = 10;
 
 #[cfg(test)]
 #[path = "action_due_reminder_sqlite_tests.rs"]
@@ -88,20 +89,25 @@ impl Job for Sweep {
     }
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, Error> {
-        tick(ctx, Utc::now(), PAGE_SIZE).await
+        tick(ctx, Utc::now(), PAGE_SIZE, MAX_EMAILS_PER_TICK).await
     }
 }
 
 /// One tick at `now`, reading candidates `page_size` at a time: writes one email per assignee
-/// and organization owed one. Counts emails.
-async fn tick(ctx: &Context, now: DateTime<Utc>, page_size: u64) -> Result<Outcome, Error> {
+/// and organization owed one, at most `max_emails`. Counts emails.
+async fn tick(
+    ctx: &Context,
+    now: DateTime<Utc>,
+    page_size: u64,
+    max_emails: usize,
+) -> Result<Outcome, Error> {
     let owed = find_owed(&ctx.db, now, page_size).await?;
     if owed.is_empty() {
         return Ok(Outcome::IDLE);
     }
     let emails = by_email(&owed);
     let mut handled = 0;
-    for ((user_id, organization_id), due) in &emails {
+    for ((user_id, organization_id), due) in emails.iter().take(max_emails) {
         if settle(ctx, *user_id, *organization_id, due, now).await {
             handled += 1;
         }
@@ -109,8 +115,8 @@ async fn tick(ctx: &Context, now: DateTime<Utc>, page_size: u64) -> Result<Outco
     Ok(Outcome::partial(handled, emails.len() as u64))
 }
 
-/// The reminders owed at `now`, read a page at a time until the window is exhausted or
-/// [`MAX_PER_TICK`] are found, so candidates not owed never crowd out ones that are.
+/// The reminders owed at `now`, read a page at a time until the window is exhausted, so
+/// candidates not owed never crowd out ones that are.
 async fn find_owed(
     db: &DatabaseConnection,
     now: DateTime<Utc>,
@@ -123,7 +129,7 @@ async fn find_owed(
         let full = page.len() as u64 == page_size;
         after = page.last().map(|c| (c.due_by, c.action_id, c.user_id));
         owed.extend(page.into_iter().filter(|c| is_owed(c, now)));
-        if !full || owed.len() >= MAX_PER_TICK {
+        if !full {
             return Ok(owed);
         }
     }
@@ -158,7 +164,8 @@ async fn settle(
 }
 
 /// Loads what the email names, then in one transaction rereads `due`, records those still
-/// open, assigned and due on the same day, and writes the email for the ones it recorded.
+/// open, assigned, due on the same day and reachable, and writes the email for the ones it
+/// recorded.
 async fn write(
     ctx: &Context,
     user_id: Id,
@@ -166,12 +173,12 @@ async fn write(
     due: &[&Candidate],
     now: DateTime<Utc>,
 ) -> Result<(), Error> {
-    let relationships: HashSet<(Id, Id)> = due
+    let others: HashMap<Id, Id> = due
         .iter()
         .map(|c| (c.coaching_relationship_id, other_participant(c)))
         .collect();
-    let other_ids: Vec<Id> = relationships.iter().map(|(_, other)| *other).collect();
-    let earlier = find_earlier(&ctx.db, user_id, &relationships, now).await?;
+    let other_ids: Vec<Id> = others.values().copied().collect();
+    let earlier = find_earlier(&ctx.db, user_id, &others, now).await?;
     let notice = ActionsDueNotice::load(
         &*ctx.db,
         &ctx.config,
@@ -186,25 +193,16 @@ async fn write(
     let action_ids: Vec<Id> = due.iter().map(|c| c.action_id).collect();
     let current = action_due_reminder::find_open_assigned(&txn, user_id, &action_ids).await?;
     let still_due = due.iter().filter(|c| {
-        let zone = zone_or_utc(&c.timezone);
         current.iter().any(|(id, due_by)| {
             *id == c.action_id
-                && due_by.is_some_and(|due_by| due_day(due_by, zone) == due_day(c.due_by, zone))
+                && due_by.is_some_and(|due_by| day_in(due_by, &c.timezone) == day_of(c))
         })
     });
-    let recorded: HashSet<Id> = action_due_reminder::record(
-        &txn,
-        still_due.map(|c| {
-            (
-                c.action_id,
-                c.user_id,
-                due_day(c.due_by, zone_or_utc(&c.timezone)),
-            )
-        }),
-    )
-    .await?
-    .into_iter()
-    .collect();
+    let recorded: HashSet<Id> =
+        action_due_reminder::record(&txn, still_due.map(|c| (c.action_id, c.user_id, day_of(c))))
+            .await?
+            .into_iter()
+            .collect();
     let reminded: Vec<(&Candidate, Id)> = due
         .iter()
         .filter(|c| recorded.contains(&c.action_id))
@@ -221,52 +219,37 @@ async fn write(
     Ok(())
 }
 
-/// The recipient's actions still open from before the last session of each of
-/// `relationships`, given as (relationship, other participant), oldest due first, at most
-/// [`EARLIER_LISTED`] beside how many more there are.
+/// The recipient's actions still open from before the last session of each relationship in
+/// `others`, which maps each to its other participant: oldest due first, at most
+/// [`EARLIER_LISTED`], beside how many more there are.
 async fn find_earlier(
     db: &DatabaseConnection,
     user_id: Id,
-    relationships: &HashSet<(Id, Id)>,
+    others: &HashMap<Id, Id>,
     now: DateTime<Utc>,
 ) -> Result<EarlierActions, Error> {
-    // One pair of queries per relationship in the email, usually one.
-    let mut found = Vec::new();
-    for &(relationship_id, other_id) in relationships {
-        let Some(last) = find_prior_session(db, relationship_id, now.naive_utc()).await? else {
-            continue;
-        };
-        let before = Utc.from_utc_datetime(&last.date).into();
-        let (listed, total) = action_due_reminder::find_earlier_open(
-            db,
-            user_id,
-            relationship_id,
-            before,
-            EARLIER_LISTED as u64,
-        )
-        .await?;
-        found.push((
-            listed
-                .into_iter()
-                .map(|earlier| (earlier, other_id))
-                .collect(),
-            total,
-        ));
+    let relationship_ids: Vec<Id> = others.keys().copied().collect();
+    let before: Vec<(Id, DateTimeWithTimeZone)> =
+        find_prior_dates(db, &relationship_ids, now.naive_utc())
+            .await?
+            .into_iter()
+            .map(|(relationship_id, date)| (relationship_id, Utc.from_utc_datetime(&date).into()))
+            .collect();
+    if before.is_empty() {
+        return Ok(EarlierActions::default());
     }
-    Ok(oldest_first(found))
-}
-
-/// The earlier actions of several relationships, each beside its total, merged oldest due
-/// first and cut to [`EARLIER_LISTED`], counting the rest.
-fn oldest_first(found: Vec<(Vec<(Earlier, Id)>, u64)>) -> EarlierActions {
-    let total: u64 = found.iter().map(|(_, total)| total).sum();
-    let mut listed: Vec<(Earlier, Id)> = found.into_iter().flat_map(|(listed, _)| listed).collect();
-    listed.sort_by_key(|(action, _)| action.due_by);
-    listed.truncate(EARLIER_LISTED);
-    EarlierActions {
+    let (listed, total) =
+        action_due_reminder::find_earlier_open(db, user_id, &before, EARLIER_LISTED).await?;
+    Ok(EarlierActions {
         more: total.saturating_sub(listed.len() as u64),
-        listed,
-    }
+        listed: listed
+            .into_iter()
+            .filter_map(|earlier| {
+                let other_id = *others.get(&earlier.coaching_relationship_id)?;
+                Some((earlier, other_id))
+            })
+            .collect(),
+    })
 }
 
 /// The participant of `candidate`'s relationship who is not its assignee, or the assignee
@@ -279,15 +262,20 @@ fn other_participant(candidate: &Candidate) -> Id {
     }
 }
 
-/// The day `due_by` falls on in `zone`.
-fn due_day(due_by: impl Into<DateTime<Utc>>, zone: Tz) -> NaiveDate {
-    due_by.into().with_timezone(&zone).date_naive()
+/// The day `at` falls on in the IANA zone `timezone`.
+fn day_in(at: impl Into<DateTime<Utc>>, timezone: &str) -> NaiveDate {
+    at.into().with_timezone(&zone_or_utc(timezone)).date_naive()
+}
+
+/// `candidate`'s due day in its assignee's zone.
+fn day_of(candidate: &Candidate) -> NaiveDate {
+    day_in(candidate.due_by, &candidate.timezone)
 }
 
 /// `candidate`'s reminder window, from its assignee's zone and working hours.
 fn window_of(candidate: &Candidate) -> Option<Range<DateTime<Utc>>> {
     window(
-        candidate.due_by.with_timezone(&Utc),
+        day_of(candidate),
         zone_or_utc(&candidate.timezone),
         candidate.working_hours_start,
     )
@@ -296,18 +284,17 @@ fn window_of(candidate: &Candidate) -> Option<Range<DateTime<Utc>>> {
 /// Whether `candidate` is owed its reminder at `now`: inside its window, created before the
 /// window opened, and not already reminded for its due day.
 fn is_owed(candidate: &Candidate, now: DateTime<Utc>) -> bool {
-    candidate.sent_for_day != Some(due_day(candidate.due_by, zone_or_utc(&candidate.timezone)))
+    candidate.sent_for_day != Some(day_of(candidate))
         && window_of(candidate).is_some_and(|window| {
             window.contains(&now) && candidate.created_at.with_timezone(&Utc) < window.start
         })
 }
 
-/// When the reminder of an action due at `due_by` goes out to an assignee in `zone` whose
-/// working day starts at `start`: from `start` on the day before the due day until the due
-/// day begins, both read in `zone` as a calendar does (see [`to_utc`]). `None` only at the
-/// edge of the calendar.
-fn window(due_by: DateTime<Utc>, zone: Tz, start: NaiveTime) -> Option<Range<DateTime<Utc>>> {
-    let due_day = due_by.with_timezone(&zone).date_naive();
+/// When the reminder of an action due on `due_day` goes out to an assignee in `zone` whose
+/// working day starts at `start`: from `start` on the day before until `due_day` begins, both
+/// read in `zone` as a calendar does (see [`to_utc`]). `None` only at the edge of the
+/// calendar.
+fn window(due_day: NaiveDate, zone: Tz, start: NaiveTime) -> Option<Range<DateTime<Utc>>> {
     let instant = |local| Utc.from_utc_datetime(&to_utc(zone, local));
     Some(instant(due_day.pred_opt()?.and_time(start))..instant(due_day.and_time(NaiveTime::MIN)))
 }
@@ -325,10 +312,19 @@ mod tests {
         name.parse().expect("a known zone")
     }
 
+    /// The window of an action due at `due_by`, its due day read in `zone`.
+    fn window_due(
+        due_by: DateTime<Utc>,
+        zone: Tz,
+        start: NaiveTime,
+    ) -> Option<Range<DateTime<Utc>>> {
+        window(day_in(due_by, zone.name()), zone, start)
+    }
+
     #[test]
     fn the_window_opens_the_working_morning_before_and_closes_at_local_midnight() {
         // Due Thursday 2026-03-05 15:00 in Chicago (CST, UTC-6).
-        let window = window(utc(2026, 3, 5, 21, 0), zone("America/Chicago"), at(9, 0));
+        let window = window_due(utc(2026, 3, 5, 21, 0), zone("America/Chicago"), at(9, 0));
 
         assert_eq!(window, Some(utc(2026, 3, 4, 15, 0)..utc(2026, 3, 5, 6, 0)));
     }
@@ -336,7 +332,7 @@ mod tests {
     #[test]
     fn the_due_day_is_read_in_the_assignees_zone() {
         // 03:00 UTC on the 6th is still the evening of the 5th in New York.
-        let window = window(utc(2026, 3, 6, 3, 0), zone("America/New_York"), at(8, 0));
+        let window = window_due(utc(2026, 3, 6, 3, 0), zone("America/New_York"), at(8, 0));
 
         assert_eq!(window, Some(utc(2026, 3, 4, 13, 0)..utc(2026, 3, 5, 5, 0)));
     }
@@ -345,7 +341,7 @@ mod tests {
     fn a_window_across_the_spring_forward_takes_each_end_in_its_own_offset() {
         // US clocks spring forward 2026-03-08; due the 9th, so the window opens in EST
         // and closes in EDT.
-        let window = window(utc(2026, 3, 9, 16, 0), zone("America/New_York"), at(9, 0));
+        let window = window_due(utc(2026, 3, 9, 16, 0), zone("America/New_York"), at(9, 0));
 
         assert_eq!(window, Some(utc(2026, 3, 8, 13, 0)..utc(2026, 3, 9, 4, 0)));
     }
@@ -353,7 +349,7 @@ mod tests {
     #[test]
     fn a_working_start_skipped_by_the_spring_forward_reads_in_the_offset_before_the_gap() {
         // 02:30 does not exist in New York on 2026-03-08; read in EST it is 03:30 EDT.
-        let window = window(utc(2026, 3, 9, 16, 0), zone("America/New_York"), at(2, 30));
+        let window = window_due(utc(2026, 3, 9, 16, 0), zone("America/New_York"), at(2, 30));
 
         assert_eq!(window.map(|w| w.start), Some(utc(2026, 3, 8, 7, 30)));
     }
@@ -361,7 +357,7 @@ mod tests {
     #[test]
     fn a_working_start_repeated_by_the_fall_back_opens_at_its_first_occurrence() {
         // 01:30 happens twice in New York on 2026-11-01; the first is EDT, 05:30 UTC.
-        let window = window(utc(2026, 11, 2, 16, 0), zone("America/New_York"), at(1, 30));
+        let window = window_due(utc(2026, 11, 2, 16, 0), zone("America/New_York"), at(1, 30));
 
         assert_eq!(window.map(|w| w.start), Some(utc(2026, 11, 1, 5, 30)));
     }
@@ -369,59 +365,22 @@ mod tests {
     #[test]
     fn a_due_day_whose_midnight_is_skipped_closes_when_it_begins() {
         // Santiago springs forward at midnight on 2026-09-06: the day begins at 01:00 -03.
-        let window = window(utc(2026, 9, 6, 15, 0), zone("America/Santiago"), at(9, 0));
+        let window = window_due(utc(2026, 9, 6, 15, 0), zone("America/Santiago"), at(9, 0));
 
         assert_eq!(window.map(|w| w.end), Some(utc(2026, 9, 6, 4, 0)));
     }
 
     #[test]
     fn a_due_date_on_new_years_day_opens_on_new_years_eve() {
-        let window = window(utc(2027, 1, 1, 12, 0), chrono_tz::UTC, at(8, 0));
+        let window = window_due(utc(2027, 1, 1, 12, 0), chrono_tz::UTC, at(8, 0));
 
         assert_eq!(window, Some(utc(2026, 12, 31, 8, 0)..utc(2027, 1, 1, 0, 0)));
     }
 
     #[test]
     fn a_due_date_on_the_first_of_a_month_opens_on_the_last_day_of_the_one_before() {
-        let window = window(utc(2026, 3, 1, 12, 0), chrono_tz::UTC, at(8, 0));
+        let window = window_due(utc(2026, 3, 1, 12, 0), chrono_tz::UTC, at(8, 0));
 
         assert_eq!(window.map(|w| w.start), Some(utc(2026, 2, 28, 8, 0)));
-    }
-
-    /// An earlier action due at `hour` on 2026-03-01, UTC.
-    fn earlier_due(hour: u32) -> (Earlier, Id) {
-        let earlier = Earlier {
-            action_id: Id::nil(),
-            body: Some(format!("Due at {hour}")),
-            status: crate::status::Status::OnHold,
-            due_by: utc(2026, 3, 1, hour, 0).into(),
-            coaching_session_id: Id::nil(),
-        };
-        (earlier, Id::nil())
-    }
-
-    #[test]
-    fn earlier_actions_are_merged_oldest_first_and_cut_to_ten_counting_the_rest() {
-        let first: Vec<_> = (0..8).map(|hour| earlier_due(hour * 2)).collect();
-        let second: Vec<_> = (0..8).map(|hour| earlier_due(hour * 2 + 1)).collect();
-
-        let merged = oldest_first(vec![(first, 8), (second, 12)]);
-
-        let hours: Vec<_> = merged.listed.iter().map(|(a, _)| a.due_by).collect();
-        assert_eq!(
-            hours,
-            (0..10)
-                .map(|hour| utc(2026, 3, 1, hour, 0))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(merged.more, 10);
-    }
-
-    #[test]
-    fn earlier_actions_under_the_cap_have_none_more() {
-        let merged = oldest_first(vec![(vec![earlier_due(3), earlier_due(1)], 2)]);
-
-        assert_eq!(merged.listed.len(), 2);
-        assert_eq!(merged.more, 0);
     }
 }

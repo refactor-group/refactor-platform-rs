@@ -102,31 +102,36 @@ offset before the gap. Each assignee of a shared action is reminded in their own
 Nothing is reminded once its due day has begun, nor an action created after its reminder
 time, nor one with no assignee.
 
-Each tick pages through the open actions due in the next 48 hours, ordered by due date,
-action and assignee with a keyset cursor, for assignees still in the action's organization
-who have not turned the email off. It keeps the pairs owed now and stops when the window is
-read or 200 are owed, so candidates not owed never crowd out ones that are.
+Each tick pages through the open actions due in the next 72 hours (a window can run past 48
+hours across a fall-back), ordered by due date, action and assignee with a keyset cursor,
+for assignees still in the action's organization who have not turned the email off, and
+keeps the pairs owed now. Reading the whole window means candidates not owed never crowd out
+ones that are.
 `action_due_reminders` holds, per (action, assignee), the local due day last reminded
 (`sent_for_day`), so moving an action to another day re-arms its reminder and moving only
 its time within the day does not.
 
-The owed pairs are grouped into one email per assignee and organization (`ActionsDue`),
-listing each action with the other participant's name, its goal, and a link to its session's
+The owed pairs are grouped into one email per assignee and organization (`ActionsDue`), at
+most 100 emails a tick, each with all of its actions, the rest waiting for the next tick;
+each lists each action with the other participant's name, its goal, and a link to its session's
 actions tab, plus a button to `/actions`. Below them, when there are any, comes "Still open
 from before your last session": the assignee's own actions in the same relationships that
 are not started, in progress or on hold and were due before each relationship's most recent
 past session, oldest due first, each with its status, due day and the other participant,
-at most 10 with "And N more" counting the rest. A relationship with no past session adds
+at most 10 with "And N more" counting the rest, read in one query for the relationships'
+last sessions and one for their actions (with its count). A relationship with no past session adds
 none. That section never sends an email by itself.
 
 Each email is written in its own transaction. What it names, the earlier section included,
 loads first on the pool. The transaction then rereads the actions, records in
-`action_due_reminders` those still open, assigned and due on the same day (an upsert whose
+`action_due_reminders` those still open, assigned and due on the same day, for an assignee
+still in the organization with the email on (the same conditions the read used; an upsert whose
 `DO UPDATE` skips a pair already recorded for that day, so a second sweep writing the same
 pair waits on the unique index and then records nothing), and writes the email for the ones
 it recorded. A failure or a crash rolls back and leaves nothing recorded, so the next tick
 tries again. The email's envelope carries the start of the due day as its outbox deadline,
-so a late delivery is failed rather than saying "due tomorrow" on the due day. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset.
+so a late delivery is failed rather than saying "due tomorrow" on the due day. Not
+scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset.
 
 ## Calendar invite descriptions
 

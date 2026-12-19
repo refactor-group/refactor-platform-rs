@@ -76,15 +76,6 @@ impl Seeded {
             }
         };
         let (coach_id, coachee_id) = (person("Cal", "Coach").await, person("Dee", "Coachee").await);
-        set_timezone(&db, coachee_id, "America/Chicago").await;
-        users::ActiveModel {
-            id: Set(coachee_id),
-            working_hours_start: Set(NaiveTime::from_hms_opt(9, 0, 0).expect("a valid time")),
-            ..Default::default()
-        }
-        .update(&db)
-        .await
-        .expect("the coachee's hours are set");
         let organization_id = seed_organization(&db).await;
         seed_membership(&db, coach_id, organization_id).await;
         if coachee_is_member {
@@ -93,12 +84,29 @@ impl Seeded {
         let relationship_id = seed_relationship(&db, organization_id, coach_id, coachee_id).await;
         let date = utc(2026, 12, 10, 16, 0).naive_utc();
         let session_id = seed_session(&db, relationship_id, None, date).await;
-        Self {
+        let seeded = Self {
             db,
             coachee_id,
             coach_id,
             session_id,
+        };
+        seeded.dee_works_from("America/Chicago", 9, 0).await;
+        seeded
+    }
+
+    /// Puts Dee in the IANA zone `timezone`, working from `hour:minute`.
+    async fn dee_works_from(&self, timezone: &str, hour: u32, minute: u32) {
+        set_timezone(&self.db, self.coachee_id, timezone).await;
+        users::ActiveModel {
+            id: Set(self.coachee_id),
+            working_hours_start: Set(
+                NaiveTime::from_hms_opt(hour, minute, 0).expect("a valid time")
+            ),
+            ..Default::default()
         }
+        .update(&self.db)
+        .await
+        .expect("Dee's hours are set");
     }
 
     /// An action reading `body`, as `due` describes it.
@@ -163,16 +171,19 @@ impl Seeded {
     }
 }
 
-/// Runs one tick of `seeded`'s database at `now`, reading `page_size` candidates at a time.
-async fn tick_paged(seeded: &Seeded, now: DateTime<Utc>, page_size: u64) {
+/// Runs one tick of `seeded`'s database at `now`, reading `page_size` candidates at a time
+/// and writing at most `max_emails`.
+async fn tick_limited(seeded: &Seeded, now: DateTime<Utc>, page_size: u64, max_emails: usize) {
     let ctx = job_context_with(seeded.db.clone(), composing());
-    tick(&ctx, now, page_size).await.expect("the tick runs");
+    tick(&ctx, now, page_size, max_emails)
+        .await
+        .expect("the tick runs");
 }
 
 /// Runs one tick of `seeded`'s database at `now`; returns each written email's addressee,
 /// kind, conversation, subject and text.
 async fn tick_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<(Id, String, String, String, String)> {
-    tick_paged(seeded, now, PAGE_SIZE).await;
+    tick_limited(seeded, now, PAGE_SIZE, MAX_EMAILS_PER_TICK).await;
     emails(&seeded.db)
         .await
         .into_iter()
@@ -199,7 +210,7 @@ async fn subjects(db: &DatabaseConnection) -> Vec<String> {
 
 /// Runs one tick at `now`; returns each written email's subject.
 async fn subjects_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<String> {
-    tick_paged(seeded, now, PAGE_SIZE).await;
+    tick_limited(seeded, now, PAGE_SIZE, MAX_EMAILS_PER_TICK).await;
     subjects(&seeded.db).await
 }
 
@@ -475,7 +486,13 @@ async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
         }
         seeded.due_monday("Draft the hiring plan").await;
 
-        tick_paged(&seeded, opens() + TimeDelta::hours(1), 2).await;
+        tick_limited(
+            &seeded,
+            opens() + TimeDelta::hours(1),
+            2,
+            MAX_EMAILS_PER_TICK,
+        )
+        .await;
 
         assert_eq!(subjects(&seeded.db).await, ["1 action due tomorrow"]);
     })
@@ -579,6 +596,122 @@ async fn earlier_actions_alone_send_no_email() {
         let written = subjects_at(&seeded, opens()).await;
 
         assert!(written.is_empty(), "{written:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_email_cap_never_splits_one_assignees_email() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Cal's action sorts between Dee's two; Cal's window opened Sunday 08:00 UTC.
+        for (body, hour, assignee) in [
+            ("Dee's first", 20, seeded.coachee_id),
+            ("Cal's", 21, seeded.coach_id),
+            ("Dee's second", 22, seeded.coachee_id),
+        ] {
+            let due = Due {
+                due_by: utc(2026, 12, 21, hour, 0),
+                ..Due::for_(vec![assignee])
+            };
+            seeded.action(body, due).await;
+        }
+
+        tick_limited(&seeded, opens(), 1, 1).await;
+        let first = subjects(&seeded.db).await;
+        tick_limited(&seeded, opens(), 1, 1).await;
+
+        assert_eq!(first.len(), 1, "{first:?}");
+        let mut written = subjects(&seeded.db).await;
+        written.sort();
+        assert_eq!(written, ["1 action due tomorrow", "2 actions due tomorrow"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_due_day_after_a_fall_back_is_reminded_in_one_email() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seeded.dee_works_from("America/New_York", 0, 30).await;
+        // Monday 2026-11-02 at 10:00 and 23:45 EST; the window opens Sunday 00:30 EDT,
+        // 48h15m before the later one.
+        for (body, due_by) in [
+            ("Morning", utc(2026, 11, 2, 15, 0)),
+            ("Late", utc(2026, 11, 3, 4, 45)),
+        ] {
+            let due = Due {
+                due_by,
+                created_at: utc(2026, 10, 1, 12, 0),
+                ..seeded.dees()
+            };
+            seeded.action(body, due).await;
+        }
+
+        let written = subjects_at(&seeded, utc(2026, 11, 1, 4, 30)).await;
+
+        assert_eq!(written, ["2 actions due tomorrow"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_assignee_who_turns_the_email_off_before_the_write_gets_nothing() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seeded.due_monday("Draft the hiring plan").await;
+        let owed = seeded.owed().await;
+        upsert(
+            &seeded.db,
+            seeded.coachee_id,
+            Changes {
+                action_due_reminder_email_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the setting saves");
+
+        seeded.write_owed(&owed).await;
+
+        assert!(emails(&seeded.db).await.is_empty());
+        assert!(entity::action_due_reminders::Entity::find()
+            .all(&seeded.db)
+            .await
+            .expect("the records read")
+            .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_earlier_section_lists_ten_and_counts_the_rest() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        for day in 1..=12 {
+            let due = Due {
+                due_by: utc(2026, 11, day, 18, 0),
+                created_at: utc(2026, 10, 1, 12, 0),
+                ..seeded.dees()
+            };
+            seeded.action(&format!("Earlier {day:02}"), due).await;
+        }
+        seeded.due_monday("Draft the hiring plan").await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        let listed: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("- Earlier "))
+            .collect();
+        assert_eq!(
+            listed,
+            (1..=10).map(|day| format!("{day:02}")).collect::<Vec<_>>()
+        );
+        assert!(text.contains("And 2 more in your actions."), "{text}");
     })
     .await;
 }

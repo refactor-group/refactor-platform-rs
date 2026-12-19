@@ -11,16 +11,18 @@ use sea_orm::{
     entity::prelude::*,
     sea_query::{Expr, OnConflict, Query, SelectStatement},
     ActiveValue::Set,
-    ConnectionTrait, ExprTrait, FromQueryResult, JoinType, PaginatorTrait, QueryOrder, QuerySelect,
-    QueryTrait,
+    Condition, ConnectionTrait, ExprTrait, FromQueryResult, JoinType, PaginatorTrait, QueryOrder,
+    QuerySelect, QueryTrait,
 };
 
 use crate::error::Error;
 use crate::user_role::is_member;
 
-/// How far past `now` a due date can be and still be owed a reminder now: the reminder goes
-/// out the day before, so nothing due more than two days out can be due yet.
-const HORIZON: Duration = Duration::hours(48);
+/// How far past `now` a due date can be and still be owed a reminder now. A reminder is owed
+/// from the working morning of the day before its due day, so the due date is at most two
+/// local days ahead, which a clock change can stretch past 48 hours; the caller filters
+/// precisely.
+const HORIZON: Duration = Duration::hours(72);
 
 /// One open action an assignee may be owed a reminder of, with what its email names.
 #[derive(Clone, Debug, PartialEq, Eq, FromQueryResult)]
@@ -65,26 +67,6 @@ pub async fn find_candidates(
     after: Option<Cursor>,
     page_size: u64,
 ) -> Result<Vec<Candidate>, Error> {
-    // A user with no settings row has the email on, so only an explicit `false` excludes.
-    let opted_out = Query::select()
-        .expr(Expr::cust("1"))
-        .from(user_notification_settings::Entity)
-        .and_where(
-            Expr::col((
-                user_notification_settings::Entity,
-                user_notification_settings::Column::UserId,
-            ))
-            .equals((actions_users::Entity, actions_users::Column::UserId)),
-        )
-        .and_where(
-            Expr::col((
-                user_notification_settings::Entity,
-                user_notification_settings::Column::ActionDueReminderEmailEnabled,
-            ))
-            .eq(false),
-        )
-        .to_owned();
-
     Ok(actions_users::Entity::find()
         .select_only()
         .column_as(actions_users::Column::ActionId, "action_id")
@@ -124,14 +106,7 @@ pub async fn find_candidates(
         .filter(actions::Column::Status.is_in(Status::ACTIVE))
         .filter(actions::Column::DueBy.gt(now))
         .filter(actions::Column::DueBy.lte(now + HORIZON))
-        .filter(Expr::exists(opted_out).not())
-        .filter(is_member(
-            Expr::col((actions_users::Entity, actions_users::Column::UserId)),
-            Expr::col((
-                coaching_relationships::Entity,
-                coaching_relationships::Column::OrganizationId,
-            )),
-        ))
+        .filter(reachable())
         .apply_if(after, |select, after| select.filter(past(after)))
         .order_by_asc(actions::Column::DueBy)
         .order_by_asc(actions_users::Column::ActionId)
@@ -140,6 +115,39 @@ pub async fn find_candidates(
         .into_model::<Candidate>()
         .all(db)
         .await?)
+}
+
+/// Whether the assignee (`actions_users.user_id`) is still in the action's organization
+/// (`coaching_relationships.organization_id`) and has not turned the email off.
+fn reachable() -> Condition {
+    // A user with no settings row has the email on, so only an explicit `false` excludes.
+    let opted_out = Query::select()
+        .expr(Expr::cust("1"))
+        .from(user_notification_settings::Entity)
+        .and_where(
+            Expr::col((
+                user_notification_settings::Entity,
+                user_notification_settings::Column::UserId,
+            ))
+            .equals((actions_users::Entity, actions_users::Column::UserId)),
+        )
+        .and_where(
+            Expr::col((
+                user_notification_settings::Entity,
+                user_notification_settings::Column::ActionDueReminderEmailEnabled,
+            ))
+            .eq(false),
+        )
+        .to_owned();
+    Condition::all()
+        .add(Expr::exists(opted_out).not())
+        .add(is_member(
+            Expr::col((actions_users::Entity, actions_users::Column::UserId)),
+            Expr::col((
+                coaching_relationships::Entity,
+                coaching_relationships::Column::OrganizationId,
+            )),
+        ))
 }
 
 /// The day the candidate row's pair was last reminded for.
@@ -215,8 +223,8 @@ pub async fn record(
         .collect())
 }
 
-/// Each of `action_ids` still open and assigned to `user_id`, with its due date, as `db`
-/// reads them now.
+/// Each of `action_ids` still open and assigned to `user_id`, who is still in its
+/// organization with the email on, with its due date, as `db` reads them now.
 ///
 /// # Errors
 ///
@@ -232,9 +240,18 @@ pub async fn find_open_assigned(
         .column(actions::Column::Id)
         .column(actions::Column::DueBy)
         .join(JoinType::InnerJoin, actions::Relation::ActionsUsers.def())
+        .join(
+            JoinType::InnerJoin,
+            actions::Relation::CoachingSessions.def(),
+        )
+        .join(
+            JoinType::InnerJoin,
+            coaching_sessions::Relation::CoachingRelationships.def(),
+        )
         .filter(actions_users::Column::UserId.eq(user_id))
         .filter(actions::Column::Id.is_in(action_ids.iter().copied()))
         .filter(actions::Column::Status.is_in(Status::ACTIVE))
+        .filter(reachable())
         .into_tuple()
         .all(db)
         .await?)
@@ -248,11 +265,12 @@ pub struct Earlier {
     pub status: Status,
     pub due_by: DateTimeWithTimeZone,
     pub coaching_session_id: Id,
+    pub coaching_relationship_id: Id,
 }
 
-/// `user_id`'s actions in relationship `coaching_relationship_id` that are not started, in
-/// progress or on hold and were due before `before`, oldest due first, at most `limit`, beside
-/// how many there are in all.
+/// `user_id`'s actions that are not started, in progress or on hold and were due before
+/// their relationship's date in `before`, given as (relationship, date), oldest due first, at
+/// most `limit`, beside how many there are in all.
 ///
 /// # Errors
 ///
@@ -261,10 +279,18 @@ pub struct Earlier {
 pub async fn find_earlier_open(
     db: &impl ConnectionTrait,
     user_id: Id,
-    coaching_relationship_id: Id,
-    before: DateTimeWithTimeZone,
+    before: &[(Id, DateTimeWithTimeZone)],
     limit: u64,
 ) -> Result<(Vec<Earlier>, u64), Error> {
+    let due_before = before
+        .iter()
+        .fold(Condition::any(), |any, &(relationship_id, date)| {
+            any.add(
+                Condition::all()
+                    .add(coaching_sessions::Column::CoachingRelationshipId.eq(relationship_id))
+                    .add(actions::Column::DueBy.lt(date)),
+            )
+        });
     let earlier = actions::Entity::find()
         .join(JoinType::InnerJoin, actions::Relation::ActionsUsers.def())
         .join(
@@ -272,9 +298,8 @@ pub async fn find_earlier_open(
             actions::Relation::CoachingSessions.def(),
         )
         .filter(actions_users::Column::UserId.eq(user_id))
-        .filter(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
         .filter(actions::Column::Status.is_not_in(Status::COMPLETED))
-        .filter(actions::Column::DueBy.lt(before));
+        .filter(due_before);
     let total = earlier.clone().count(db).await?;
     let listed = earlier
         .select_only()
@@ -283,6 +308,7 @@ pub async fn find_earlier_open(
         .column(actions::Column::Status)
         .column(actions::Column::DueBy)
         .column(actions::Column::CoachingSessionId)
+        .column(coaching_sessions::Column::CoachingRelationshipId)
         .order_by_asc(actions::Column::DueBy)
         .limit(limit)
         .into_model::<Earlier>()

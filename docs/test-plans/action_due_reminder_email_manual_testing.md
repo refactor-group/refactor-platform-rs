@@ -25,13 +25,14 @@ The sweep runs at startup and then every 15 minutes. Each tick:
    and before the start of D. Open means `not_started` or `in_progress`. It skips actions
    created after that send time, assignees with the setting off, assignees no longer in the
    action's organization, and pairs whose `action_due_reminders` row already holds the
-   action's local due day in `sent_for_day`. Candidates are read in pages until the window is
-   exhausted or 200 are owed.
-2. Groups them by (assignee, organization). For each group it first loads what the email
+   action's local due day in `sent_for_day`. Candidates due in the next 72 hours are read in
+   pages until the window is exhausted.
+2. Groups them by (assignee, organization) and writes at most 100 emails a tick, each with
+   all of its actions; the rest wait for the next tick. For each group it first loads what the email
    names, including the assignee's own actions in the same relationships that are not started,
    in progress or on hold and were due before the relationship's most recent past session.
 3. Then, in one transaction per group, rereads each action (still open, still assigned, same
-   local due day), upserts `action_due_reminders` (keyed `(action_id, user_id)`, storing the
+   local due day, the assignee still in the organization with the setting on), upserts `action_due_reminders` (keyed `(action_id, user_id)`, storing the
    local due day in `sent_for_day`) for those, and writes one `email_outbox` row of kind
    `actions_due` for the ones it recorded, `subject_key` `user/<assignee id>`, with a
    `deadline` at the start of the due day in the assignee's zone. A failure rolls back both.
@@ -47,7 +48,7 @@ itself.
 - **Email:** the dev `.env` sends real email through Resend. Every case points the backend at
   a mock Resend with `RESEND_BASE_URL`. Do not run it without the mock.
 - Local Postgres with migrations applied and seed data (`cargo run --bin seed_db`).
-- psql against the local database (`DATABASE_URL`).
+- psql against the local database (`DATABASE_URL`); case M needs two psql sessions.
 - A cookie jar for the coachee and the coach (case I).
 - Env vars when starting the backend: `RESEND_BASE_URL`, `RESEND_API_KEY` (any non-empty
   value), `FRONTEND_BASE_URL`. Without `FRONTEND_BASE_URL` the backend logs
@@ -398,7 +399,60 @@ Reset, seed eleven `not_started` actions assigned to the coachee due one to elev
 - **Expect** ten earlier actions listed, oldest first, and `And 1 more in your actions.`
   (more if the seed query listed any) above the `View your actions` button.
 
-### M. Migration down and up
+### M. Opting out or leaving after the sweep reads, before it writes
+
+The sweep reads its candidates, then loads what the email names (the organization's name
+among it), then opens the write transaction, which checks the setting and membership again.
+Holding the `organizations` table locked stops the sweep between the read and the write: the
+page read never touches that table, and the recheck runs after it. While the lock is held,
+anything else on the local backend that reads `organizations` stalls too.
+
+Open psql session 2 and repeat the Fixture's `\set` lines in it. Reset. Seed and assign one
+action due `:'tomorrow'` to the coachee. In psql session 1:
+
+```sql
+BEGIN;
+LOCK TABLE refactor_platform.organizations IN ACCESS EXCLUSIVE MODE;
+```
+
+Run `restart_backend`. In psql session 2, confirm the sweep is waiting on it:
+
+```sql
+SELECT pid, wait_event_type, state, left(query, 80)
+FROM pg_stat_activity WHERE wait_event_type = 'Lock';
+```
+
+- **Expect** a row whose query reads `organizations`.
+
+Turn the setting off in session 2 (not through the API, which may wait on the lock too):
+
+```sql
+INSERT INTO refactor_platform.user_notification_settings
+  (user_id, suggested_actions_email_enabled, action_due_reminder_email_enabled, created_at, updated_at)
+VALUES (:'coachee', true, false, now(), now())
+ON CONFLICT (user_id) DO UPDATE SET action_due_reminder_email_enabled = false, updated_at = now();
+```
+
+Then `ROLLBACK;` in session 1.
+
+- **Expect** no `actions_due` outbox row, no capture, and no `action_due_reminders` row for the
+  coachee's action.
+- Set `action_due_reminder_email_enabled = true` for the coachee and run `restart_backend`.
+- **Expect** the email now.
+
+Variant, removal from the organization: Reset, seed and assign again, take the lock in
+session 1 and run `restart_backend`; in session 2 note and delete the coachee's role (case J's
+statements) instead of turning the setting off; `ROLLBACK;` in session 1.
+
+- **Expect** no email and no `action_due_reminders` row.
+- Re-insert the noted role row and run `restart_backend`.
+- **Expect** the email now.
+
+The automated test of the same rule is
+`an_assignee_who_turns_the_email_off_before_the_write_gets_nothing` in
+`domain/src/jobs/action_due_reminder_sqlite_tests.rs`.
+
+### N. Migration down and up
 
 Stop the backend. Roll back one migration and reapply:
 
@@ -416,7 +470,10 @@ DATABASE_URL=postgres://refactor:password@localhost:5432/refactor sea-orm-cli mi
 ## Not covered here
 
 - DST transitions and other timezone edges of the send time: unit tests in the sweep's module
-  cross spring-forward, fall-back and a midnight DST gap.
+  cross spring-forward, fall-back and a midnight DST gap, and
+  `a_due_day_after_a_fall_back_is_reminded_in_one_email` covers a window longer than 48 hours.
+- The 100-emails-a-tick cap: `the_email_cap_never_splits_one_assignees_email` runs it with a
+  cap of one.
 - The settings switch in the UI: [action_due_reminder_setting_manual_testing.md](https://github.com/refactor-group/refactor-platform-fe/blob/main/docs/test-plans/action_due_reminder_setting_manual_testing.md) in the frontend repository (fe#630).
 
 ## Cleanup
@@ -427,6 +484,7 @@ DATABASE_URL=postgres://refactor:password@localhost:5432/refactor sea-orm-cli mi
    `working_hours_start` from Setup step 4.
 4. Delete the session added in case L if still there
    (`DELETE FROM coaching_sessions WHERE id = :'past_session';`).
-5. Restore any role removed in case J, and delete the coachee's
-   `user_notification_settings` row if case I created it.
+5. `ROLLBACK;` any psql session still holding case M's lock. Restore any role removed in case
+   J or M, and delete the coachee's
+   `user_notification_settings` row if case I or M created it.
 6. `rm -f /tmp/resend_fail /tmp/resend_capture.jsonl /tmp/action_due_backend.log`.
