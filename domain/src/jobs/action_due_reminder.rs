@@ -120,7 +120,9 @@ async fn tick(
 }
 
 /// The reminders owed at `now`, read a page at a time until the window is exhausted, so
-/// candidates not owed never crowd out ones that are.
+/// candidates not owed never crowd out ones that are. A pair whose due date moved within the
+/// day it was reminded for is owed nothing; its record takes the new date so it is not read
+/// again.
 async fn find_owed(
     db: &DatabaseConnection,
     now: DateTime<Utc>,
@@ -132,11 +134,24 @@ async fn find_owed(
         let page = action_due_reminder::find_candidates(db, now.into(), after, page_size).await?;
         let full = page.len() as u64 == page_size;
         after = page.last().map(|c| (c.due_by, c.action_id, c.user_id));
+        for moved in page.iter().filter(|c| c.sent_for_day == Some(day_of(c))) {
+            restamp(db, moved).await;
+        }
         owed.extend(page.into_iter().filter(|c| is_owed(c, now)));
         if !full {
             return Ok(owed);
         }
     }
+}
+
+/// Stores `moved`'s due date on its record; a failure is logged and the pair is read again.
+async fn restamp(db: &DatabaseConnection, moved: &Candidate) {
+    let (action_id, user_id) = (moved.action_id, moved.user_id);
+    let _ = action_due_reminder::restamp(db, action_id, user_id, day_of(moved), moved.due_by)
+        .await
+        .inspect_err(|e| {
+            warn!("[action-due-reminder] could not restamp action {action_id} for user {user_id}: {e:?}")
+        });
 }
 
 /// `owed`, grouped by (assignee, organization).
@@ -196,17 +211,18 @@ async fn write(
     let txn = ctx.db.begin().await.map_err(EntityApiError::from)?;
     let action_ids: Vec<Id> = due.iter().map(|c| c.action_id).collect();
     let current = action_due_reminder::find_open_assigned(&txn, user_id, &action_ids).await?;
-    let still_due = due.iter().filter(|c| {
-        current.iter().any(|(id, due_by)| {
-            *id == c.action_id
-                && due_by.is_some_and(|due_by| day_in(due_by, &c.timezone) == day_of(c))
+    // Each still due on the same day, with its due date as the transaction reads it.
+    let still_due = due.iter().filter_map(|c| {
+        current.iter().find_map(|(id, due_by)| {
+            due_by
+                .filter(|due_by| *id == c.action_id && day_in(*due_by, &c.timezone) == day_of(c))
+                .map(|due_by| (c.action_id, c.user_id, day_of(c), due_by))
         })
     });
-    let recorded: HashSet<Id> =
-        action_due_reminder::record(&txn, still_due.map(|c| (c.action_id, c.user_id, day_of(c))))
-            .await?
-            .into_iter()
-            .collect();
+    let recorded: HashSet<Id> = action_due_reminder::record(&txn, still_due)
+        .await?
+        .into_iter()
+        .collect();
     let reminded: Vec<(&Candidate, Id)> = due
         .iter()
         .filter(|c| recorded.contains(&c.action_id))

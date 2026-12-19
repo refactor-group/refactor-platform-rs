@@ -17,6 +17,9 @@ pub struct Model {
     /// whose action now falls due on another day, so moving the date re-arms the reminder
     /// and moving only the time does not.
     pub sent_for_day: Date,
+    /// The action's due date when this row was last written. The sweep reads a pair again
+    /// only once the action's due date differs from it.
+    pub due_by: DateTimeWithTimeZone,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     #[serde(skip)]

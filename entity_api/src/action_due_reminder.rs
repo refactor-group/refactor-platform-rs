@@ -19,11 +19,11 @@ use sea_orm::{
 use crate::error::Error;
 use crate::user_role::is_member;
 
-/// How far past `now` a due date can be and still be owed a reminder now. A reminder is owed
-/// from the working morning of the day before its due day, so the due date is at most two
-/// local days ahead, which a clock change can stretch past 48 hours; the caller filters
-/// precisely.
-const HORIZON: Duration = Duration::hours(72);
+/// How far past `now` a due date can be and still be owed a reminder now; the caller filters
+/// precisely. A reminder is owed from the working start (00:00 at the earliest) of the day
+/// before the due day, and the due date falls before the due day ends, so it is less than two
+/// local days ahead: 48 hours, 49 when a fall-back lengthens one of them, plus an hour's margin.
+const HORIZON: Duration = Duration::hours(50);
 
 /// One open action an assignee may be owed a reminder of, with what its email names.
 #[derive(Clone, Debug, PartialEq, Eq, FromQueryResult)]
@@ -51,13 +51,14 @@ pub struct Candidate {
 /// next page starts after it.
 pub type Cursor = (DateTimeWithTimeZone, Id, Id);
 
-/// One page of the open actions due in `(now, now + 48h]`, each beside an assignee still in
-/// the action's organization who has not turned the email off, ordered by due date, action
-/// and assignee, starting after `after`, at most `page_size`.
+/// One page of the open actions due in `(now, now + HORIZON]`, each beside an assignee still
+/// in the action's organization who has not turned the email off and has not been reminded at
+/// the action's current due date, ordered by due date, action and assignee, starting after
+/// `after`, at most `page_size`.
 ///
 /// The window is coarse; whether a reminder is owed at `now` depends on the assignee's zone,
-/// working hours and the day last reminded, which the caller decides. Unassigned actions have
-/// no row.
+/// working hours and the day last reminded, which the caller decides. A pair reminded once
+/// returns again only after its due date moves. Unassigned actions have no row.
 ///
 /// # Errors
 ///
@@ -110,6 +111,7 @@ pub async fn find_candidates(
         .filter(actions::Column::DueBy.gt(now))
         .filter(actions::Column::DueBy.lte(now + HORIZON))
         .filter(reachable())
+        .filter(Expr::exists(reminded_at_current_due_date()).not())
         .apply_if(after, |select, after| select.filter(past(after)))
         .order_by_asc(actions::Column::DueBy)
         .order_by_asc(actions_users::Column::ActionId)
@@ -158,15 +160,33 @@ fn sent_for_day() -> SelectStatement {
     Query::select()
         .column((Entity, Column::SentForDay))
         .from(Entity)
+        .cond_where(this_pair())
+        .to_owned()
+}
+
+/// The candidate row's pair's record, when it holds the action's current due date.
+fn reminded_at_current_due_date() -> SelectStatement {
+    Query::select()
+        .expr(Expr::cust("1"))
+        .from(Entity)
+        .cond_where(this_pair())
         .and_where(
+            Expr::col((Entity, Column::DueBy)).equals((actions::Entity, actions::Column::DueBy)),
+        )
+        .to_owned()
+}
+
+/// The record row of the candidate row's (action, assignee).
+fn this_pair() -> Condition {
+    Condition::all()
+        .add(
             Expr::col((Entity, Column::ActionId))
                 .equals((actions_users::Entity, actions_users::Column::ActionId)),
         )
-        .and_where(
+        .add(
             Expr::col((Entity, Column::UserId))
                 .equals((actions_users::Entity, actions_users::Column::UserId)),
         )
-        .to_owned()
 }
 
 /// Rows ordered after `after` by due date, then action, then assignee.
@@ -183,8 +203,8 @@ fn past((due_by, action_id, user_id): Cursor) -> Expr {
     ]))
 }
 
-/// Records each `(action_id, user_id, day)` as reminded for `day` and returns the actions
-/// this call recorded.
+/// Records each `(action_id, user_id, day, due_by)` as reminded for `day` at due date
+/// `due_by` and returns the actions this call recorded.
 ///
 /// Run in the transaction that writes the email, so the record and the email commit or roll
 /// back together. The unique index makes a concurrent writer of the same pair wait for this
@@ -197,23 +217,24 @@ fn past((due_by, action_id, user_id): Cursor) -> Expr {
 /// write fails.
 pub async fn record(
     db: &impl ConnectionTrait,
-    reminded: impl IntoIterator<Item = (Id, Id, NaiveDate)>,
+    reminded: impl IntoIterator<Item = (Id, Id, NaiveDate, DateTimeWithTimeZone)>,
 ) -> Result<Vec<Id>, Error> {
     let now: DateTimeWithTimeZone = Utc::now().into();
     let rows = reminded
         .into_iter()
-        .map(|(action_id, user_id, day)| ActiveModel {
+        .map(|(action_id, user_id, day, due_by)| ActiveModel {
             id: Set(Id::new_v4()),
             action_id: Set(action_id),
             user_id: Set(user_id),
             sent_for_day: Set(day),
+            due_by: Set(due_by),
             created_at: Set(now),
             updated_at: Set(now),
         });
     Ok(Entity::insert_many(rows)
         .on_conflict(
             OnConflict::columns([Column::ActionId, Column::UserId])
-                .update_columns([Column::SentForDay, Column::UpdatedAt])
+                .update_columns([Column::SentForDay, Column::DueBy, Column::UpdatedAt])
                 .action_and_where(Expr::cust(
                     "action_due_reminders.sent_for_day <> excluded.sent_for_day",
                 ))
@@ -224,6 +245,35 @@ pub async fn record(
         .into_iter()
         .map(|row| row.action_id)
         .collect())
+}
+
+/// Stores `due_by` as the due date `(action_id, user_id)` was reminded at, when its record
+/// still holds `day`: a move within the reminded day owes nothing, and the pair is then not
+/// read again until its due date moves once more.
+///
+/// # Errors
+///
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the
+/// write fails.
+pub async fn restamp(
+    db: &impl ConnectionTrait,
+    action_id: Id,
+    user_id: Id,
+    day: NaiveDate,
+    due_by: DateTimeWithTimeZone,
+) -> Result<(), Error> {
+    Entity::update_many()
+        .col_expr(Column::DueBy, Expr::value(due_by))
+        .col_expr(
+            Column::UpdatedAt,
+            Expr::value(DateTimeWithTimeZone::from(Utc::now())),
+        )
+        .filter(Column::ActionId.eq(action_id))
+        .filter(Column::UserId.eq(user_id))
+        .filter(Column::SentForDay.eq(day))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 /// Each of `action_ids` still open and assigned to `user_id`, who is still in its

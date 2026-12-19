@@ -1,7 +1,7 @@
 //! Which reminders a tick writes, against a real SQL engine.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use entity::email_outbox;
+use entity::{action_due_reminders, email_outbox};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 use super::*;
@@ -162,6 +162,16 @@ impl Seeded {
         .expect("the due date moves");
     }
 
+    /// The actions the sweep's read returns for Dee at `now`.
+    async fn read_at(&self, now: DateTime<Utc>) -> Vec<Id> {
+        action_due_reminder::find_candidates(&self.db, now.into(), None, PAGE_SIZE)
+            .await
+            .expect("the candidates read")
+            .into_iter()
+            .map(|c| c.action_id)
+            .collect()
+    }
+
     /// The reminders owed at the window's opening.
     async fn owed(&self) -> Vec<Candidate> {
         find_owed(&self.db, opens(), PAGE_SIZE)
@@ -257,8 +267,11 @@ async fn a_later_tick_does_not_send_it_again() {
         seeded.due_monday("Draft the hiring plan").await;
 
         tick_at(&seeded, opens()).await;
-        let written = subjects_at(&seeded, opens() + TimeDelta::hours(2)).await;
+        let later = opens() + TimeDelta::hours(2);
+        let read = seeded.read_at(later).await;
+        let written = subjects_at(&seeded, later).await;
 
+        assert!(read.is_empty(), "a reminded pair is read again: {read:?}");
         assert_eq!(
             written,
             ["1 action due tomorrow from your session with Cal Coach"]
@@ -278,6 +291,12 @@ async fn moving_the_due_date_reminds_again_for_the_new_day() {
             .move_due(action, due_monday() + TimeDelta::days(1))
             .await;
         let written = subjects_at(&seeded, opens() + TimeDelta::days(1)).await;
+        let read = seeded.read_at(opens() + TimeDelta::days(1)).await;
+
+        assert!(
+            read.is_empty(),
+            "the pair is read again after its new day's reminder: {read:?}"
+        );
 
         assert_eq!(
             written,
@@ -442,13 +461,22 @@ async fn moving_the_due_time_within_its_day_sends_nothing_more() {
         tick_at(&seeded, opens()).await;
 
         // Monday 23:59 in Chicago, still Monday.
-        seeded.move_due(action, utc(2026, 12, 22, 5, 59)).await;
+        let moved = utc(2026, 12, 22, 5, 59);
+        seeded.move_due(action, moved).await;
         let written = subjects_at(&seeded, opens() + TimeDelta::hours(1)).await;
+        let read = seeded.read_at(opens() + TimeDelta::hours(2)).await;
 
         assert_eq!(
             written,
             ["1 action due tomorrow from your session with Cal Coach"]
         );
+        assert!(read.is_empty(), "the moved pair is read again: {read:?}");
+        let stored = action_due_reminders::Entity::find()
+            .one(&seeded.db)
+            .await
+            .expect("the record reads")
+            .map(|row| row.due_by.with_timezone(&Utc));
+        assert_eq!(stored, Some(moved));
     })
     .await;
 }
@@ -668,12 +696,12 @@ async fn the_email_cap_never_splits_one_assignees_email() {
 async fn a_due_day_after_a_fall_back_is_reminded_in_one_email() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        seeded.dee_works_from("America/New_York", 0, 30).await;
-        // Monday 2026-11-02 at 10:00 and 23:45 EST; the window opens Sunday 00:30 EDT,
-        // 48h15m before the later one.
+        seeded.dee_works_from("America/New_York", 0, 0).await;
+        // Monday 2026-11-02 at 10:00 and 23:59 EST; the window opens Sunday 00:00 EDT,
+        // 48h59m before the later one, the longest a due date can be ahead when owed.
         for (body, due_by) in [
             ("Morning", utc(2026, 11, 2, 15, 0)),
-            ("Late", utc(2026, 11, 3, 4, 45)),
+            ("Late", utc(2026, 11, 3, 4, 59)),
         ] {
             let due = Due {
                 due_by,
@@ -683,7 +711,7 @@ async fn a_due_day_after_a_fall_back_is_reminded_in_one_email() {
             seeded.action(body, due).await;
         }
 
-        let written = subjects_at(&seeded, utc(2026, 11, 1, 4, 30)).await;
+        let written = subjects_at(&seeded, utc(2026, 11, 1, 4, 0)).await;
 
         assert_eq!(
             written,

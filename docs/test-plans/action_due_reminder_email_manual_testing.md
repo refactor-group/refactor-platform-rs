@@ -25,15 +25,16 @@ The sweep runs at startup and then every 15 minutes. Each tick:
    and before the start of D. Open means `not_started` or `in_progress`. It skips actions
    created after that send time, assignees with the setting off, assignees no longer in the
    action's organization, and pairs whose `action_due_reminders` row already holds the
-   action's local due day in `sent_for_day`. Candidates due in the next 72 hours are read in
-   pages until the window is exhausted.
+   action's local due day in `sent_for_day`. Candidates due in the next 50 hours are read in
+   pages until the window is exhausted, leaving out in SQL each pair whose row's `due_by`
+   equals the action's current one.
 2. Groups them by (assignee, organization) and writes at most 100 emails a tick, each with
    all of its actions; the rest wait for the next tick. For each group it first loads what the email
    names, including the assignee's own actions in the same relationships that are not started,
    in progress or on hold and were due before the relationship's most recent past session.
 3. Then, in one transaction per group, rereads each action (still open, still assigned, same
    local due day, the assignee still in the organization with the setting on), upserts `action_due_reminders` (keyed `(action_id, user_id)`, storing the
-   local due day in `sent_for_day`) for those, and writes one `email_outbox` row of kind
+   local due day in `sent_for_day` and the due date in `due_by`) for those, and writes one `email_outbox` row of kind
    `actions_due` for the ones it recorded, `subject_key` `user/<assignee id>`, with a
    `deadline` at the start of the due day in the assignee's zone. A failure rolls back both.
    The `email-outbox` sweep delivers it within about a second.
@@ -147,7 +148,7 @@ VALUES (gen_random_uuid(), :'a1_id', :'coachee', now(), now());
 Read the state back with:
 
 ```sql
-SELECT action_id, user_id, sent_for_day, updated_at FROM action_due_reminders ORDER BY created_at;
+SELECT action_id, user_id, sent_for_day, due_by, updated_at FROM action_due_reminders ORDER BY created_at;
 
 SELECT kind, subject_key, recipient_user_id, state, deadline
 FROM email_outbox WHERE kind = 'actions_due' ORDER BY created_at;
@@ -201,7 +202,7 @@ Run `restart_backend`.
 - **Expect** the footer's Notification settings link,
   `http://localhost:3000/settings/notifications`.
 - **Expect** two `action_due_reminders` rows for the coachee, each `sent_for_day` equal to
-  tomorrow's date in Chicago; none for `Book the offsite`.
+  tomorrow's date in Chicago and `due_by` equal to its action's; none for `Book the offsite`.
 - **Expect** a `Still open from before your last session` section only if the seed data holds
   such actions for the coachee; case L covers it.
 
@@ -241,8 +242,10 @@ UPDATE actions SET due_by = :'tomorrow'::timestamptz + interval '3 hours' WHERE 
 
 Run `restart_backend`.
 
-- **Expect** no new email and its `action_due_reminders` row unchanged: the due day did not
-  change.
+- **Expect** no new email: the due day did not change. Its `action_due_reminders` row keeps
+  `sent_for_day` and now holds the new `due_by` (15:00 tomorrow), with a newer `updated_at`.
+- Run `restart_backend` again. **Expect** the row's `updated_at` unchanged: the pair is no
+  longer read.
 
 Move it to `:'day_after'` and restart.
 
@@ -259,7 +262,8 @@ Run `restart_backend`.
 
 - **Expect** a second `actions_due` email listing only `Draft the hiring plan`, subject
   `1 action due tomorrow from your session with <coach full name>`.
-- **Expect** its row's `sent_for_day` back to tomorrow's date, still one row per pair.
+- **Expect** its row's `sent_for_day` back to tomorrow's date and `due_by` equal to
+  `:'tomorrow'`, still one row per pair.
 
 ### E. Only open actions are listed
 

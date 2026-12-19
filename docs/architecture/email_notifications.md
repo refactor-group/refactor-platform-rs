@@ -102,14 +102,19 @@ offset before the gap. Each assignee of a shared action is reminded in their own
 Nothing is reminded once its due day has begun, nor an action created after its reminder
 time, nor one with no assignee.
 
-Each tick pages through the open actions due in the next 72 hours (a window can run past 48
-hours across a fall-back), ordered by due date, action and assignee with a keyset cursor,
-for assignees still in the action's organization who have not turned the email off, and
-keeps the pairs owed now. Reading the whole window means candidates not owed never crowd out
-ones that are.
+Each tick pages through the open actions due in the next 50 hours, ordered by due date,
+action and assignee with a keyset cursor, for assignees still in the action's organization
+who have not turned the email off, and keeps the pairs owed now. A due date is owed at most
+two local days ahead (from 00:00 on D-1 at the earliest to the end of D), 49 hours across a
+fall-back; the last hour is margin. Reading the whole window means candidates not owed never
+crowd out ones that are (`actions_due_by` serves the range).
 `action_due_reminders` holds, per (action, assignee), the local due day last reminded
-(`sent_for_day`), so moving an action to another day re-arms its reminder and moving only
-its time within the day does not.
+(`sent_for_day`) and the action's due date when the row was last written (`due_by`). The read
+leaves out, in SQL, every pair whose row holds the action's current `due_by` (an anti-join on
+the row's unique `(action_id, user_id)` index), so a tick reads only pairs never reminded or
+whose due date has moved since, not every action due soon. Moving an action to another day
+re-arms its reminder; moving only its time within the reminded day owes nothing, and the
+sweep then stores the new `due_by` on the row so the pair is not read again.
 
 The owed pairs are grouped into one email per assignee and organization (`ActionsDue`), at
 most 100 emails a tick, each with all of its actions, the rest waiting for the next tick.

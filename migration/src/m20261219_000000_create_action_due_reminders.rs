@@ -15,13 +15,15 @@ impl MigrationTrait for Migration {
         .await?;
 
         // The action due reminder sweep's record, one row per (action, assignee). Holding the
-        // local due day it was sent for, rather than a "sent at", re-arms it when the day moves.
+        // local due day it was sent for, rather than a "sent at", re-arms it when the day moves;
+        // the due date it last saw lets the sweep skip the pair until that date changes.
         db.execute_unprepared(
             "CREATE TABLE IF NOT EXISTS refactor_platform.action_due_reminders (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 action_id UUID NOT NULL REFERENCES refactor_platform.actions(id) ON DELETE CASCADE,
                 user_id UUID NOT NULL REFERENCES refactor_platform.users(id) ON DELETE CASCADE,
                 sent_for_day DATE NOT NULL,
+                due_by TIMESTAMPTZ NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 CONSTRAINT uq_action_due_reminders_action_user UNIQUE (action_id, user_id)
