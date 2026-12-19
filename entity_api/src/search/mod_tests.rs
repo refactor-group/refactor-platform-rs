@@ -297,7 +297,11 @@ mod mock_tests {
         let rel_id = Id::new_v4();
         let visible = [rel_id];
         let filters = Filters::default();
-        for searcher in searchers() {
+        // People and organizations are scoped against real rows in the SQLite tier.
+        for searcher in searchers()
+            .into_iter()
+            .filter(|s| s.hit_type().is_relationship_anchored())
+        {
             let sql = sql_of(
                 searcher.as_ref(),
                 &request(&visibility, Some(&visible), &filters, None),
@@ -638,13 +642,13 @@ mod mock_tests {
             snippet: None,
             created_at: Utc::now().into(),
             updated_at: None,
-            organization_id: Id::new_v4(),
         }
     }
 
     fn goal_hit(id: Id) -> Hit {
         Hit::Goal(GoalHit {
             core: core(id),
+            organization_id: Id::new_v4(),
             coaching_relationship_id: Id::new_v4(),
             status: Status::NotStarted,
             created_in_session_id: None,
@@ -654,6 +658,7 @@ mod mock_tests {
     fn action_hit(id: Id) -> Hit {
         Hit::Action(ActionHit {
             core: core(id),
+            organization_id: Id::new_v4(),
             coaching_session_id: Id::new_v4(),
             coaching_relationship_id: Id::new_v4(),
             goal_id: None,

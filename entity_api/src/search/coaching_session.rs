@@ -72,8 +72,8 @@ impl super::Searcher for Searcher {
                         snippet: None,
                         created_at: r.created_at,
                         updated_at: Some(r.updated_at),
-                        organization_id: r.organization_id,
                     },
+                    organization_id: r.organization_id,
                     coaching_relationship_id: r.coaching_relationship_id,
                     date: r.date,
                 })
