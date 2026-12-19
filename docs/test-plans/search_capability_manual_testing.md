@@ -479,7 +479,8 @@ full text: each word of `q` must start a word of the full name, display name or 
 but not after `.` or `@`, and in an email only before the `@`, so an email's domain never
 matches (`corp` does not find `jane@acme-corp.com`). An email that starts with the whole
 query also matches, so an address typed past its `@` is found. `or` between words separates
-alternatives and a `-word` exclusion is ignored. They score by tier, which normally lists them above
+alternatives and a `-word` exclusion is ignored; inside quotes both are ordinary words
+(`"jane or bob"` requires all three). They score by tier, which normally lists them above
 content (a one-word query ranks content at about `0.1` at most; text repeating every word
 of a longer query many times can score higher than the prefix tiers):
 `1.0` exact name, display name or email; `0.95` the name starts with the whole query;

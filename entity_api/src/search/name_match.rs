@@ -23,7 +23,7 @@ const WORD_BREAKS: [char; 3] = ['-', '\'', '\u{2019}'];
 
 /// The query compiled for prefix matching. Of the full-text syntax, `or`
 /// between words separates alternatives, `-word` is ignored (a prefix would
-/// exclude too many names) and quotes are dropped.
+/// exclude too many names) and quotes are dropped. Inside quotes both are words.
 pub(crate) struct NameQuery {
     alternatives: Vec<Alternative>,
 }
@@ -56,16 +56,25 @@ impl Alternative {
 
 impl NameQuery {
     pub(crate) fn new(raw: &str) -> Self {
-        let tokens: Vec<&str> = raw
+        // Each token with whether a quote was open before it: an odd number
+        // of quotes in a token opens or closes one.
+        let tokens: Vec<(bool, &str)> = raw
             .split_whitespace()
-            .filter(|t| !(t.len() > 1 && t.starts_with('-')))
+            .scan(false, |open, t| {
+                let quoted = *open;
+                *open ^= t.matches('"').count() % 2 == 1;
+                Some((quoted, t))
+            })
+            .filter(|(quoted, t)| *quoted || !(t.len() > 1 && t.starts_with('-')))
             .collect();
         // A leading or trailing `or` is a word, so a person named Or is found.
         let inner = 1..tokens.len().saturating_sub(1);
-        let positioned: Vec<(usize, &str)> = tokens.into_iter().enumerate().collect();
+        let positioned: Vec<(usize, (bool, &str))> = tokens.into_iter().enumerate().collect();
         let alternatives = positioned
-            .split(|(at, t)| inner.contains(at) && t.eq_ignore_ascii_case("or"))
-            .map(|side| Alternative::new(side.iter().map(|(_, t)| *t)))
+            .split(|(at, (quoted, t))| {
+                inner.contains(at) && !quoted && t.eq_ignore_ascii_case("or")
+            })
+            .map(|side| Alternative::new(side.iter().map(|(_, (_, t))| *t)))
             .filter(|alternative| !alternative.terms.is_empty())
             .collect();
         Self { alternatives }

@@ -54,6 +54,31 @@ fn or_between_words_separates_alternatives() {
 }
 
 #[test]
+fn or_and_an_exclusion_inside_quotes_are_words() {
+    assert_eq!(
+        parsed("\"jane or bob\""),
+        [alternative("jane or bob", &["jane", "or", "bob"])]
+    );
+    // A quote left open quotes the rest of the query.
+    assert_eq!(
+        parsed("\"jane or bob"),
+        [alternative("jane or bob", &["jane", "or", "bob"])]
+    );
+    // Outside the quotes `or` still separates.
+    assert_eq!(
+        parsed("\"jane or doe\" or bob"),
+        [
+            alternative("jane or doe", &["jane", "or", "doe"]),
+            alternative("bob", &["bob"]),
+        ]
+    );
+    assert_eq!(
+        parsed("\"jane -doe\" -bob"),
+        [alternative("jane -doe", &["jane", "doe"])]
+    );
+}
+
+#[test]
 fn excluded_words_are_ignored() {
     assert_eq!(parsed("jane -doe"), [alternative("jane", &["jane"])]);
     assert!(NameQuery::new("-doe").is_empty());

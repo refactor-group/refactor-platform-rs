@@ -488,6 +488,9 @@ async fn or_finds_either_person_and_an_excluded_word_is_ignored() {
         );
         assert_eq!(find("jane -doe").await, vec![(jane, 0.95)]);
         assert_eq!(find("-jane").await, vec![]);
+        // Inside quotes `or` is a required word and `-doe` is not an exclusion.
+        assert_eq!(find("\"jane or bob\"").await, vec![]);
+        assert_eq!(find("\"jane -doe\"").await, vec![(jane, 0.9)]);
     })
     .await;
 }
