@@ -228,3 +228,20 @@ fn a_due_date_on_new_years_day_shows_its_year() {
         "{text}"
     );
 }
+
+#[test]
+fn the_html_intro_bolds_how_many_are_due_in_both_forms() {
+    let mut email = actions_due();
+    email.groups.push(colleague_group());
+
+    let (html, _) = bodies(&email);
+
+    assert!(
+        html.contains("Before then, <strong>2 actions are due</strong> tomorrow, <strong>Wednesday, March 4</strong>."),
+        "{html}"
+    );
+    assert!(
+        html.contains("<strong>1 action is due</strong> tomorrow, <strong>Wednesday, March 4</strong>, from your sessions with <strong>Sam Lee</strong>."),
+        "{html}"
+    );
+}
