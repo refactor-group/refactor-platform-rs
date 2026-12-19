@@ -1,9 +1,9 @@
 //! Business logic for meeting recording lifecycle management.
 
-pub use entity::meeting_recording::{MeetingRecordingStatus, Model};
 pub use entity_api::meeting_recording::{
     claim_stalled, fail_completed, fail_unless_ended, find_by_bot_id, find_by_id,
-    find_latest_by_coaching_session, try_claim_completed, update_status, RecordingArtifacts,
+    find_latest_by_coaching_session, record_call_end, try_claim_completed, update_status,
+    EndReason, MeetingRecordingStatus, Model, RecordingArtifacts,
 };
 
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::DatabaseConnection;
 
 use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::gateway::recall_ai;
 use crate::organization::ensure_not_archived;
 
 /// How long a claim may wait for its bot id before it is taken as abandoned.
@@ -368,11 +369,21 @@ impl Settler {
         .map_err(|_| meeting_ai::Error::Timeout(format!("looking up bot {bot_id}")))?;
 
         let expired = recording.created_at.to_utc() < chrono::Utc::now() - PROVIDER_RETENTION;
-        let (verdict, left_at) = match lookup {
-            Ok(info) => (Verdict::of(&info), left_call_at(&info)),
-            Err(meeting_ai::Error::NotFound(_)) if expired => {
-                (Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()), None)
+        let (verdict, left_at, end_reason) = match lookup {
+            Ok(info) => {
+                // Set only once the bot has left the call or failed.
+                let call_end = info.end_reason.as_deref().map(recall_ai::call_end);
+                let bot_stayed = call_end
+                    .as_ref()
+                    .map_or(TimeDelta::zero(), |end| end.bot_stayed);
+                let left_at = left_call_at(&info).map(|left| left - bot_stayed);
+                (Verdict::of(&info), left_at, call_end.map(|end| end.reason))
             }
+            Err(meeting_ai::Error::NotFound(_)) if expired => (
+                Verdict::NothingRecorded(BOT_NOT_FOUND.to_string()),
+                None,
+                None,
+            ),
             Err(e) => return Err(e.into()),
         };
         let verdict = match verdict {
@@ -382,8 +393,23 @@ impl Settler {
             verdict => verdict,
         };
 
-        match verdict {
-            Verdict::Running => Ok(()),
+        // Whatever the verdict: a bot whose media is still processing has already left the
+        // call. A failure here must not hold up the verdict, which the next tick retries anyway.
+        let explained = match end_reason {
+            Some(reason) => recording_api::record_call_end(db, recording.id, left_at, reason)
+                .await
+                .inspect_err(|e| {
+                    warn!(
+                        "Recording {}: could not record its call end: {e:?}",
+                        recording.id
+                    )
+                })
+                .unwrap_or(false),
+            None => false,
+        };
+
+        let told = match verdict {
+            Verdict::Running => false,
             Verdict::Recorded(output_id) => {
                 info!(
                     "Recording {} finished at the provider; completing it",
@@ -397,8 +423,7 @@ impl Settler {
                     &output_id,
                     left_at,
                 )
-                .await
-                .map(|_| ())
+                .await?
             }
             Verdict::NothingRecorded(reason) => {
                 if recording_api::fail_unless_ended(db, recording.id, Some(reason.clone()), left_at)
@@ -410,10 +435,16 @@ impl Settler {
                         recording.id
                     );
                     publish_updated(db, &self.publisher, recording.coaching_session_id).await;
+                    true
+                } else {
+                    false
                 }
-                Ok(())
             }
+        };
+        if explained && !told {
+            publish_updated(db, &self.publisher, recording.coaching_session_id).await;
         }
+        Ok(())
     }
 }
 

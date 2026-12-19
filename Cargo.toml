@@ -6,10 +6,10 @@ edition = "2021"
 default-run = "refactor_platform_rs"
 
 [workspace]
-members = [".", "entity_api", "entity", "events", "migration", "service", "web", "domain", "sse", "testing-tools", "meeting-auth", "meeting-ai", "docs-collab-server"]
+members = [".", "entity_api", "entity", "events", "migration", "service", "web", "domain", "sse", "testing-tools", "meeting-auth", "meeting-ai", "docs-collab-server", "tls"]
 # Exclude testing-tools and docs-collab-server from default builds: dev/experimental
 # crates that should not be built or deployed with the main application.
-default-members = [".", "entity_api", "entity", "events", "migration", "service", "web", "domain", "sse", "meeting-auth", "meeting-ai"]
+default-members = [".", "entity_api", "entity", "events", "migration", "service", "web", "domain", "sse", "meeting-auth", "meeting-ai", "tls"]
 
 # Clones a borrow or a move would avoid. CI's `-D warnings` makes these errors.
 [workspace.lints.clippy]
@@ -26,6 +26,7 @@ domain = { path = "domain" }
 events = { path = "events" }
 meeting-ai = { path = "meeting-ai" }
 meeting-auth = { path = "meeting-auth" }
+tls = { path = "tls" }
 service = { path = "service" }
 entity_api = { path = "entity_api" }
 web = { path = "web" }

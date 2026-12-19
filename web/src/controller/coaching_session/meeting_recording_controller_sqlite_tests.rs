@@ -7,7 +7,7 @@
 //! `web/src/test_utils/README.md` describes the people and the database.
 
 use axum::http::{Method, StatusCode};
-use domain::meeting_recording::MeetingRecordingStatus;
+use domain::meeting_recording::{self, EndReason, MeetingRecordingStatus};
 use domain::organization;
 use domain::test_utils::sqlite::fixture::{
     archive_organization, make_colleagues, seed_active_recording,
@@ -62,6 +62,40 @@ async fn participants_read_the_latest_recording() {
                 "{caller:?}"
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_recording_says_why_its_call_ended() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let s1 = app.fixture.s1;
+        let path = format!("/coaching_sessions/{s1}/meeting_recording");
+        let recording = session_recordings(app.db(), s1)
+            .await
+            .into_iter()
+            .next()
+            .expect("the fixture session has a recording");
+
+        let unknown = app.send(Caller::Coach, Method::GET, &path, None).await;
+        assert_eq!(
+            unknown.body["data"]["end_reason"],
+            json!(null),
+            "{}",
+            unknown.body
+        );
+
+        meeting_recording::record_call_end(app.db(), recording, None, EndReason::HostEnded)
+            .await
+            .expect("the call end is recorded");
+        let known = app.send(Caller::Coach, Method::GET, &path, None).await;
+        assert_eq!(
+            known.body["data"]["end_reason"],
+            json!("host_ended"),
+            "{}",
+            known.body
+        );
     })
     .await;
 }

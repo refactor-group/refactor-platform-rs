@@ -1,0 +1,18 @@
+[package]
+name = "tls"
+version = "1.0.0-beta4"
+edition = "2021"
+publish = false
+
+[dependencies]
+# No bundled crypto provider: this crate installs aws-lc-rs.
+reqwest = { version = "0.12.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+# aws-lc-rs is the only provider with X25519MLKEM768; `prefer-post-quantum` offers it first.
+rustls = { version = "0.23.27", features = ["aws_lc_rs", "prefer-post-quantum"] }
+
+[dev-dependencies]
+tokio = { version = "1.44", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+
+[lints]
+workspace = true

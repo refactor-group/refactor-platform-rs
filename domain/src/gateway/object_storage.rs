@@ -318,8 +318,7 @@ impl SpacesObjectStore {
         Ok(Self {
             bucket,
             credentials: Credentials::new(access_key_id, secret_access_key),
-            client: reqwest::Client::builder()
-                .use_rustls_tls()
+            client: tls::http_client_builder()
                 .connect_timeout(SPACES_CONNECT_TIMEOUT)
                 .timeout(SPACES_REQUEST_TIMEOUT)
                 .build()?,
@@ -644,7 +643,7 @@ mod tests {
             bucket: Bucket::new(endpoint, UrlStyle::Path, "test-bucket", "nyc3")
                 .expect("the bucket builds"),
             credentials: Credentials::new("test-key-id", "test-secret"),
-            client: reqwest::Client::new(),
+            client: tls::http_client_builder().build().expect("client builds"),
         };
 
         store

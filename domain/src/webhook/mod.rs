@@ -1,4 +1,5 @@
 pub mod bot_status;
+pub mod call_ended;
 pub mod recording_done;
 pub mod recording_failed;
 pub mod transcript_done;
@@ -7,6 +8,7 @@ pub mod transcript_processing;
 
 use crate::error::{DomainErrorKind, Error};
 use crate::meeting_recording::{MeetingRecordingStatus, Settler};
+use chrono::{DateTime, Utc};
 use entity::Id;
 use events::EventPublisher;
 use log::{debug, warn};
@@ -55,6 +57,20 @@ struct BotStatusData {
 }
 
 #[derive(Deserialize)]
+struct CallEndedData {
+    bot: BotField,
+    data: Option<CallEndedDetail>,
+}
+
+/// Read leniently: a missing or unreadable field falls back rather than losing the event,
+/// since a payload that fails to parse is acknowledged and never redelivered.
+#[derive(Deserialize)]
+struct CallEndedDetail {
+    sub_code: Option<serde_json::Value>,
+    updated_at: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
 struct BotErrorData {
     bot: BotField,
     data: Option<ErrorDetail>,
@@ -87,6 +103,13 @@ pub enum Event {
     BotFatal {
         bot_id: String,
         error_message: Option<String>,
+    },
+    CallEnded {
+        bot_id: String,
+        /// Why the bot left, as the provider's code.
+        sub_code: Option<String>,
+        /// When the bot left, as the provider reports it.
+        left_at: Option<DateTime<Utc>>,
     },
     RecordingDone {
         bot_id: String,
@@ -142,6 +165,22 @@ impl Event {
                 Event::BotStatus {
                     bot_id: d.bot.id,
                     status,
+                }
+            }
+            "bot.call_ended" => {
+                let d: CallEndedData = serde_json::from_value(data)
+                    .map_err(|e| validation_err(format!("bot.call_ended: {e}")))?;
+                let (sub_code, updated_at) = d
+                    .data
+                    .map_or((None, None), |detail| (detail.sub_code, detail.updated_at));
+                Event::CallEnded {
+                    bot_id: d.bot.id,
+                    sub_code: sub_code.and_then(|code| code.as_str().map(str::to_owned)),
+                    left_at: updated_at
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                        .map(|at| at.to_utc()),
                 }
             }
             "bot.fatal" => {
@@ -234,6 +273,11 @@ pub async fn dispatch(
             }
             Ok(())
         }
+        Event::CallEnded {
+            bot_id,
+            sub_code,
+            left_at,
+        } => call_ended::handle(db, event_publisher, &bot_id, sub_code.as_deref(), left_at).await,
         Event::RecordingDone {
             bot_id,
             recall_recording_id,
@@ -332,6 +376,47 @@ mod tests {
     fn bot_status_missing_bot_id_returns_validation_error() {
         let data = json!({ "bot": {} });
         assert!(is_validation_err(&Event::parse("bot.joining_call", data)));
+    }
+
+    // ── bot.call_ended ────────────────────────────────────────────────────────
+
+    #[test]
+    fn bot_call_ended_with_sub_code_and_time() {
+        let data = json!({
+            "bot": { "id": BOT_ID, "metadata": {} },
+            "data": {
+                "code": "call_ended",
+                "sub_code": "timeout_exceeded_everyone_left",
+                "updated_at": "2026-12-16T19:20:55.073278Z"
+            }
+        });
+        let Event::CallEnded {
+            bot_id,
+            sub_code,
+            left_at,
+        } = Event::parse("bot.call_ended", data).unwrap()
+        else {
+            panic!("wrong variant");
+        };
+        assert_eq!(bot_id, BOT_ID);
+        assert_eq!(sub_code.as_deref(), Some("timeout_exceeded_everyone_left"));
+        assert_eq!(
+            left_at.map(|at| at.to_rfc3339()),
+            Some("2026-12-16T19:20:55.073278+00:00".to_string())
+        );
+    }
+
+    #[test]
+    fn bot_call_ended_with_unreadable_details_keeps_the_event() {
+        let data = json!({ "bot": { "id": BOT_ID }, "data": { "updated_at": "yesterday" } });
+        let Event::CallEnded {
+            sub_code, left_at, ..
+        } = Event::parse("bot.call_ended", data).unwrap()
+        else {
+            panic!("wrong variant");
+        };
+        assert_eq!(sub_code, None);
+        assert_eq!(left_at, None);
     }
 
     // ── bot.fatal ─────────────────────────────────────────────────────────────

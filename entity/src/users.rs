@@ -32,6 +32,8 @@ pub struct Model {
     pub password: Option<String>,
     pub github_username: Option<String>,
     pub github_profile_url: Option<String>,
+    /// The user's IANA time zone, such as `Europe/London`; a request naming no IANA zone is
+    /// refused.
     // Serde default mirrors the column's `DEFAULT 'UTC'` so it's optional on the wire.
     #[sea_orm(default = "UTC")]
     #[serde(default = "default_timezone")]

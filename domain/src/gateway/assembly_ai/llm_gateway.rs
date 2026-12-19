@@ -102,8 +102,7 @@ impl Provider {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::AUTHORIZATION, auth_value);
 
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let client = tls::http_client_builder()
             .default_headers(headers)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)

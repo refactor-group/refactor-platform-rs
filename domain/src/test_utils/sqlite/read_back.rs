@@ -129,6 +129,24 @@ pub async fn working_hours(db: &DatabaseConnection, user_id: Id) -> Option<(Naiv
         .map(|user| (user.working_hours_start, user.working_hours_end))
 }
 
+/// The user's stored first name.
+pub async fn first_name(db: &DatabaseConnection, user_id: Id) -> Option<String> {
+    users::Entity::find_by_id(user_id)
+        .one(db)
+        .await
+        .expect("the user reads")
+        .map(|user| user.first_name)
+}
+
+/// The user's stored time zone.
+pub async fn timezone(db: &DatabaseConnection, user_id: Id) -> Option<String> {
+    users::Entity::find_by_id(user_id)
+        .one(db)
+        .await
+        .expect("the user reads")
+        .map(|user| user.timezone)
+}
+
 /// The user's stored password hash.
 pub async fn password_hash(db: &DatabaseConnection, user_id: Id) -> Option<String> {
     users::Entity::find_by_id(user_id)

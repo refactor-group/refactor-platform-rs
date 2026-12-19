@@ -207,6 +207,7 @@ async fn fixture_in(db: DatabaseConnection) -> Fixture {
         started_at: Set(None),
         ended_at: Set(None),
         error_message: Set(None),
+        end_reason: Set(None),
         created_at: Set(at.into()),
         updated_at: Set(at.into()),
     }

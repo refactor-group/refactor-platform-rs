@@ -69,8 +69,7 @@ impl Client {
         header_value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, header_value);
 
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
+        let client = tls::http_client_builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .default_headers(headers)

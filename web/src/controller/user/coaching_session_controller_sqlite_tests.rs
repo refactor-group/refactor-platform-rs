@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
 use chrono::Utc;
-use domain::test_utils::sqlite::fixture::make_colleagues;
+use domain::test_utils::sqlite::fixture::{make_colleagues, set_timezone};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
 use serde_json::{json, Value};
@@ -284,6 +284,7 @@ async fn an_included_relationship_lists_the_sessions_coach_then_its_coachee() {
             app.fixture.user(Caller::Coach),
             app.fixture.user(Caller::Coachee),
         );
+        set_timezone(app.db(), coachee, "Europe/London").await;
 
         let sessions = own_sessions(&mut app, Caller::Coach, "?include=relationship").await;
 
@@ -296,6 +297,7 @@ async fn an_included_relationship_lists_the_sessions_coach_then_its_coachee() {
                     "first_name": "Coach",
                     "last_name": "Access",
                     "email": Caller::Coach.email(),
+                    "timezone": "UTC",
                     "role": "coach",
                     "is_member": true,
                 },
@@ -304,6 +306,7 @@ async fn an_included_relationship_lists_the_sessions_coach_then_its_coachee() {
                     "first_name": "Coachee",
                     "last_name": "Access",
                     "email": Caller::Coachee.email(),
+                    "timezone": "Europe/London",
                     "role": "coachee",
                     "is_member": true,
                 },
