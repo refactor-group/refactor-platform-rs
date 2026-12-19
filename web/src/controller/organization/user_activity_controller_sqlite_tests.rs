@@ -16,7 +16,7 @@ use domain::Id;
 use serde_json::Value;
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, field_ids, id_at, instant, Reply, TestApp,
+    assert_signed_out_refused, field_ids, id_at, instant, Reply, TestApp, ALL_BUT_ADMINS,
 };
 
 /// The organization's activity path.
@@ -36,10 +36,8 @@ async fn seed_coach_and_coachee(app: &TestApp) {
     seed(
         app,
         &[
-            Activity {
-                logged_in_at: Some(at(1)),
-                ..Activity::seen(app.fixture.user(Caller::Coach), at(2))
-            },
+            Activity::logged_in(app.fixture.user(Caller::Coach), at(1))
+                .merge(Activity::seen(app.fixture.user(Caller::Coach), at(2))),
             Activity::seen(app.fixture.user(Caller::Coachee), at(3)),
         ],
     )
@@ -125,14 +123,7 @@ async fn only_the_organizations_admins_list_its_activity() {
         seed_coach_and_coachee(&app).await;
         let path = path(app.fixture.o1);
 
-        for caller in [
-            Caller::Coach,
-            Caller::Coachee,
-            Caller::OtherCoach,
-            Caller::Member,
-            Caller::Outsider,
-            Caller::Removed,
-        ] {
+        for caller in ALL_BUT_ADMINS {
             let reply = app.send(caller, Method::GET, &path, None).await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{caller:?}");
         }
@@ -234,9 +225,8 @@ async fn a_non_members_activity_is_never_listed() {
         ];
         let seen: Vec<Activity> = strangers
             .iter()
-            .map(|&user_id| Activity {
-                logged_in_at: Some(at(1)),
-                ..Activity::seen(user_id, at(2))
+            .map(|&user_id| {
+                Activity::logged_in(user_id, at(1)).merge(Activity::seen(user_id, at(2)))
             })
             .collect();
         seed(&app, &seen).await;

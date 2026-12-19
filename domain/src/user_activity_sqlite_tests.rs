@@ -45,6 +45,19 @@ async fn stored_times(
         .expect("the activity row exists")
 }
 
+/// The stored `(last_active_at, last_login_at)` of a new user after recording `first`, then
+/// `second`, each an `(active_at, logged_in_at)` pair.
+async fn stored_after(
+    first: (DateTimeWithTimeZone, Option<DateTimeWithTimeZone>),
+    second: (DateTimeWithTimeZone, Option<DateTimeWithTimeZone>),
+) -> Result<(DateTimeWithTimeZone, Option<DateTimeWithTimeZone>), Error> {
+    let db = database().await;
+    let user_id = seed_user(&db).await;
+    record(&db, &[activity(user_id, first.0, first.1)]).await?;
+    record(&db, &[activity(user_id, second.0, second.1)]).await?;
+    Ok(stored_times(&db, user_id).await)
+}
+
 #[tokio::test]
 async fn a_first_record_creates_the_row_with_the_login_only_when_there_was_one() -> Result<(), Error>
 {
@@ -73,14 +86,12 @@ async fn a_first_record_creates_the_row_with_the_login_only_when_there_was_one()
 async fn a_later_activity_without_a_login_advances_activity_and_keeps_the_login(
 ) -> Result<(), Error> {
     within_time_limit(async {
-        let db = database().await;
-        let user_id = seed_user(&db).await;
         let (t1, t2) = (at(1), at(2));
-        record(&db, &[activity(user_id, t1, Some(t1))]).await?;
 
-        record(&db, &[activity(user_id, t2, None)]).await?;
-
-        assert_eq!(stored_times(&db, user_id).await, (t2, Some(t1)));
+        assert_eq!(
+            stored_after((t1, Some(t1)), (t2, None)).await?,
+            (t2, Some(t1))
+        );
         Ok::<(), Error>(())
     })
     .await
@@ -108,14 +119,12 @@ async fn an_older_activity_changes_nothing() -> Result<(), Error> {
 async fn a_newer_login_is_kept_even_when_its_activity_is_older_than_the_stored_one(
 ) -> Result<(), Error> {
     within_time_limit(async {
-        let db = database().await;
-        let user_id = seed_user(&db).await;
         let (t1, t2, t3) = (at(1), at(2), at(3));
-        record(&db, &[activity(user_id, t3, Some(t1))]).await?;
 
-        record(&db, &[activity(user_id, t2, Some(t2))]).await?;
-
-        assert_eq!(stored_times(&db, user_id).await, (t3, Some(t2)));
+        assert_eq!(
+            stored_after((t3, Some(t1)), (t2, Some(t2))).await?,
+            (t3, Some(t2))
+        );
         Ok::<(), Error>(())
     })
     .await
@@ -124,14 +133,12 @@ async fn a_newer_login_is_kept_even_when_its_activity_is_older_than_the_stored_o
 #[tokio::test]
 async fn a_newer_activity_carrying_an_older_login_keeps_the_stored_login() -> Result<(), Error> {
     within_time_limit(async {
-        let db = database().await;
-        let user_id = seed_user(&db).await;
         let (t1, t2, t3) = (at(1), at(2), at(3));
-        record(&db, &[activity(user_id, t2, Some(t2))]).await?;
 
-        record(&db, &[activity(user_id, t3, Some(t1))]).await?;
-
-        assert_eq!(stored_times(&db, user_id).await, (t3, Some(t2)));
+        assert_eq!(
+            stored_after((t2, Some(t2)), (t3, Some(t1))).await?,
+            (t3, Some(t2))
+        );
         Ok::<(), Error>(())
     })
     .await
@@ -140,14 +147,9 @@ async fn a_newer_activity_carrying_an_older_login_keeps_the_stored_login() -> Re
 #[tokio::test]
 async fn an_older_activity_without_any_login_leaves_the_row_without_one() -> Result<(), Error> {
     within_time_limit(async {
-        let db = database().await;
-        let user_id = seed_user(&db).await;
         let (t1, t3) = (at(1), at(3));
-        record(&db, &[activity(user_id, t3, None)]).await?;
 
-        record(&db, &[activity(user_id, t1, None)]).await?;
-
-        assert_eq!(stored_times(&db, user_id).await, (t3, None));
+        assert_eq!(stored_after((t3, None), (t1, None)).await?, (t3, None));
         Ok::<(), Error>(())
     })
     .await

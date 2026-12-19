@@ -69,6 +69,16 @@ pub(crate) const NON_PARTICIPANTS: [Caller; 5] = [
     Caller::Outsider,
 ];
 
+/// Every caller except O1's admin and the super admin.
+pub(crate) const ALL_BUT_ADMINS: [Caller; 6] = [
+    Caller::Coach,
+    Caller::Coachee,
+    Caller::OtherCoach,
+    Caller::Member,
+    Caller::Outsider,
+    Caller::Removed,
+];
+
 /// A set of fixture ids, for comparing with what a request returned.
 pub(crate) fn ids<const N: usize>(fixture_ids: [Id; N]) -> BTreeSet<Id> {
     fixture_ids.into_iter().collect()
