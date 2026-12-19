@@ -1,5 +1,4 @@
-//! Organization searcher: name and slug prefixes over active organizations,
-//! for super admins only.
+//! Organization searcher: name and slug prefixes over active organizations, super admins only.
 
 use async_trait::async_trait;
 use sea_orm::entity::prelude::DateTimeWithTimeZone;
@@ -88,8 +87,7 @@ impl super::Searcher for Searcher {
     }
 }
 
-/// Exact name or slug, then one starting with the whole query, then the rest
-/// (every term starts a word of either).
+/// Exact name or slug, then one starting with the whole query, then the rest.
 fn score(q: &NameQuery) -> SimpleExpr {
     Expr::case(q.equals_any(&[NAME, SLUG]), Expr::val(EXACT))
         .case(

@@ -97,8 +97,7 @@ async fn an_org_admin_finds_their_organizations_members_and_no_one_else() {
         let mut app = TestApp::new().await;
         let found = hits(&mut app, Caller::Admin, EVERYONE).await;
 
-        // Everyone holding an O1 role, relationship or not; not OUTSIDER (O2),
-        // REMOVED (no role left) or SUPER (no organization role).
+        // Everyone holding an O1 role: not OUTSIDER (O2), REMOVED (no role) or SUPER (no org role).
         assert_eq!(
             ids_in(&found),
             people(
@@ -141,9 +140,7 @@ const USER_KEYS: [&str; 5] = [
 ];
 const ORGANIZATION_KEYS: [&str; 2] = ["name", "slug"];
 
-/// A hit has the core keys and `own`, and no others: the frontend rejects a
-/// response whose hit shape differs, so neither `organization_id` nor
-/// `coaching_relationship_id` may appear on a person or an organization.
+/// A hit has the core keys and `own`, and no others: the frontend rejects any other shape.
 fn assert_keys(hit: &Value, own: &[&str]) {
     let expected: BTreeSet<&str> = CORE_KEYS.iter().chain(own).copied().collect();
     let actual: BTreeSet<&str> = hit

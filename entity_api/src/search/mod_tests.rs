@@ -297,8 +297,7 @@ mod mock_tests {
         let rel_id = Id::new_v4();
         let visible = [rel_id];
         let filters = Filters::default();
-        // People and organizations scope on admin roles and match by name
-        // prefix; their scoping runs against real rows in the SQLite tier.
+        // People and organizations are scoped against real rows in the SQLite tier.
         for searcher in searchers()
             .into_iter()
             .filter(|s| s.hit_type().is_relationship_anchored())

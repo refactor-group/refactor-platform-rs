@@ -256,8 +256,7 @@ async fn a_super_admins_filters_narrow_an_otherwise_unrestricted_search() {
 }
 
 // --- People and organizations: name-prefix matching --------------------------
-// Who may find whom is pinned by the route tests (SRCH-12 to SRCH-16); these pin
-// how matches rank, page and report memberships.
+// Who may find whom is pinned by the route tests (SRCH-12 to SRCH-16).
 
 /// A search of `types` for `q`, one page of `limit`.
 fn spec(q: &str, types: Vec<HitType>, limit: u16, cursor: Option<Cursor>) -> Spec {
@@ -424,8 +423,7 @@ async fn a_name_is_found_as_it_is_stored_whatever_the_databases_case_folding() {
         };
 
         assert_eq!(find("JANE fold").await, vec![plain]);
-        // SQLite's LOWER leaves `É` alone, as Postgres does under a C locale.
-        // Folding the query in Rust instead would make this name unfindable.
+        // SQLite's LOWER leaves `É` alone, as Postgres does under a C locale: found as stored.
         assert_eq!(find("\u{c9}lod").await, vec![accented]);
         assert_eq!(find("\u{c9}lodie Martin").await, vec![accented]);
     })
@@ -559,8 +557,7 @@ async fn a_hit_lists_only_the_memberships_the_caller_administers() {
     .await;
 }
 
-/// Archiving freezes an organization's writes, not its reads: the member list
-/// still serves its members, so people search does too.
+/// Archiving freezes an organization's writes, not its reads, so its members stay findable.
 #[tokio::test]
 async fn members_of_an_archived_organization_are_still_found() {
     within_time_limit(async {

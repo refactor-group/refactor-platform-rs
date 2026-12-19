@@ -1,7 +1,4 @@
-//! User searcher: name and email prefixes, scoped by the caller's admin roles
-//! rather than by relationships, so members not yet in any relationship are
-//! still found. An organization admin finds their organizations' members; a
-//! super admin finds everyone.
+//! User searcher: name and email prefixes, scoped by admin roles, not relationships.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,8 +43,7 @@ impl super::Searcher for Searcher {
 
     async fn search(&self, db: &DatabaseConnection, req: &Request<'_>) -> Result<Vec<Hit>, Error> {
         let q = NameQuery::new(req.q);
-        // `None` = super admin, everyone. A caller who administers nothing
-        // finds no one: fail closed, whatever the domain's type filter did.
+        // `None` = super admin, everyone. Administering nothing finds no one: fail closed.
         let admin_scope =
             (!req.visibility.is_super_admin).then_some(req.visibility.admin_org_ids.as_slice());
         let searched = searched_organizations(admin_scope, req.filters.organization_id);
@@ -106,17 +102,14 @@ impl super::Searcher for Searcher {
     }
 }
 
-/// Every term starts a word of a name or of the email before its `@`, or the
-/// email starts with the whole query: an address typed past its `@` is found,
-/// a domain alone is not.
+/// Every term starts a name or local-part word, or the email starts with the whole query.
 fn matches(q: &NameQuery) -> Condition {
     Condition::any()
         .add(q.every_term_starts_a_word(&[FULL_NAME, DISPLAY_NAME], Some(EMAIL)))
         .add(q.whole_prefix_of_any(&[EMAIL]))
 }
 
-/// Exact name or email, then a name starting with the whole query, then every
-/// term starting a word of a name, then the rest (a term matched only the email).
+/// Exact name or email, a name starting with the query, name word prefixes, then email only.
 fn score(q: &NameQuery) -> SimpleExpr {
     Expr::case(
         q.equals_any(&[EMAIL, FULL_NAME, DISPLAY_NAME]),
@@ -134,8 +127,7 @@ fn score(q: &NameQuery) -> SimpleExpr {
     .into()
 }
 
-/// The organizations whose members may be returned, `None` for everyone. The
-/// filter narrows the admin scope, so it never reveals memberships elsewhere.
+/// The organizations whose members may be returned, `None` for everyone; a filter only narrows.
 fn searched_organizations(admin_scope: Option<&[Id]>, filter: Option<Id>) -> Option<Vec<Id>> {
     match admin_scope {
         None => filter.map(|org| vec![org]),
@@ -158,9 +150,7 @@ fn members_of(organization_ids: impl IntoIterator<Item = Id>) -> SelectStatement
         .to_owned()
 }
 
-/// Each user's organizations, narrowed to `admin_scope` when there is one, so
-/// a hit never reveals a membership the caller does not administer. Sorted,
-/// one query for the whole page.
+/// Each user's organizations within `admin_scope`, sorted, in one query for the whole page.
 async fn organization_ids(
     db: &DatabaseConnection,
     user_ids: &[Id],

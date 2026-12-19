@@ -108,12 +108,7 @@ pub async fn search(
     )
     .await?;
 
-    // Drop what the caller's roles don't allow, and, when no relationship is
-    // visible, every relationship-anchored type: those searchers would find
-    // nothing, but an admin with no relationships still finds people. A search
-    // scoped to relationship content (one relationship, session, goal, status
-    // or creator) drops people and organizations, which no such filter can
-    // narrow and which would otherwise list above most content in scope.
+    // Keep only the types the caller may search and the filters can narrow.
     let nothing_visible = matches!(visible.as_deref(), Some([]));
     let content_only =
         spec.coaching_relationship_id.is_some() || spec.filters.scopes_relationship_content();

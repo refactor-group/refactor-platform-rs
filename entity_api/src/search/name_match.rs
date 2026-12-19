@@ -1,13 +1,9 @@
-//! Prefix matching for people and organizations: full-text search stems
-//! proper names, so their searchers test `LOWER(field) LIKE LOWER('term%')`.
-//! The database lowercases both sides, as its `LOWER` and Rust's
-//! `to_lowercase` disagree outside ASCII.
+//! Prefix matching for people and organizations: full-text search would stem their names.
 
 use sea_orm::sea_query::{BinOper, Condition, Expr, Func, IntoCondition, SimpleExpr};
 use sea_orm::ExprTrait;
 
-/// Scores by match quality, normally above content's `ts_rank`; text
-/// repeating every word of a multi-word query can pass the prefix tiers.
+/// Scores by match quality, normally (not always) above content's `ts_rank`.
 pub(crate) const EXACT: f32 = 1.0;
 pub(crate) const WHOLE_PREFIX: f32 = 0.95;
 pub(crate) const NAME_PREFIX: f32 = 0.9;
@@ -16,14 +12,10 @@ pub(crate) const OTHER_PREFIX: f32 = 0.85;
 /// LIKE's escape character: not a backslash, whose quoting differs by backend.
 const ESCAPE: char = '!';
 
-/// Characters that start a new word besides a space, so `jones` finds
-/// Smith-Jones and `brien` finds O'Brien. Not `.` or `@`, and in an email only
-/// before the `@`: its domain would then match (`co` finding every `.com`).
+/// Word starts besides a space (Smith-Jones, O'Brien). Not `.` or `@`: `co` would find `.com`.
 const WORD_BREAKS: [char; 3] = ['-', '\'', '\u{2019}'];
 
-/// The query compiled for prefix matching. Of the full-text syntax, `or`
-/// between words separates alternatives, `-word` is ignored (a prefix would
-/// exclude too many names) and quotes are dropped. Inside quotes both are words.
+/// The query as alternatives split at `or`; a `-word` is ignored. Inside quotes both are words.
 pub(crate) struct NameQuery {
     alternatives: Vec<Alternative>,
 }
@@ -56,8 +48,7 @@ impl Alternative {
 
 impl NameQuery {
     pub(crate) fn new(raw: &str) -> Self {
-        // Each token with whether a quote was open before it: an odd number
-        // of quotes in a token opens or closes one.
+        // Each token with whether a quote was open before it; an odd quote count toggles.
         let tokens: Vec<(bool, &str)> = raw
             .split_whitespace()
             .scan(false, |open, t| {
@@ -80,8 +71,7 @@ impl NameQuery {
         Self { alternatives }
     }
 
-    /// No terms survived (only quotes or `-words`): searchers return no rows
-    /// rather than a condition that matches everyone.
+    /// No terms survived: searchers return no rows, not a condition matching everyone.
     pub(crate) fn is_empty(&self) -> bool {
         self.alternatives.is_empty()
     }
@@ -106,9 +96,7 @@ impl NameQuery {
         })
     }
 
-    /// Every term of an alternative starts a word of some field: `jane do`
-    /// finds Jane Doe, `corp` Acme Corporation, and `jones` Smith-Jones. A
-    /// term may instead start a word of `email` before its `@`.
+    /// Every term of an alternative starts a word of some field, or of `email` before its `@`.
     pub(crate) fn every_term_starts_a_word(
         &self,
         fields: &[&'static str],
@@ -147,9 +135,7 @@ fn lower(field: &'static str) -> Expr {
     Func::lower(Expr::cust(field)).into()
 }
 
-/// `LOWER(<field>)` with every [`WORD_BREAKS`] character replaced by a space,
-/// so a word starts only at the beginning or after a space. Nested `REPLACE`,
-/// which both backends have (`translate` is Postgres only).
+/// `LOWER(<field>)` with [`WORD_BREAKS`] as spaces; `REPLACE` because SQLite lacks `translate`.
 fn words(field: &'static str) -> SimpleExpr {
     WORD_BREAKS.iter().fold(lower(field), |text, word_break| {
         Func::cust("REPLACE")
@@ -160,8 +146,7 @@ fn words(field: &'static str) -> SimpleExpr {
     })
 }
 
-/// `term` starts `email` or follows a [`WORD_BREAKS`] character before its
-/// `@`: `patrick` finds `sean-patrick@acme-corp.com`, `corp` does not.
+/// `term` starts `email` or follows a [`WORD_BREAKS`] character before its `@`.
 fn starts_a_local_word(email: &'static str, term: &str) -> Condition {
     WORD_BREAKS.iter().fold(
         Condition::any().add(starts_with(lower(email), "", term, "")),
@@ -176,8 +161,7 @@ fn starts_a_local_word(email: &'static str, term: &str) -> Condition {
     )
 }
 
-/// `<text> LIKE LOWER('<lead><term>%<tail>')`, with the term's own wildcards
-/// escaped so `50%` or `a_b` match literally.
+/// `<text> LIKE LOWER('<lead><term>%<tail>')`, the term's own wildcards escaped.
 fn starts_with(text: SimpleExpr, lead: &str, term: &str, tail: &str) -> SimpleExpr {
     let escaped: String = term
         .chars()
@@ -186,8 +170,7 @@ fn starts_with(text: SimpleExpr, lead: &str, term: &str, tail: &str) -> SimpleEx
             c => vec![c],
         })
         .collect();
-    // Built from operators rather than a SQL template: a template's
-    // placeholders (`$1` or `?`) differ by backend.
+    // Built from operators: a SQL template's placeholders (`$1` or `?`) differ by backend.
     let pattern = Expr::expr(Func::lower(Expr::val(format!("{lead}{escaped}%{tail}"))))
         .binary(BinOper::Escape, Expr::cust(format!("'{ESCAPE}'")));
     text.binary(BinOper::Like, pattern)

@@ -82,16 +82,12 @@ impl HitType {
         HitType::User,
     ];
 
-    /// Whether the type's rows hang off a coaching relationship, so the
-    /// caller's visible relationship set scopes them. Users and organizations
-    /// scope on the caller's admin roles instead.
+    /// Whether the caller's visible relationships scope this type; else admin roles do.
     pub fn is_relationship_anchored(self) -> bool {
         !matches!(self, HitType::Organization | HitType::User)
     }
 
-    /// Whether the caller's roles allow searching this type at all: people for
-    /// organization admins and super admins, organizations for super admins
-    /// only. Relationship-anchored types are open to everyone, scoped per row.
+    /// Whether the caller's roles allow searching this type at all.
     pub fn is_searchable_by(self, visibility: &Visibility) -> bool {
         match self {
             HitType::User => visibility.is_super_admin || !visibility.admin_org_ids.is_empty(),
@@ -408,10 +404,7 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// Whether a filter is set that only relationship content can satisfy.
-    /// People and organizations have no session, goal, status or creator, so
-    /// the domain drops those types rather than return them unfiltered.
-    /// `organization_id` and the date windows apply to every type.
+    /// Whether a filter is set that only relationship content can satisfy, so other types drop.
     pub fn scopes_relationship_content(&self) -> bool {
         self.user_id.is_some()
             || self.coaching_session_id.is_some()
@@ -799,9 +792,7 @@ pub(crate) struct PageColumns<C> {
     pub updated_at: C,
 }
 
-/// Created/updated windows, cursor keyset, response ordering, and the
-/// `limit + 1` fetch: the tail every searcher shares, full-text or not.
-/// `score` must build the same expression the select aliases as `score`.
+/// Every searcher's shared tail; `score` must be what the select aliases as `score`.
 pub(crate) fn page<E, C>(
     select: Select<E>,
     req: &Request<'_>,
