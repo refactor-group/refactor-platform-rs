@@ -146,9 +146,11 @@ async fn find_owed(
         let page = action_due_reminder::find_candidates(db, now.into(), after, page_size).await?;
         let full = page.len() as u64 == page_size;
         after = page.last().map(|c| (c.due_by, c.action_id, c.user_id));
-        for moved in page.iter().filter(|c| c.sent_for_day == Some(day_of(c))) {
-            restamp(db, moved).await;
-        }
+        restamp(
+            db,
+            page.iter().filter(|c| c.sent_for_day == Some(day_of(c))),
+        )
+        .await;
         owed.extend(page.into_iter().filter(|c| is_owed(c, now)));
         if !full {
             return Ok(owed);
@@ -156,14 +158,13 @@ async fn find_owed(
     }
 }
 
-/// Stores `moved`'s due date on its record; a failure is logged and the pair is read again.
-async fn restamp(db: &DatabaseConnection, moved: &Candidate) {
-    let (action_id, user_id) = (moved.action_id, moved.user_id);
-    let _ = action_due_reminder::restamp(db, action_id, user_id, day_of(moved), moved.due_by)
+/// Stores each of `moved`'s due date on its record; a failure is logged and they are read
+/// again.
+async fn restamp<'a>(db: &DatabaseConnection, moved: impl Iterator<Item = &'a Candidate>) {
+    let moved = moved.map(|c| (c.action_id, c.user_id, day_of(c), c.due_by));
+    let _ = action_due_reminder::restamp(db, moved)
         .await
-        .inspect_err(|e| {
-            warn!("[action-due-reminder] could not restamp action {action_id} for user {user_id}: {e:?}")
-        });
+        .inspect_err(|e| warn!("[action-due-reminder] could not restamp moved due dates: {e:?}"));
 }
 
 /// `owed`, grouped by (assignee, organization), the one whose window opened first first, then

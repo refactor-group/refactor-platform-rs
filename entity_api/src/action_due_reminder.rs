@@ -247,9 +247,10 @@ pub async fn record(
         .collect())
 }
 
-/// Stores `due_by` as the due date `(action_id, user_id)` was reminded at, when its record
-/// still holds `day`: a move within the reminded day owes nothing, and the pair is then not
-/// read again until its due date moves once more.
+/// Stores each `(action_id, user_id, day, due_by)`'s `due_by` as the due date the pair was
+/// reminded at, when its record still holds `day`: a move within the reminded day owes
+/// nothing, and the pair is then not read again until its due date moves once more. One
+/// statement for all of them.
 ///
 /// # Errors
 ///
@@ -257,21 +258,35 @@ pub async fn record(
 /// write fails.
 pub async fn restamp(
     db: &impl ConnectionTrait,
-    action_id: Id,
-    user_id: Id,
-    day: NaiveDate,
-    due_by: DateTimeWithTimeZone,
+    moved: impl IntoIterator<Item = (Id, Id, NaiveDate, DateTimeWithTimeZone)>,
 ) -> Result<(), Error> {
-    Entity::update_many()
-        .col_expr(Column::DueBy, Expr::value(due_by))
-        .col_expr(
-            Column::UpdatedAt,
-            Expr::value(DateTimeWithTimeZone::from(Utc::now())),
+    let now: DateTimeWithTimeZone = Utc::now().into();
+    let rows: Vec<ActiveModel> = moved
+        .into_iter()
+        .map(|(action_id, user_id, day, due_by)| ActiveModel {
+            id: Set(Id::new_v4()),
+            action_id: Set(action_id),
+            user_id: Set(user_id),
+            sent_for_day: Set(day),
+            due_by: Set(due_by),
+            created_at: Set(now),
+            updated_at: Set(now),
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // Each pair has its record, so this only updates; the guard skips a day that changed.
+    Entity::insert_many(rows)
+        .on_conflict(
+            OnConflict::columns([Column::ActionId, Column::UserId])
+                .update_columns([Column::DueBy, Column::UpdatedAt])
+                .action_and_where(Expr::cust(
+                    "action_due_reminders.sent_for_day = excluded.sent_for_day",
+                ))
+                .to_owned(),
         )
-        .filter(Column::ActionId.eq(action_id))
-        .filter(Column::UserId.eq(user_id))
-        .filter(Column::SentForDay.eq(day))
-        .exec(db)
+        .exec_without_returning(db)
         .await?;
     Ok(())
 }

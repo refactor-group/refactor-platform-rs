@@ -462,26 +462,32 @@ async fn each_assignee_of_a_shared_action_is_reminded_in_their_own_zone() {
 async fn moving_the_due_time_within_its_day_sends_nothing_more() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        let action = seeded.due_monday("Draft the hiring plan").await;
+        let first = seeded.due_monday("Draft the hiring plan").await;
+        let second = seeded.due_monday("Send the interview rubric").await;
         tick_at(&seeded, opens()).await;
 
-        // Monday 23:59 in Chicago, still Monday.
-        let moved = utc(2026, 12, 22, 5, 59);
-        seeded.move_due(action, moved).await;
+        // Monday 23:58 and 23:59 in Chicago, still Monday.
+        let moved = [utc(2026, 12, 22, 5, 58), utc(2026, 12, 22, 5, 59)];
+        for (action, due_by) in [first, second].into_iter().zip(moved) {
+            seeded.move_due(action, due_by).await;
+        }
         let written = subjects_at(&seeded, opens() + TimeDelta::hours(1)).await;
         let read = seeded.read_at(opens() + TimeDelta::hours(2)).await;
 
         assert_eq!(
             written,
-            ["1 action due tomorrow from your session with Cal Coach"]
+            ["2 actions due tomorrow from your session with Cal Coach"]
         );
-        assert!(read.is_empty(), "the moved pair is read again: {read:?}");
-        let stored = action_due_reminders::Entity::find()
-            .one(&seeded.db)
+        assert!(read.is_empty(), "a moved pair is read again: {read:?}");
+        let mut stored: Vec<DateTime<Utc>> = action_due_reminders::Entity::find()
+            .all(&seeded.db)
             .await
-            .expect("the record reads")
-            .map(|row| row.due_by.with_timezone(&Utc));
-        assert_eq!(stored, Some(moved));
+            .expect("the records read")
+            .into_iter()
+            .map(|row| row.due_by.with_timezone(&Utc))
+            .collect();
+        stored.sort();
+        assert_eq!(stored, moved);
     })
     .await;
 }
