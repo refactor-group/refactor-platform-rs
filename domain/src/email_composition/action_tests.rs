@@ -148,31 +148,50 @@ fn the_subject_names_whose_sessions_the_actions_come_from() {
         (
             &["Jim Hodapp"][..],
             1,
-            "1 action due tomorrow from your session with Jim Hodapp",
+            "1 action due tomorrow from your coaching session with Jim Hodapp",
         ),
         (
             &["Jim Hodapp"],
             2,
-            "2 actions due tomorrow from your session with Jim Hodapp",
+            "2 actions due tomorrow from your coaching session with Jim Hodapp",
         ),
         (
             &["Jim Hodapp", "Caleb Bourg"],
             2,
-            "3 actions due tomorrow from your sessions with Jim Hodapp and Caleb Bourg",
+            "3 actions due tomorrow from your coaching sessions with Jim Hodapp and Caleb Bourg",
         ),
         (
             &["Jim Hodapp", "Caleb Bourg", "Alex Smith"],
             3,
-            "5 actions due tomorrow from your sessions with Jim Hodapp, Caleb Bourg and 1 other",
+            "5 actions due tomorrow from your coaching sessions with Jim Hodapp, Caleb Bourg and 1 other",
         ),
         (
             &["Jim Hodapp", "Caleb Bourg", "Alex Smith", "Sam Lee"],
             1,
-            "4 actions due tomorrow from your sessions with Jim Hodapp, Caleb Bourg and 2 others",
+            "4 actions due tomorrow from your coaching sessions with Jim Hodapp, Caleb Bourg and 2 others",
         ),
     ] {
         assert_eq!(due_from(names, first_count).subject(), subject);
     }
+}
+
+#[test]
+fn the_subject_uses_each_kinds_session_label_and_plain_sessions_when_they_differ() {
+    let colleague = ActionsDue {
+        groups: vec![colleague_group()],
+        ..actions_due()
+    };
+    assert_eq!(
+        colleague.subject(),
+        "1 action due tomorrow from your session with Sam Lee"
+    );
+
+    let mut mixed = actions_due();
+    mixed.groups.push(colleague_group());
+    assert_eq!(
+        mixed.subject(),
+        "3 actions due tomorrow from your sessions with Alex Smith and Sam Lee"
+    );
 }
 
 /// [`actions_due`] due on `due`, with its next session on `next`, both like

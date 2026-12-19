@@ -142,17 +142,30 @@ fn actions(count: usize) -> String {
     count_of(count, "action")
 }
 
-/// Whose sessions the actions come from, as the subject says it: "session with A",
-/// "sessions with A and B", "sessions with A, B and 2 others".
-fn sessions_with(names: &[&str]) -> String {
-    match names {
-        [one] => format!("session with {one}"),
-        [first, second] => format!("sessions with {first} and {second}"),
-        [first, second, rest @ ..] => {
-            let others = count_of(rest.len(), "other");
-            format!("sessions with {first}, {second} and {others}")
+/// Whose sessions the actions in `groups` come from, as the subject says it, in their
+/// relationships' session label: "coaching session with A", "coaching sessions with A and
+/// B", "sessions with A, B and 2 others" when their labels differ.
+fn sessions_with(groups: &[DueGroup]) -> String {
+    let plural = match groups {
+        [first, rest @ ..]
+            if rest
+                .iter()
+                .all(|group| group.session_label_plural == first.session_label_plural) =>
+        {
+            first.session_label_plural
         }
-        [] => "sessions".to_string(),
+        _ => "sessions",
+    };
+    match groups {
+        [one] => format!("{} with {}", one.session_label, one.with),
+        [first, second] => format!("{plural} with {} and {}", first.with, second.with),
+        [first, second, rest @ ..] => format!(
+            "{plural} with {}, {} and {}",
+            first.with,
+            second.with,
+            count_of(rest.len(), "other")
+        ),
+        [] => plural.to_string(),
     }
 }
 
@@ -175,16 +188,11 @@ impl Email for ActionsDue {
     }
 
     fn subject(&self) -> String {
-        let names: Vec<&str> = self
-            .groups
-            .iter()
-            .map(|group| group.with.as_str())
-            .collect();
         let count = self.groups.iter().map(|group| group.items.len()).sum();
         format!(
             "{} due tomorrow from your {}",
             actions(count),
-            sessions_with(&names)
+            sessions_with(&self.groups)
         )
     }
 }

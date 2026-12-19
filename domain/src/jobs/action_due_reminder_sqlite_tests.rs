@@ -252,7 +252,7 @@ async fn one_email_lists_every_action_due_tomorrow_in_the_assignees_own_conversa
         assert_eq!(*recipient, seeded.coachee_id);
         assert_eq!(kind, "actions_due");
         assert_eq!(*conversation, format!("user/{}", seeded.coachee_id));
-        assert_eq!(subject, "2 actions due tomorrow from your session with Cal Coach");
+        assert_eq!(subject, "2 actions due tomorrow from your coaching session with Cal Coach");
         assert!(
             text.contains(
                 "2 actions are due tomorrow, Monday, December 21, from your coaching sessions with Cal Coach."
@@ -279,7 +279,7 @@ async fn a_later_tick_does_not_send_it_again() {
         assert!(read.is_empty(), "a reminded pair is read again: {read:?}");
         assert_eq!(
             written,
-            ["1 action due tomorrow from your session with Cal Coach"]
+            ["1 action due tomorrow from your coaching session with Cal Coach"]
         );
     })
     .await;
@@ -306,8 +306,8 @@ async fn moving_the_due_date_reminds_again_for_the_new_day() {
         assert_eq!(
             written,
             [
-                "1 action due tomorrow from your session with Cal Coach",
-                "1 action due tomorrow from your session with Cal Coach"
+                "1 action due tomorrow from your coaching session with Cal Coach",
+                "1 action due tomorrow from your coaching session with Cal Coach"
             ]
         );
     })
@@ -326,7 +326,7 @@ async fn the_reminder_goes_out_from_the_start_of_working_hours_the_day_before() 
         assert!(early.is_empty(), "{early:?}");
         assert_eq!(
             on_time,
-            ["1 action due tomorrow from your session with Cal Coach"]
+            ["1 action due tomorrow from your coaching session with Cal Coach"]
         );
     })
     .await;
@@ -476,7 +476,7 @@ async fn moving_the_due_time_within_its_day_sends_nothing_more() {
 
         assert_eq!(
             written,
-            ["2 actions due tomorrow from your session with Cal Coach"]
+            ["2 actions due tomorrow from your coaching session with Cal Coach"]
         );
         assert!(read.is_empty(), "a moved pair is read again: {read:?}");
         let mut stored: Vec<DateTime<Utc>> = action_due_reminders::Entity::find()
@@ -554,7 +554,7 @@ async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
 
         assert_eq!(
             subjects(&seeded.db).await,
-            ["1 action due tomorrow from your session with Cal Coach"]
+            ["1 action due tomorrow from your coaching session with Cal Coach"]
         );
     })
     .await;
@@ -688,13 +688,13 @@ async fn a_tick_out_of_time_never_splits_an_email_and_the_next_resumes() {
         assert_eq!((outcome.processed, outcome.attempted), (1, 1));
         assert_eq!(
             first,
-            ["1 action due tomorrow from your session with Dee Coachee"]
+            ["1 action due tomorrow from your coaching session with Dee Coachee"]
         );
         assert_eq!(
             subjects(&seeded.db).await,
             [
-                "1 action due tomorrow from your session with Dee Coachee",
-                "2 actions due tomorrow from your session with Cal Coach",
+                "1 action due tomorrow from your coaching session with Dee Coachee",
+                "2 actions due tomorrow from your coaching session with Cal Coach",
             ]
         );
     })
@@ -771,7 +771,7 @@ async fn a_due_day_after_a_fall_back_is_reminded_in_one_email() {
 
         assert_eq!(
             written,
-            ["2 actions due tomorrow from your session with Cal Coach"]
+            ["2 actions due tomorrow from your coaching session with Cal Coach"]
         );
     })
     .await;
@@ -901,7 +901,7 @@ async fn actions_with_one_person_across_two_relationships_form_one_group() {
         };
         assert_eq!(
             subject,
-            "2 actions due tomorrow from your session with Cal Coach"
+            "2 actions due tomorrow from your coaching session with Cal Coach"
         );
         assert_eq!(text.matches("with Cal Coach is").count(), 1, "{text}");
         assert!(
@@ -1033,7 +1033,7 @@ async fn groups_are_ordered_by_their_next_session_then_by_name() {
         };
         assert_eq!(
             subject,
-            "2 actions due tomorrow from your sessions with Zed Zephyr and Cal Coach"
+            "2 actions due tomorrow from your coaching sessions with Zed Zephyr and Cal Coach"
         );
         let zed_at = text.find("with Zed Zephyr is").expect("Zed's group");
         let cal_at = text.find("with Cal Coach.").expect("Cal's group");

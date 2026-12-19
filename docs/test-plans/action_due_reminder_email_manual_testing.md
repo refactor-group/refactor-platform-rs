@@ -179,7 +179,7 @@ Run `restart_backend`.
   line) and no ERROR.
 - **Expect** one outbox row of kind `actions_due`, `subject_key` `user/<coachee>`, `sent`.
 - **Expect** one capture addressed to the coachee, subject `2 actions due tomorrow from your
-  session with <coach full name>`, heading `Actions due`, with `html` and `text` bodies and no
+  coaching session with <coach full name>`, heading `Actions due`, with `html` and `text` bodies and no
   attachment.
 - **Expect** one group for the coach, opening with the relationship's next session after now,
   which this reads:
@@ -262,7 +262,7 @@ UPDATE actions SET due_by = :'tomorrow' WHERE id = :'a1_id';
 Run `restart_backend`.
 
 - **Expect** a second `actions_due` email listing only `Draft the hiring plan`, subject
-  `1 action due tomorrow from your session with <coach full name>`.
+  `1 action due tomorrow from your coaching session with <coach full name>`.
 - **Expect** its row's `sent_for_day` back to tomorrow's date and `due_by` equal to
   `:'tomorrow'`, still one row per pair.
 
@@ -271,7 +271,7 @@ Run `restart_backend`.
 Reset. Seed and assign five actions due `:'tomorrow'`, one per status: `not_started`,
 `in_progress`, `completed`, `on_hold`, `wont_do`. Run `restart_backend`.
 
-- **Expect** one email, subject `2 actions due tomorrow from your session with <coach full
+- **Expect** one email, subject `2 actions due tomorrow from your coaching session with <coach full
   name>`, listing only the `not_started` and
   `in_progress` ones; `action_due_reminders` rows for those two only.
 
@@ -406,7 +406,7 @@ coachee. Run `restart_backend`.
 Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
 `restart_backend`.
 
-- **Expect** one email, subject `1 action due tomorrow from your session with <coach full
+- **Expect** one email, subject `1 action due tomorrow from your coaching session with <coach full
   name>`, opening `Your next coaching session with <coach full name> is` only if
   a session after now exists, listing `Draft the hiring plan`, and
   below it `Still open from before your last session:` and then the sections `In progress`

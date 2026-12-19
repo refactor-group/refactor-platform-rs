@@ -2,7 +2,7 @@
 source: domain/src/email_composition/action_tests.rs
 expression: copy(&actions_due())
 ---
-Subject: 2 actions due tomorrow from your session with Alex Smith
+Subject: 2 actions due tomorrow from your coaching session with Alex Smith
 Preheader: Due Wednesday, March 4, 2026.
 
 Actions due
