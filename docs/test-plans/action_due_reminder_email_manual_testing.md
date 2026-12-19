@@ -176,11 +176,25 @@ Run `restart_backend`.
 - **Expect** log `[action-due-reminder] processed 2 item(s)` (or the job's equivalent count
   line) and no ERROR.
 - **Expect** one outbox row of kind `actions_due`, `subject_key` `user/<coachee>`, `sent`.
-- **Expect** one capture addressed to the coachee, subject `2 actions due tomorrow`, with
-  `html` and `text` bodies and no attachment.
-- **Expect** both tomorrow actions listed, each naming the coach as the other person and
-  linking to `http://localhost:3000/coaching-sessions/<session>?tab=actions`; tomorrow's
-  date, as Chicago reads it, in the body; `Book the offsite` absent.
+- **Expect** one capture addressed to the coachee, subject `2 actions due tomorrow from your
+  session with <coach full name>`, heading `Actions due`, with `html` and `text` bodies and no
+  attachment.
+- **Expect** one group for the coach, opening with the relationship's next session after now,
+  which this reads:
+
+  ```sql
+  SELECT min(s.date) AS next_session FROM coaching_sessions s
+  JOIN coaching_sessions f ON f.coaching_relationship_id = s.coaching_relationship_id
+  WHERE f.id = :'session' AND s.date > now() AT TIME ZONE 'UTC';
+  ```
+
+  With one: `Ahead of your next coaching session with <coach full name> on <Ddd, Mmm D> at
+  <time>, you have 2 actions due tomorrow, <Weekday, Month D, YYYY>:`, the session's day and
+  time as Chicago reads them. With none (`next_session` empty): `You have 2 actions due
+  tomorrow, <Weekday, Month D, YYYY>, from your coaching sessions with <coach full name>:`.
+- **Expect** both tomorrow actions listed under it, without a `With` line, each linking to
+  `http://localhost:3000/coaching-sessions/<session>?tab=actions`; tomorrow's date, as
+  Chicago reads it, in the intro; `Book the offsite` absent.
 - **Expect** a `View your actions` button (`View your actions:` in `text`) linking to
   `http://localhost:3000/actions`.
 - **Expect** the footer's Notification settings link,
@@ -243,7 +257,7 @@ UPDATE actions SET due_by = :'tomorrow' WHERE id = :'a1_id';
 Run `restart_backend`.
 
 - **Expect** a second `actions_due` email listing only `Draft the hiring plan`, subject
-  `1 action due tomorrow`.
+  `1 action due tomorrow from your session with <coach full name>`.
 - **Expect** its row's `sent_for_day` back to tomorrow's date, still one row per pair.
 
 ### E. Only open actions are listed
@@ -251,7 +265,8 @@ Run `restart_backend`.
 Reset. Seed and assign five actions due `:'tomorrow'`, one per status: `not_started`,
 `in_progress`, `completed`, `on_hold`, `wont_do`. Run `restart_backend`.
 
-- **Expect** one email, subject `2 actions due tomorrow`, listing only the `not_started` and
+- **Expect** one email, subject `2 actions due tomorrow from your session with <coach full
+  name>`, listing only the `not_started` and
   `in_progress` ones; `action_due_reminders` rows for those two only.
 
 ### F. Only the assignee is reminded
@@ -260,7 +275,8 @@ Reset. Seed three actions due `:'tomorrow'`: one assigned to the coachee, one as
 coach, one assigned to nobody. Give the coach the same timezone and working hours as the
 coachee (Fixture `UPDATE` with `:'coach'`). Run `restart_backend`.
 
-- **Expect** two emails, one to each, each listing only that person's action.
+- **Expect** two emails, one to each, each listing only that person's action, the coachee's
+  subject naming the coach and the coach's naming the coachee.
 - **Expect** no email or `action_due_reminders` row for the unassigned action.
 
 ### G. An action created after the send time is not reminded
@@ -384,7 +400,9 @@ coachee. Run `restart_backend`.
 Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
 `restart_backend`.
 
-- **Expect** one email, subject `1 action due tomorrow`, listing `Draft the hiring plan`, and
+- **Expect** one email, subject `1 action due tomorrow from your session with <coach full
+  name>`, opening `Ahead of your next coaching session with <coach full name>` only if
+  a session after now exists, listing `Draft the hiring plan`, and
   below it a `Still open from before your last session` section listing `Old not started`,
   `Old in progress` and `Old on hold` (plus any seed actions from the query above), oldest due
   first, each with its status (`Not started`, `In progress`, `On hold`), its due date as

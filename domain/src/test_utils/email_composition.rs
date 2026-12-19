@@ -1,6 +1,6 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
-use crate::email_composition::action::{DueAction, EarlierAction};
+use crate::email_composition::action::{DueAction, DueGroup, EarlierAction};
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
@@ -162,7 +162,8 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
-/// Two of Jane's actions due tomorrow, one serving a goal.
+/// Two of Jane's actions due tomorrow from her coaching with Alex, one serving a goal, ahead
+/// of their next session.
 pub(crate) fn actions_due() -> ActionsDue {
     let Parties {
         recipient,
@@ -173,23 +174,43 @@ pub(crate) fn actions_due() -> ActionsDue {
         recipient,
         organization_name,
         due: march_4(),
-        items: vec![
-            DueAction {
-                body: "Draft the hiring plan".into(),
-                with: "Alex Smith".into(),
-                goal: Some("Grow the team".into()),
-                url: format!("{SESSION_URL}?tab=actions"),
-            },
-            DueAction {
-                body: "Send the interview rubric".into(),
-                with: "Sam Lee".into(),
-                goal: None,
-                url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
-            },
-        ],
+        groups: vec![DueGroup {
+            with: "Alex Smith".into(),
+            session_label: "coaching session",
+            session_label_plural: "coaching sessions",
+            next: Some(when("Thursday, March 5, 2026", "Thu, Mar 5", "10:00 AM")),
+            items: vec![
+                DueAction {
+                    body: "Draft the hiring plan".into(),
+                    goal: Some("Grow the team".into()),
+                    url: format!("{SESSION_URL}?tab=actions"),
+                },
+                DueAction {
+                    body: "Send the interview rubric".into(),
+                    goal: None,
+                    url: format!("{SESSION_URL}?tab=actions"),
+                },
+            ],
+        }],
         earlier: Vec::new(),
         earlier_more: 0,
         url: "https://app.example.com/actions".into(),
+    }
+}
+
+/// One of Jane's actions due tomorrow from her sessions with Sam, a colleague, with no
+/// session scheduled.
+pub(crate) fn colleague_group() -> DueGroup {
+    DueGroup {
+        with: "Sam Lee".into(),
+        session_label: "session",
+        session_label_plural: "sessions",
+        next: None,
+        items: vec![DueAction {
+            body: "Review the onboarding plan".into(),
+            goal: None,
+            url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
+        }],
     }
 }
 

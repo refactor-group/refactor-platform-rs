@@ -15,6 +15,7 @@ use crate::test_utils::sqlite::{
 };
 use crate::user_notification_settings::{upsert, Changes};
 use crate::{actions, users};
+use entity_api::coaching_session::find_next_dates;
 
 /// Enough to compose an email.
 fn composing() -> Config {
@@ -41,11 +42,15 @@ struct Seeded {
     db: DatabaseConnection,
     coachee_id: Id,
     coach_id: Id,
+    organization_id: Id,
+    relationship_id: Id,
     session_id: Id,
 }
 
-/// One action to seed: its due date, status, creation and assignees.
+/// One action to seed: its session (Dee and Cal's when `None`), due date, status, creation
+/// and assignees.
 struct Due {
+    session_id: Option<Id>,
     due_by: DateTime<Utc>,
     status: Status,
     created_at: DateTime<Utc>,
@@ -56,6 +61,7 @@ impl Due {
     /// Not started, due Monday, created well before its reminder, assigned to `assignees`.
     fn for_(assignees: Vec<Id>) -> Self {
         Self {
+            session_id: None,
             due_by: due_monday(),
             status: Status::NotStarted,
             created_at: utc(2026, 12, 10, 17, 0),
@@ -88,6 +94,8 @@ impl Seeded {
             db,
             coachee_id,
             coach_id,
+            organization_id,
+            relationship_id,
             session_id,
         };
         seeded.dee_works_from("America/Chicago", 9, 0).await;
@@ -113,7 +121,7 @@ impl Seeded {
     async fn action(&self, body: &str, due: Due) -> Id {
         let id = actions::ActiveModel {
             id: Set(Id::new_v4()),
-            coaching_session_id: Set(self.session_id),
+            coaching_session_id: Set(due.session_id.unwrap_or(self.session_id)),
             goal_id: Set(None),
             user_id: Set(self.coach_id),
             body: Set(Some(body.to_string())),
@@ -229,11 +237,14 @@ async fn one_email_lists_every_action_due_tomorrow_in_the_assignees_own_conversa
         assert_eq!(*recipient, seeded.coachee_id);
         assert_eq!(kind, "actions_due");
         assert_eq!(*conversation, format!("user/{}", seeded.coachee_id));
-        assert_eq!(subject, "2 actions due tomorrow");
+        assert_eq!(subject, "2 actions due tomorrow from your session with Cal Coach");
         assert!(
-            text.contains("- Draft the hiring plan\n  With Cal Coach"),
+            text.contains(
+                "You have 2 actions due tomorrow, Monday, December 21, 2026, from your coaching sessions with Cal Coach:"
+            ),
             "{text}"
         );
+        assert!(text.contains("- Draft the hiring plan\n"), "{text}");
         assert!(text.contains("- Send the interview rubric\n"), "{text}");
         assert!(text.contains("Monday, December 21, 2026"), "{text}");
     })
@@ -249,7 +260,10 @@ async fn a_later_tick_does_not_send_it_again() {
         tick_at(&seeded, opens()).await;
         let written = subjects_at(&seeded, opens() + TimeDelta::hours(2)).await;
 
-        assert_eq!(written, ["1 action due tomorrow"]);
+        assert_eq!(
+            written,
+            ["1 action due tomorrow from your session with Cal Coach"]
+        );
     })
     .await;
 }
@@ -266,7 +280,13 @@ async fn moving_the_due_date_reminds_again_for_the_new_day() {
             .await;
         let written = subjects_at(&seeded, opens() + TimeDelta::days(1)).await;
 
-        assert_eq!(written, ["1 action due tomorrow", "1 action due tomorrow"]);
+        assert_eq!(
+            written,
+            [
+                "1 action due tomorrow from your session with Cal Coach",
+                "1 action due tomorrow from your session with Cal Coach"
+            ]
+        );
     })
     .await;
 }
@@ -281,7 +301,10 @@ async fn the_reminder_goes_out_from_the_start_of_working_hours_the_day_before() 
         let on_time = subjects_at(&seeded, opens()).await;
 
         assert!(early.is_empty(), "{early:?}");
-        assert_eq!(on_time, ["1 action due tomorrow"]);
+        assert_eq!(
+            on_time,
+            ["1 action due tomorrow from your session with Cal Coach"]
+        );
     })
     .await;
 }
@@ -423,7 +446,10 @@ async fn moving_the_due_time_within_its_day_sends_nothing_more() {
         seeded.move_due(action, utc(2026, 12, 22, 5, 59)).await;
         let written = subjects_at(&seeded, opens() + TimeDelta::hours(1)).await;
 
-        assert_eq!(written, ["1 action due tomorrow"]);
+        assert_eq!(
+            written,
+            ["1 action due tomorrow from your session with Cal Coach"]
+        );
     })
     .await;
 }
@@ -494,7 +520,10 @@ async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
         )
         .await;
 
-        assert_eq!(subjects(&seeded.db).await, ["1 action due tomorrow"]);
+        assert_eq!(
+            subjects(&seeded.db).await,
+            ["1 action due tomorrow from your session with Cal Coach"]
+        );
     })
     .await;
 }
@@ -521,6 +550,7 @@ async fn the_email_is_never_sent_once_the_due_day_begins() {
 /// one of each status due 2026-12-05, one on hold due after that session, and Cal's.
 async fn seed_earlier(seeded: &Seeded) {
     let earlier = |status, assignee| Due {
+        session_id: None,
         due_by: utc(2026, 12, 5, 18, 0),
         status,
         created_at: utc(2026, 11, 1, 12, 0),
@@ -624,7 +654,13 @@ async fn the_email_cap_never_splits_one_assignees_email() {
         assert_eq!(first.len(), 1, "{first:?}");
         let mut written = subjects(&seeded.db).await;
         written.sort();
-        assert_eq!(written, ["1 action due tomorrow", "2 actions due tomorrow"]);
+        assert_eq!(
+            written,
+            [
+                "1 action due tomorrow from your session with Dee Coachee",
+                "2 actions due tomorrow from your session with Cal Coach",
+            ]
+        );
     })
     .await;
 }
@@ -650,7 +686,10 @@ async fn a_due_day_after_a_fall_back_is_reminded_in_one_email() {
 
         let written = subjects_at(&seeded, utc(2026, 11, 1, 4, 30)).await;
 
-        assert_eq!(written, ["2 actions due tomorrow"]);
+        assert_eq!(
+            written,
+            ["2 actions due tomorrow from your session with Cal Coach"]
+        );
     })
     .await;
 }
@@ -712,6 +751,98 @@ async fn the_earlier_section_lists_ten_and_counts_the_rest() {
             (1..=10).map(|day| format!("{day:02}")).collect::<Vec<_>>()
         );
         assert!(text.contains("And 2 more in your actions."), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_next_session_is_each_relationships_earliest_one_after_now() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Dee coaching Cal: a second relationship between the same two people.
+        let (coach, coachee) = (seeded.coachee_id, seeded.coach_id);
+        let other = seed_relationship(&seeded.db, seeded.organization_id, coach, coachee).await;
+        let at = |day| utc(2026, 12, day, 16, 0).naive_utc();
+        for day in [29, 22] {
+            seed_session(&seeded.db, seeded.relationship_id, None, at(day)).await;
+        }
+        seed_session(&seeded.db, other, None, at(1)).await;
+
+        let next = find_next_dates(
+            &seeded.db,
+            &[seeded.relationship_id, other],
+            opens().naive_utc(),
+        )
+        .await
+        .expect("the next sessions read");
+
+        assert_eq!(next, [(seeded.relationship_id, at(22))]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn each_group_opens_with_its_relationships_next_session() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Tuesday 10:00 in Chicago.
+        let date = utc(2026, 12, 22, 16, 0).naive_utc();
+        seed_session(&seeded.db, seeded.relationship_id, None, date).await;
+        seeded.due_monday("Draft the hiring plan").await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        assert!(
+            text.contains(
+                "Ahead of your next coaching session with Cal Coach on Tue, Dec 22 at 10:00 AM, \
+                 you have 1 action due tomorrow, Monday, December 21, 2026:"
+            ),
+            "{text}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn groups_are_ordered_by_their_next_session_then_by_name() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        let zed = Id::new_v4();
+        seed_user_as(
+            &seeded.db,
+            zed,
+            format!("{zed}@example.com"),
+            ("Zed", "Zephyr"),
+            None,
+        )
+        .await;
+        seed_membership(&seeded.db, zed, seeded.organization_id).await;
+        let with_zed =
+            seed_relationship(&seeded.db, seeded.organization_id, zed, seeded.coachee_id).await;
+        let next = utc(2026, 12, 22, 16, 0).naive_utc();
+        let session_id = seed_session(&seeded.db, with_zed, None, next).await;
+        seeded.due_monday("For Cal").await;
+        let for_zed = Due {
+            session_id: Some(session_id),
+            ..seeded.dees()
+        };
+        seeded.action("For Zed", for_zed).await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., subject, text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        assert_eq!(
+            subject,
+            "2 actions due tomorrow from your sessions with Zed Zephyr and Cal Coach"
+        );
+        let zed_at = text.find("with Zed Zephyr on").expect("Zed's group");
+        let cal_at = text.find("with Cal Coach:").expect("Cal's group");
+        assert!(zed_at < cal_at, "{text}");
     })
     .await;
 }

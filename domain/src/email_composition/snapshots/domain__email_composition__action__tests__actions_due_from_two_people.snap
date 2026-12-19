@@ -1,22 +1,26 @@
 ---
 source: domain/src/email_composition/action_tests.rs
-expression: copy(&actions_due())
+expression: copy(&two_people)
 ---
-Subject: 2 actions due tomorrow
+Subject: 3 actions due tomorrow from your sessions with Alex Smith and Sam Lee
 Preheader: Due Wednesday, March 4, 2026.
 
-Actions due tomorrow
+Actions due
 
 Hi Jane,
 
-You have 2 actions due tomorrow, Wednesday, March 4, 2026.
+Ahead of your next coaching session with Alex Smith on Thu, Mar 5 at 10:00 AM, you have 2 actions due tomorrow, Wednesday, March 4, 2026:
 
 - Draft the hiring plan
-  With Alex Smith · Goal: Grow the team
+  Goal: Grow the team
   https://app.example.com/coaching-sessions/1?tab=actions
 
 - Send the interview rubric
-  With Sam Lee
+  https://app.example.com/coaching-sessions/1?tab=actions
+
+You have 1 action due tomorrow, Wednesday, March 4, 2026, from your sessions with Sam Lee:
+
+- Review the onboarding plan
   https://app.example.com/coaching-sessions/2?tab=actions
 
 View your actions:

@@ -177,15 +177,15 @@ async fn write(
         .iter()
         .map(|c| (c.coaching_relationship_id, other_participant(c)))
         .collect();
-    let other_ids: Vec<Id> = others.values().copied().collect();
     let earlier = find_earlier(&ctx.db, user_id, &others, now).await?;
     let notice = ActionsDueNotice::load(
         &*ctx.db,
         &ctx.config,
         user_id,
         organization_id,
-        &other_ids,
+        &others,
         earlier,
+        now.naive_utc(),
     )
     .await?;
 

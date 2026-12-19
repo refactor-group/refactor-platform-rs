@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::test_utils::email_composition::{
-    action_assigned, actions_due, actions_due_with_earlier, bodies, copy,
+    action_assigned, actions_due, actions_due_with_earlier, bodies, colleague_group, copy,
 };
 
 #[test]
@@ -56,10 +56,17 @@ fn an_undated_action_says_it_has_no_due_date() {
 
 #[test]
 fn actions_due_copy() {
-    insta::assert_snapshot!("actions_due_two", copy(&actions_due()));
-    let mut one = actions_due();
-    one.items.truncate(1);
-    insta::assert_snapshot!("actions_due_one", copy(&one));
+    insta::assert_snapshot!("actions_due_before_next_session", copy(&actions_due()));
+    insta::assert_snapshot!(
+        "actions_due_with_no_session_scheduled",
+        copy(&ActionsDue {
+            groups: vec![colleague_group()],
+            ..actions_due()
+        })
+    );
+    let mut two_people = actions_due();
+    two_people.groups.push(colleague_group());
+    insta::assert_snapshot!("actions_due_from_two_people", copy(&two_people));
     insta::assert_snapshot!(
         "actions_due_with_earlier",
         copy(&actions_due_with_earlier())
@@ -105,9 +112,59 @@ fn more_earlier_actions_than_listed_are_counted() {
 fn a_due_actions_goal_is_named_only_when_it_serves_one() {
     for goal in [Some("Grow the team".to_string()), None] {
         let mut email = actions_due();
-        email.items.truncate(1);
-        email.items[0].goal = goal.clone();
+        email.groups[0].items.truncate(1);
+        email.groups[0].items[0].goal = goal.clone();
 
         assert_both_say(&email, "Goal: Grow the team", goal.is_some());
+    }
+}
+
+/// [`actions_due`] with one group per name in `names`, the first holding `first_count` actions
+/// and the rest one each.
+fn due_from(names: &[&str], first_count: usize) -> ActionsDue {
+    let sample = actions_due();
+    let item = sample.groups[0].items[0].clone();
+    let groups = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| DueGroup {
+            with: name.to_string(),
+            items: vec![item.clone(); if index == 0 { first_count } else { 1 }],
+            ..sample.groups[0].clone()
+        })
+        .collect();
+    ActionsDue { groups, ..sample }
+}
+
+#[test]
+fn the_subject_names_whose_sessions_the_actions_come_from() {
+    for (names, first_count, subject) in [
+        (
+            &["Jim Hodapp"][..],
+            1,
+            "1 action due tomorrow from your session with Jim Hodapp",
+        ),
+        (
+            &["Jim Hodapp"],
+            2,
+            "2 actions due tomorrow from your session with Jim Hodapp",
+        ),
+        (
+            &["Jim Hodapp", "Caleb Bourg"],
+            2,
+            "3 actions due tomorrow from your sessions with Jim Hodapp and Caleb Bourg",
+        ),
+        (
+            &["Jim Hodapp", "Caleb Bourg", "Alex Smith"],
+            3,
+            "5 actions due tomorrow from your sessions with Jim Hodapp, Caleb Bourg and 1 other",
+        ),
+        (
+            &["Jim Hodapp", "Caleb Bourg", "Alex Smith", "Sam Lee"],
+            1,
+            "4 actions due tomorrow from your sessions with Jim Hodapp, Caleb Bourg and 2 others",
+        ),
+    ] {
+        assert_eq!(due_from(names, first_count).subject(), subject);
     }
 }

@@ -3,14 +3,16 @@
 
 {% block preheader %}Due {{ email.due.date }}.{% endblock %}
 
-{% block title %}Actions due tomorrow{% endblock %}
+{% block title %}Actions due{% endblock %}
 
 {% block content -%}
-<p>You have {{ email.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>.</p>
-{% for item in email.items -%}
+{% for group in email.groups -%}
+<p>{% if let Some(next) = group.next %}Ahead of your next {{ group.session_label }} with <strong>{{ group.with }}</strong> on {{ next.day }} at {{ next.time }}, you have {{ group.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>:{% else %}You have {{ group.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>, from your {{ group.session_label_plural }} with <strong>{{ group.with }}</strong>:{% endif %}</p>
+{% for item in group.items -%}
 {% call m::suggestion(item.body, loop.last, item.url) -%}
-<p class="suggestion-meta">With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}</p>
+{% if let Some(goal) = item.goal %}<p class="suggestion-meta">Goal: {{ goal }}</p>{% endif %}
 {%- endcall %}
+{% endfor -%}
 {% endfor -%}
 {% if !email.earlier.is_empty() -%}
 <p><strong>Still open from before your last session</strong></p>

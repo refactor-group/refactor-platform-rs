@@ -3,6 +3,7 @@
 
 use chrono::{Duration, NaiveDate, NaiveTime, Utc};
 use entity::action_due_reminders::{ActiveModel, Column, Entity};
+use entity::coaching_relationship_kind::Kind;
 use entity::{
     actions, actions_users, coaching_relationships, coaching_sessions, goals, status::Status,
     user_notification_settings, users, Id,
@@ -37,6 +38,7 @@ pub struct Candidate {
     pub coaching_relationship_id: Id,
     pub coach_id: Id,
     pub coachee_id: Id,
+    pub kind: Kind,
     pub organization_id: Id,
     /// The assignee's IANA timezone, as stored.
     pub timezone: String,
@@ -82,6 +84,7 @@ pub async fn find_candidates(
         )
         .column_as(coaching_relationships::Column::CoachId, "coach_id")
         .column_as(coaching_relationships::Column::CoacheeId, "coachee_id")
+        .column_as(coaching_relationships::Column::Kind, "kind")
         .column_as(
             coaching_relationships::Column::OrganizationId,
             "organization_id",

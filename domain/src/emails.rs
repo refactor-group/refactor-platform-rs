@@ -6,6 +6,7 @@ use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
 use entity_api::coaching_relationship::notify_member_ids;
+use entity_api::coaching_session::find_next_dates;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
 use log::*;
@@ -22,7 +23,7 @@ use crate::{
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
-        action::{ActionAssigned, ActionsDue, DueAction, EarlierAction},
+        action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction},
         calendar_attachments, compose,
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
@@ -1431,28 +1432,38 @@ pub(crate) struct ActionsDueNotice {
     organization_name: String,
     /// The other participants the email names, by id.
     others: HashMap<Id, users::Model>,
+    /// Each relationship's next session, by relationship, when one is scheduled.
+    next: HashMap<Id, NaiveDateTime>,
     earlier: EarlierActions,
 }
 
 impl ActionsDueNotice {
-    /// Loads what `recipient_id`'s actions-due email in `organization_id` names, for actions
-    /// whose other participants are `other_ids`, listing `earlier` below them.
+    /// Loads what `recipient_id`'s actions-due email in `organization_id` names at `now`, for
+    /// actions in `relationships`, which maps each to its other participant, listing `earlier`
+    /// below them.
     pub(crate) async fn load(
         db: &impl ConnectionTrait,
         config: &Config,
         recipient_id: Id,
         organization_id: Id,
-        other_ids: &[Id],
+        relationships: &HashMap<Id, Id>,
         earlier: EarlierActions,
+        now: NaiveDateTime,
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, ACTION_PAGE_PATH)?;
         let actions_url = Composing::at(config, ACTIONS_PATH)?.page.url();
         let recipient = user::find_by_id_without_roles(db, recipient_id).await?;
         let organization_name = organization::find_by_id(db, organization_id).await?.name;
-        let others = user::find_by_ids(db, other_ids)
+        let other_ids: Vec<Id> = relationships.values().copied().collect();
+        let others = user::find_by_ids(db, &other_ids)
             .await?
             .into_iter()
             .map(|other| (other.id, other))
+            .collect();
+        let relationship_ids: Vec<Id> = relationships.keys().copied().collect();
+        let next = find_next_dates(db, &relationship_ids, now)
+            .await?
+            .into_iter()
             .collect();
         Ok(Self {
             composing,
@@ -1460,6 +1471,7 @@ impl ActionsDueNotice {
             recipient,
             organization_name,
             others,
+            next,
             earlier,
         })
     }
@@ -1477,14 +1489,39 @@ impl ActionsDueNotice {
         let Some((first, _)) = actions.first() else {
             return Ok(());
         };
+        let by_relationship = actions.iter().fold(
+            HashMap::<Id, (Id, Kind, Vec<DueAction>)>::new(),
+            |mut groups, (action, other_id)| {
+                groups
+                    .entry(action.coaching_relationship_id)
+                    .or_insert_with(|| (*other_id, action.kind, Vec::new()))
+                    .2
+                    .push(self.item(action));
+                groups
+            },
+        );
+        let mut groups: Vec<(Option<NaiveDateTime>, DueGroup)> = by_relationship
+            .into_iter()
+            .map(|(relationship_id, (other_id, kind, items))| {
+                let next = self.next.get(&relationship_id).copied();
+                let rules = kind.rules();
+                let group = DueGroup {
+                    with: self.name_of(other_id),
+                    session_label: rules.session_label(),
+                    session_label_plural: rules.session_label_plural(),
+                    next: next.map(|date| session_when(date, &self.recipient.timezone)),
+                    items,
+                };
+                (next, group)
+            })
+            .collect();
+        // Soonest next session first, those with none last, then by name.
+        groups.sort_by_key(|(next, group)| (next.is_none(), *next, group.with.clone()));
         let email = ActionsDue {
             recipient: Person::from(&self.recipient),
             organization_name: self.organization_name.clone(),
             due: session_when(first.due_by.naive_utc(), &self.recipient.timezone),
-            items: actions
-                .iter()
-                .map(|(action, other_id)| self.item(action, *other_id))
-                .collect(),
+            groups: groups.into_iter().map(|(_, group)| group).collect(),
             earlier: self
                 .earlier
                 .listed
@@ -1504,11 +1541,10 @@ impl ActionsDueNotice {
         write(txn, vec![envelope]).await.map(|_| ())
     }
 
-    /// `action`, shared with `other_id`, as the recipient reads it.
-    fn item(&self, action: &Candidate, other_id: Id) -> DueAction {
+    /// `action` as the recipient reads it.
+    fn item(&self, action: &Candidate) -> DueAction {
         DueAction {
             body: action.body.clone().unwrap_or_default(),
-            with: self.name_of(other_id),
             goal: action.goal_title.clone(),
             url: self.composing.page.session(action.coaching_session_id),
         }

@@ -112,9 +112,17 @@ ones that are.
 its time within the day does not.
 
 The owed pairs are grouped into one email per assignee and organization (`ActionsDue`), at
-most 100 emails a tick, each with all of its actions, the rest waiting for the next tick;
-each lists each action with the other participant's name, its goal, and a link to its session's
-actions tab, plus a button to `/actions`. Below them, when there are any, comes "Still open
+most 100 emails a tick, each with all of its actions, the rest waiting for the next tick.
+The subject names the other people: "2 actions due tomorrow from your session with A",
+"from your sessions with A and B", or "with A, B and N others". Headed "Actions due", the
+body groups the actions by relationship. Each group opens with the relationship's next
+session after now, in the kind's own session label and the recipient's zone ("Ahead of your
+next coaching session with A on Thu, Mar 5 at 10:00 AM, you have 2 actions due tomorrow,
+Wednesday, March 4, 2026:"), or, with none scheduled, "You have 2 actions due tomorrow, ...,
+from your coaching sessions with A:". Groups come soonest next session first, those with
+none last, then by name. Each action shows its goal and a link to its session's actions tab,
+and a button leads to `/actions`. The next sessions load in one grouped query
+(`coaching_session::find_next_dates`) with the rest of the notice. Below them, when there are any, comes "Still open
 from before your last session": the assignee's own actions in the same relationships that
 are not started, in progress or on hold and were due before each relationship's most recent
 past session, oldest due first, each with its status, due day and the other participant,

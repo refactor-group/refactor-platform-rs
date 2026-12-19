@@ -49,8 +49,8 @@ pub struct ActionsDue {
     pub organization_name: String,
     /// The day they are due, in the recipient's zone.
     pub due: When,
-    /// Never empty.
-    pub items: Vec<DueAction>,
+    /// The actions, one group per other person, soonest next session first; never empty.
+    pub groups: Vec<DueGroup>,
     /// The recipient's actions still open from before their last session, oldest due first;
     /// may be empty.
     pub earlier: Vec<EarlierAction>,
@@ -60,13 +60,32 @@ pub struct ActionsDue {
     pub url: String,
 }
 
+/// The actions due tomorrow from one relationship, and its next session.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DueGroup {
+    /// The full name of the relationship's other participant.
+    pub with: String,
+    /// What the relationship's sessions are called, singular and plural.
+    pub session_label: &'static str,
+    pub session_label_plural: &'static str,
+    /// The relationship's next session, in the recipient's zone, when one is scheduled.
+    pub next: Option<When>,
+    /// Never empty.
+    pub items: Vec<DueAction>,
+}
+
+impl DueGroup {
+    /// How many are due in this group, as the copy says it.
+    pub fn action_count(&self) -> String {
+        actions(self.items.len())
+    }
+}
+
 /// One action due tomorrow, as its assignee reads it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DueAction {
     /// What the action says.
     pub body: String,
-    /// The full name of the other participant in the action's relationship.
-    pub with: String,
     /// The title of the goal it serves, when it serves one.
     pub goal: Option<String>,
     /// Its session's actions tab.
@@ -94,13 +113,28 @@ templates!(
     "email/actions_due.txt"
 );
 
-impl ActionsDue {
-    /// How many are due, as the copy says it: "1 action", "3 actions".
-    pub fn action_count(&self) -> String {
-        match self.items.len() {
-            1 => "1 action".to_string(),
-            count => format!("{count} actions"),
+/// `count` actions as the copy says it: "1 action", "3 actions".
+fn actions(count: usize) -> String {
+    match count {
+        1 => "1 action".to_string(),
+        count => format!("{count} actions"),
+    }
+}
+
+/// Whose sessions the actions come from, as the subject says it: "session with A",
+/// "sessions with A and B", "sessions with A, B and 2 others".
+fn sessions_with(names: &[&str]) -> String {
+    match names {
+        [one] => format!("session with {one}"),
+        [first, second] => format!("sessions with {first} and {second}"),
+        [first, second, rest @ ..] => {
+            let others = match rest.len() {
+                1 => "1 other".to_string(),
+                count => format!("{count} others"),
+            };
+            format!("sessions with {first}, {second} and {others}")
         }
+        [] => "sessions".to_string(),
     }
 }
 
@@ -123,7 +157,17 @@ impl Email for ActionsDue {
     }
 
     fn subject(&self) -> String {
-        format!("{} due tomorrow", self.action_count())
+        let names: Vec<&str> = self
+            .groups
+            .iter()
+            .map(|group| group.with.as_str())
+            .collect();
+        let count = self.groups.iter().map(|group| group.items.len()).sum();
+        format!(
+            "{} due tomorrow from your {}",
+            actions(count),
+            sessions_with(&names)
+        )
     }
 }
 

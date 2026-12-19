@@ -1,14 +1,18 @@
 {% extends "email/base.txt" %}
 
-{% block title %}Actions due tomorrow{% endblock %}
+{% block title %}Actions due{% endblock %}
 
 {% block content -%}
-You have {{ email.action_count() }} due tomorrow, {{ email.due.date }}.
-{% for item in email.items %}
-- {{ item.body }}
-  With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}
+{% for group in email.groups -%}
+{% if !loop.first %}
+{% endif -%}
+{% if let Some(next) = group.next %}Ahead of your next {{ group.session_label }} with {{ group.with }} on {{ next.day }} at {{ next.time }}, you have {{ group.action_count() }} due tomorrow, {{ email.due.date }}:{% else %}You have {{ group.action_count() }} due tomorrow, {{ email.due.date }}, from your {{ group.session_label_plural }} with {{ group.with }}:{% endif %}
+{% for item in group.items %}
+- {{ item.body }}{% if let Some(goal) = item.goal %}
+  Goal: {{ goal }}{% endif %}
   {{ item.url }}
 {% endfor %}
+{%- endfor %}
 {%- if !email.earlier.is_empty() %}
 Still open from before your last session:
 {% for item in email.earlier %}
