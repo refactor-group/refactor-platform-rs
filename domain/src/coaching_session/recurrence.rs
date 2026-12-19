@@ -252,7 +252,7 @@ fn to_local(zone: Tz, utc: NaiveDateTime) -> NaiveDateTime {
 
 /// The UTC instant of a local wall time, resolved as RFC 5545 §3.3.5 does: a repeated
 /// time is its first occurrence, and a skipped time uses the offset before the gap.
-fn to_utc(zone: Tz, local: NaiveDateTime) -> NaiveDateTime {
+pub(crate) fn to_utc(zone: Tz, local: NaiveDateTime) -> NaiveDateTime {
     zone.from_local_datetime(&local)
         .earliest()
         .map(|resolved| resolved.naive_utc())

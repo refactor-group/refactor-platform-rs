@@ -13,6 +13,18 @@
 <p class="suggestion-meta">With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}</p>
 {%- endcall %}
 {% endfor -%}
+{% if !email.earlier.is_empty() -%}
+<p><strong>Still open from before your last session</strong></p>
+{% for item in email.earlier -%}
+{% call m::suggestion(loop.last) -%}
+<p class="suggestion-title"><a class="link" href="{{ item.url }}">{{ item.body }}</a></p>
+<p class="suggestion-meta">{{ item.status }} · Due {{ item.due.day }} · With {{ item.with }}</p>
+{%- endcall %}
+{% endfor -%}
+{% if email.earlier_more > 0 -%}
+<p class="secondary">And {{ email.earlier_more }} more in your actions.</p>
+{% endif -%}
+{% endif -%}
 {% call m::button(email.url, "View your actions") %}{% endcall %}
 <p class="secondary">You can turn these emails off in <a class="link" href="{{ brand.notification_settings_url }}">Notification settings</a>.</p>
 {% endblock %}

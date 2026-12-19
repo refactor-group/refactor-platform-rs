@@ -2,8 +2,10 @@
 
 Covers the `action-due-reminder` background sweep: the digest email that lists a user's open
 actions due tomorrow, sent the day before at the start of their working hours in their own
-timezone; the claim bookkeeping in `action_due_reminders` that keeps it once per due date and
-re-arms it when a due date moves; who receives it (assignees still in the organization with
+timezone; the "Still open from before your last session" section below that list; the
+record in `action_due_reminders` that keeps it once per local due day and re-arms it when the
+due date moves to another day; the outbox deadline that stops it arriving on the due day; who
+receives it (assignees still in the organization with
 `action_due_reminder_email_enabled` on); the notification settings API field; and the
 migration.
 
@@ -22,18 +24,23 @@ The sweep runs at startup and then every 15 minutes. Each tick:
    assignee's timezone, where now is at or after D-1 at the assignee's `working_hours_start`
    and before the start of D. Open means `not_started` or `in_progress`. It skips actions
    created after that send time, assignees with the setting off, assignees no longer in the
-   action's organization, and pairs whose claim row already holds the action's current
-   `due_by`.
-2. Claims them by upserting into `action_due_reminders`, keyed `(action_id, user_id)`,
-   storing `due_by` in `sent_for_due`.
-3. Groups the claims by (assignee, organization) and, in one transaction per group,
-   re-checks each action (still open, still assigned, `due_by` unchanged), releases the claim
-   of any that changed, and writes one `email_outbox` row of kind `actions_due` for the rest,
-   `subject_key` `user/<assignee id>`. The `email-outbox` sweep delivers it within about a
-   second.
+   action's organization, and pairs whose `action_due_reminders` row already holds the
+   action's local due day in `sent_for_day`. Candidates are read in pages until the window is
+   exhausted or 200 are owed.
+2. Groups them by (assignee, organization). For each group it first loads what the email
+   names, including the assignee's own actions in the same relationships that are not started,
+   in progress or on hold and were due before the relationship's most recent past session.
+3. Then, in one transaction per group, rereads each action (still open, still assigned, same
+   local due day), upserts `action_due_reminders` (keyed `(action_id, user_id)`, storing the
+   local due day in `sent_for_day`) for those, and writes one `email_outbox` row of kind
+   `actions_due` for the ones it recorded, `subject_key` `user/<assignee id>`, with a
+   `deadline` at the start of the due day in the assignee's zone. A failure rolls back both.
+   The `email-outbox` sweep delivers it within about a second.
 
-Storing `due_by` rather than a "sent at" time is what re-arms a moved due date. Overdue
-actions and actions due today are never reminded.
+Storing the local due day rather than a "sent at" time is what re-arms a due date moved to
+another day; moving only its time within the day sends nothing more. Overdue actions and
+actions due today are never reminded, and the earlier section never sends an email by
+itself.
 
 ## Needs
 
@@ -48,8 +55,8 @@ actions and actions due today are never reminded.
   sweep.
 - Run it between 00:30 and 23:00 in `America/Chicago`, so the working-hours start the
   fixture sets and "tomorrow" stay on the days it expects.
-- Changes the coachee's timezone and working hours, removes and restores one role, and rolls
-  one migration back. Cleanup restores them.
+- Changes the coachee's timezone and working hours, removes and restores one role, adds one
+  past session, and rolls one migration back. Cleanup restores them.
 
 ## Setup
 
@@ -139,9 +146,9 @@ VALUES (gen_random_uuid(), :'a1_id', :'coachee', now(), now());
 Read the state back with:
 
 ```sql
-SELECT action_id, user_id, sent_for_due, claim_id FROM action_due_reminders ORDER BY created_at;
+SELECT action_id, user_id, sent_for_day, updated_at FROM action_due_reminders ORDER BY created_at;
 
-SELECT kind, subject_key, recipient_user_id, state
+SELECT kind, subject_key, recipient_user_id, state, deadline
 FROM email_outbox WHERE kind = 'actions_due' ORDER BY created_at;
 ```
 
@@ -177,14 +184,17 @@ Run `restart_backend`.
   `http://localhost:3000/actions`.
 - **Expect** the footer's Notification settings link,
   `http://localhost:3000/settings/notifications`.
-- **Expect** two `action_due_reminders` rows for the coachee, each `sent_for_due` equal to its
-  action's `due_by`; none for `Book the offsite`.
+- **Expect** two `action_due_reminders` rows for the coachee, each `sent_for_day` equal to
+  tomorrow's date in Chicago; none for `Book the offsite`.
+- **Expect** a `Still open from before your last session` section only if the seed data holds
+  such actions for the coachee; case L covers it.
 
 ### B. Not resent on later ticks
 
 After A, run `restart_backend` twice.
 
-- **Expect** no new outbox row, no new capture, and the claim rows' `claim_id`s unchanged.
+- **Expect** no new outbox row, no new capture, and the `action_due_reminders` rows'
+  `updated_at` unchanged.
 
 This is the guard that matters most: losing it mails every assignee every tick.
 
@@ -200,12 +210,12 @@ WHERE id = :'coachee';
 
 Seed and assign one action due `:'tomorrow'`. Run `restart_backend`.
 
-- **Expect** no outbox row and no claim row.
+- **Expect** no outbox row and no `action_due_reminders` row.
 - Move `working_hours_start` back to the last half hour (the Fixture's `UPDATE`) and run
   `restart_backend`.
 - **Expect** the email now, since due-ness is re-derived every tick.
 
-### D. Moving the due date re-arms the reminder
+### D. Moving the due date to another day re-arms the reminder
 
 After A, move `Draft the hiring plan` to 15:00 tomorrow:
 
@@ -215,13 +225,25 @@ UPDATE actions SET due_by = :'tomorrow'::timestamptz + interval '3 hours' WHERE 
 
 Run `restart_backend`.
 
+- **Expect** no new email and its `action_due_reminders` row unchanged: the due day did not
+  change.
+
+Move it to `:'day_after'` and restart.
+
+- **Expect** no email (outside the window), the row unchanged.
+
+Then simulate a reminder already sent for another day, and move it back to tomorrow:
+
+```sql
+UPDATE action_due_reminders SET sent_for_day = sent_for_day - 3 WHERE action_id = :'a1_id';
+UPDATE actions SET due_by = :'tomorrow' WHERE id = :'a1_id';
+```
+
+Run `restart_backend`.
+
 - **Expect** a second `actions_due` email listing only `Draft the hiring plan`, subject
   `1 action due tomorrow`.
-- **Expect** its claim row's `sent_for_due` updated to the new `due_by`, still one row per pair.
-
-Then move it to `:'day_after'` and restart.
-
-- **Expect** no email (outside the window), the claim row unchanged.
+- **Expect** its row's `sent_for_day` back to tomorrow's date, still one row per pair.
 
 ### E. Only open actions are listed
 
@@ -229,7 +251,7 @@ Reset. Seed and assign five actions due `:'tomorrow'`, one per status: `not_star
 `in_progress`, `completed`, `on_hold`, `wont_do`. Run `restart_backend`.
 
 - **Expect** one email, subject `2 actions due tomorrow`, listing only the `not_started` and
-  `in_progress` ones; claim rows for those two only.
+  `in_progress` ones; `action_due_reminders` rows for those two only.
 
 ### F. Only the assignee is reminded
 
@@ -238,21 +260,21 @@ coach, one assigned to nobody. Give the coach the same timezone and working hour
 coachee (Fixture `UPDATE` with `:'coach'`). Run `restart_backend`.
 
 - **Expect** two emails, one to each, each listing only that person's action.
-- **Expect** no email or claim for the unassigned action.
+- **Expect** no email or `action_due_reminders` row for the unassigned action.
 
 ### G. An action created after the send time is not reminded
 
 Reset. Seed and assign one action due `:'tomorrow'` with `created_at` `now()`. Run
 `restart_backend`.
 
-- **Expect** no email and no claim row, now or on later ticks today.
+- **Expect** no email and no `action_due_reminders` row, now or on later ticks today.
 
 ### H. Actions due today or overdue are never reminded
 
 Reset. Seed and assign one action due `:'today'` and one due `:'today'::timestamptz -
 interval '3 days'`. Run `restart_backend`.
 
-- **Expect** no email and no claim row.
+- **Expect** no email and no `action_due_reminders` row.
 
 ### I. The setting: API and effect
 
@@ -274,9 +296,9 @@ curl -s -b /tmp/coachee.jar -H "$VER" -H 'content-type: application/json' -X PUT
 
 Reset, seed and assign one action due `:'tomorrow'`, run `restart_backend`.
 
-- **Expect** no email and no claim row.
+- **Expect** no email and no `action_due_reminders` row.
 - PUT `true` and run `restart_backend`.
-- **Expect** the email now: turning it off left the pair unclaimed.
+- **Expect** the email now: turning it off left the pair unrecorded.
 
 ### J. A removed member is not reminded
 
@@ -290,22 +312,93 @@ DELETE FROM user_roles WHERE user_id = :'coachee' AND organization_id = :'org';
 
 Run `restart_backend`.
 
-- **Expect** no email and no claim row.
+- **Expect** no email and no `action_due_reminders` row.
 - Re-insert the noted role row and run `restart_backend`.
 - **Expect** the email now.
 
-### K. Delivery failure is the outbox's to retry
+### K. Delivery failure is the outbox's to retry, until the due day begins
 
 Reset. Seed and assign one action due `:'tomorrow'`. `touch /tmp/resend_fail`, run
 `restart_backend`.
 
-- **Expect** one outbox row of kind `actions_due` left pending with attempts counted, and the
-  claim row kept (the outbox owns delivery).
-- `rm /tmp/resend_fail`.
-- **Expect** the row `sent` and one capture within the outbox's retry delay, and no second
-  `actions_due` row on the next `restart_backend`.
+- **Expect** one outbox row of kind `actions_due` left pending with attempts counted, its
+  `action_due_reminders` row kept (the outbox owns delivery), and its `deadline` equal to
+  tomorrow's midnight in Chicago as naive UTC:
 
-### L. Migration down and up
+  ```sql
+  SELECT deadline = (((now() AT TIME ZONE 'America/Chicago')::date + 1)::timestamp
+                     AT TIME ZONE 'America/Chicago') AT TIME ZONE 'UTC' AS at_midnight
+  FROM email_outbox WHERE kind = 'actions_due';
+  ```
+
+- Pull the deadline into the past, as if delivery had kept failing past midnight:
+
+  ```sql
+  UPDATE email_outbox SET deadline = (now() AT TIME ZONE 'UTC') - interval '1 minute',
+                          not_before = now() AT TIME ZONE 'UTC'
+  WHERE kind = 'actions_due';
+  ```
+
+- **Expect** the row `failed` with no body and `last_error` naming the deadline, an ERROR log
+  line containing `cannot meet its deadline`, and no capture.
+- Reset, seed and assign again, `rm /tmp/resend_fail`, and run `restart_backend`.
+- **Expect** the row `sent` and one capture, and no second `actions_due` row on the next
+  `restart_backend`.
+
+### L. Actions still open from before the last session
+
+Reset. Add a session to the relationship one hour ago, so it is the most recent past one, and
+note the relationship:
+
+```sql
+SELECT coaching_relationship_id AS rel FROM coaching_sessions WHERE id = :'session' \gset
+INSERT INTO coaching_sessions (id, coaching_relationship_id, date, duration_minutes, ical_sequence,
+                               scheduled_by_user_id, created_at, updated_at)
+VALUES (gen_random_uuid(), :'rel', (now() - interval '1 hour') AT TIME ZONE 'UTC', 60, 0,
+        :'coach', now(), now())
+RETURNING id AS past_session \gset
+```
+
+List what the seed data already has in the section, to expect beside the cases below:
+
+```sql
+SELECT a.body, a.status, a.due_by FROM actions a
+JOIN actions_users au ON au.action_id = a.id
+JOIN coaching_sessions s ON s.id = a.coaching_session_id
+WHERE au.user_id = :'coachee' AND s.coaching_relationship_id = :'rel'
+  AND a.status IN ('not_started', 'in_progress', 'on_hold')
+  AND a.due_by < now() - interval '1 hour'
+  AND a.body NOT LIKE '%[manual_test]'
+ORDER BY a.due_by;
+```
+
+Seed: `Old not started`, `Old in progress`, `Old on hold`, `Old completed` and `Old won't do`
+due `:'today'::timestamptz - interval '5 days'` with the matching statuses, assigned to the
+coachee; `Old but the coach's` the same way, `not_started`, assigned to the coach; and
+`Due since the session` due `now() - interval '30 minutes'`, `on_hold`, assigned to the
+coachee. Run `restart_backend`.
+
+- **Expect** no email: earlier actions alone never send one.
+
+Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
+`restart_backend`.
+
+- **Expect** one email, subject `1 action due tomorrow`, listing `Draft the hiring plan`, and
+  below it a `Still open from before your last session` section listing `Old not started`,
+  `Old in progress` and `Old on hold` (plus any seed actions from the query above), oldest due
+  first, each with its status (`Not started`, `In progress`, `On hold`), its due date as
+  Chicago reads it, `With <coach>`, and a link to its session's actions tab.
+- **Expect** `Old completed`, `Old won't do`, `Old but the coach's` and `Due since the
+  session` absent.
+- **Expect** one `action_due_reminders` row, for `Draft the hiring plan` only.
+
+Reset, seed eleven `not_started` actions assigned to the coachee due one to eleven days before
+`:'today'` and one due `:'tomorrow'`, and run `restart_backend`.
+
+- **Expect** ten earlier actions listed, oldest first, and `And 1 more in your actions.`
+  (more if the seed query listed any) above the `View your actions` button.
+
+### M. Migration down and up
 
 Stop the backend. Roll back one migration and reapply:
 
@@ -332,6 +425,8 @@ DATABASE_URL=postgres://refactor:password@localhost:5432/refactor sea-orm-cli mi
 2. Run the Reset statements, then `DEALLOCATE seed_action;`.
 3. Restore the coachee's (and, after case F, the coach's) `timezone` and
    `working_hours_start` from Setup step 4.
-4. Restore any role removed in case J, and delete the coachee's
+4. Delete the session added in case L if still there
+   (`DELETE FROM coaching_sessions WHERE id = :'past_session';`).
+5. Restore any role removed in case J, and delete the coachee's
    `user_notification_settings` row if case I created it.
-5. `rm -f /tmp/resend_fail /tmp/resend_capture.jsonl /tmp/action_due_backend.log`.
+6. `rm -f /tmp/resend_fail /tmp/resend_capture.jsonl /tmp/action_due_backend.log`.

@@ -1,6 +1,6 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
-use crate::email_composition::action::DueAction;
+use crate::email_composition::action::{DueAction, EarlierAction};
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
@@ -187,7 +187,32 @@ pub(crate) fn actions_due() -> ActionsDue {
                 url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
             },
         ],
+        earlier: Vec::new(),
+        earlier_more: 0,
         url: "https://app.example.com/actions".into(),
+    }
+}
+
+/// [`actions_due`], with two of Jane's actions still open from before her last session.
+pub(crate) fn actions_due_with_earlier() -> ActionsDue {
+    ActionsDue {
+        earlier: vec![
+            EarlierAction {
+                body: "Share the team charter".into(),
+                status: "On hold".into(),
+                due: when("Monday, February 23, 2026", "Mon, Feb 23", "5:00 PM"),
+                with: "Alex Smith".into(),
+                url: format!("{SESSION_URL}?tab=actions"),
+            },
+            EarlierAction {
+                body: "Read the onboarding guide".into(),
+                status: "Not started".into(),
+                due: when("Friday, February 27, 2026", "Fri, Feb 27", "5:00 PM"),
+                with: "Sam Lee".into(),
+                url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
+            },
+        ],
+        ..actions_due()
     }
 }
 
@@ -287,7 +312,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         ),
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
-        composed(&actions_due(), brand),
+        composed(&actions_due_with_earlier(), brand),
         composed(&suggested_actions(), brand),
         composed(&added_to_organization(), brand),
         composed(&welcome(), brand),

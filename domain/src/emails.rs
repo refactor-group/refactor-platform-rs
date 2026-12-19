@@ -21,7 +21,7 @@ use crate::{
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
-        action::{ActionAssigned, ActionsDue, DueAction},
+        action::{ActionAssigned, ActionsDue, DueAction, EarlierAction},
         calendar_attachments, compose,
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
@@ -39,6 +39,7 @@ use crate::{
     magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
+    status::Status,
     text::capitalized,
     token_purpose::TokenPurpose,
     user, user_notification_settings, users,
@@ -1423,6 +1424,25 @@ pub(crate) struct DueActionFacts<'a> {
     pub(crate) other_id: Id,
 }
 
+/// One of the recipient's actions still open from before their last session, as the sweep
+/// read it.
+pub(crate) struct EarlierActionFacts {
+    pub(crate) body: Option<String>,
+    pub(crate) status: Status,
+    pub(crate) due_by: DateTime<Utc>,
+    pub(crate) coaching_session_id: Id,
+    /// As [`DueActionFacts::other_id`].
+    pub(crate) other_id: Id,
+}
+
+/// The earlier actions an actions-due email lists, oldest due first, and how many more there
+/// are.
+#[derive(Default)]
+pub(crate) struct EarlierActions {
+    pub(crate) listed: Vec<EarlierActionFacts>,
+    pub(crate) more: u64,
+}
+
 /// What one recipient's actions-due email in one organization names, loaded before the
 /// transaction that writes it.
 pub(crate) struct ActionsDueNotice {
@@ -1432,17 +1452,19 @@ pub(crate) struct ActionsDueNotice {
     organization_name: String,
     /// The other participants the email names, by id.
     others: HashMap<Id, users::Model>,
+    earlier: EarlierActions,
 }
 
 impl ActionsDueNotice {
     /// Loads what `recipient_id`'s actions-due email in `organization_id` names, for actions
-    /// whose other participants are `other_ids`.
+    /// whose other participants are `other_ids`, listing `earlier` below them.
     pub(crate) async fn load(
         db: &impl ConnectionTrait,
         config: &Config,
         recipient_id: Id,
         organization_id: Id,
         other_ids: &[Id],
+        earlier: EarlierActions,
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, ACTION_PAGE_PATH)?;
         let actions_url = Composing::at(config, ACTIONS_PATH)?.page.url();
@@ -1459,16 +1481,18 @@ impl ActionsDueNotice {
             recipient,
             organization_name,
             others,
+            earlier,
         })
     }
 
     /// Writes the email listing `actions`, all due on one day, on `txn`, in the recipient's own
-    /// conversation. Writes nothing for no actions; fails when it does not render, so it is
-    /// retried.
+    /// conversation, never to be sent at or after `deadline`, when the due day begins. Writes
+    /// nothing for no actions; fails when it does not render, so it is retried.
     pub(crate) async fn enqueue(
         &self,
         txn: &DatabaseTransaction,
         actions: &[DueActionFacts<'_>],
+        deadline: DateTime<Utc>,
     ) -> Result<(), Error> {
         let Some(first) = actions.first() else {
             return Ok(());
@@ -1478,6 +1502,13 @@ impl ActionsDueNotice {
             organization_name: self.organization_name.clone(),
             due: session_when(first.due_by.naive_utc(), &self.recipient.timezone),
             items: actions.iter().map(|action| self.item(action)).collect(),
+            earlier: self
+                .earlier
+                .listed
+                .iter()
+                .map(|action| self.earlier_item(action))
+                .collect(),
+            earlier_more: self.earlier.more,
             url: self.actions_url.clone(),
         };
         let envelope = Envelope {
@@ -1486,21 +1517,36 @@ impl ActionsDueNotice {
             recipient_id: self.recipient.id,
             email: compose(&email, &self.composing.brand)?,
         };
-        write(txn, vec![envelope]).await.map(|_| ())
+        email_outbox::enqueue_until(txn, envelope, deadline.naive_utc()).await
     }
 
     /// `action` as the recipient reads it.
     fn item(&self, action: &DueActionFacts<'_>) -> DueAction {
         DueAction {
             body: action.body.unwrap_or_default().to_string(),
-            with: self
-                .others
-                .get(&action.other_id)
-                .map(|other| Person::from(other).full_name)
-                .unwrap_or_default(),
+            with: self.name_of(action.other_id),
             goal: action.goal_title.map(str::to_string),
             url: self.composing.page.session(action.coaching_session_id),
         }
+    }
+
+    /// The earlier `action` as the recipient reads it, its status in sentence case.
+    fn earlier_item(&self, action: &EarlierActionFacts) -> EarlierAction {
+        EarlierAction {
+            body: action.body.clone().unwrap_or_default(),
+            status: capitalized(&action.status.to_string().to_lowercase()),
+            due: session_when(action.due_by.naive_utc(), &self.recipient.timezone),
+            with: self.name_of(action.other_id),
+            url: self.composing.page.session(action.coaching_session_id),
+        }
+    }
+
+    /// The full name of other participant `id`.
+    fn name_of(&self, id: Id) -> String {
+        self.others
+            .get(&id)
+            .map(|other| Person::from(other).full_name)
+            .unwrap_or_default()
     }
 }
 

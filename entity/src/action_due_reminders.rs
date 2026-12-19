@@ -1,5 +1,5 @@
 //! `SeaORM` Entity for the action_due_reminders table.
-//! Per-(action, assignee) due reminder claim; at most one row per pair.
+//! Per-(action, assignee) record of the due day last reminded; at most one row per pair.
 
 use crate::Id;
 use sea_orm::entity::prelude::*;
@@ -13,12 +13,10 @@ pub struct Model {
     pub id: Id,
     pub action_id: Id,
     pub user_id: Id,
-    /// The `due_by` this reminder was sent for. The sweep claims pairs whose stored value
-    /// differs from the action's current `due_by`, so moving the date re-arms the reminder.
-    pub sent_for_due: DateTimeWithTimeZone,
-    /// Regenerated on every claim, so a delivery that outlasts a reclaim cannot confirm or
-    /// release the newer one.
-    pub claim_id: Id,
+    /// The day, in the assignee's zone, the reminder was sent for. The sweep reminds pairs
+    /// whose action now falls due on another day, so moving the date re-arms the reminder
+    /// and moving only the time does not.
+    pub sent_for_day: Date,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     #[serde(skip)]

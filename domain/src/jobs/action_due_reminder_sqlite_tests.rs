@@ -14,7 +14,8 @@ use crate::test_utils::sqlite::{
 };
 use crate::user_notification_settings::{upsert, Changes};
 use crate::{actions, coaching_relationships, coaching_sessions, users};
-use entity::actions_users;
+use entity::{actions_users, email_outbox};
+use sea_orm::EntityTrait;
 
 /// Enough to compose an email.
 fn composing() -> Config {
@@ -190,7 +191,7 @@ impl Seeded {
 /// kind, conversation, subject and text.
 async fn tick_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<(Id, String, String, String, String)> {
     let ctx = job_context_with(seeded.db.clone(), composing());
-    tick(&ctx, now).await.expect("the tick runs");
+    tick(&ctx, now, PAGE_SIZE).await.expect("the tick runs");
     emails(&seeded.db)
         .await
         .into_iter()
@@ -435,21 +436,58 @@ async fn each_assignee_of_a_shared_action_is_reminded_in_their_own_zone() {
 }
 
 #[tokio::test]
-async fn an_action_completed_after_its_claim_is_released_and_not_sent() {
+async fn moving_the_due_time_within_its_day_sends_nothing_more() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
         let action = seeded.due_monday("Draft the hiring plan").await;
-        let candidates = action_due_reminder::find_candidates(&seeded.db, opens().into(), 10)
+        tick_at(&seeded, opens()).await;
+
+        // Monday 23:59 in Chicago, still Monday.
+        seeded.move_due(action, utc(2026, 12, 22, 5, 59)).await;
+        let written = subjects_at(&seeded, opens() + TimeDelta::hours(1)).await;
+
+        assert_eq!(written, ["1 action due tomorrow"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn writing_the_same_reminders_twice_sends_one_email() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seeded.due_monday("Draft the hiring plan").await;
+        let ctx = job_context_with(seeded.db.clone(), composing());
+        let owed = find_owed(&seeded.db, opens(), PAGE_SIZE)
             .await
-            .expect("the candidates read");
-        let claims = action_due_reminder::claim(
-            &seeded.db,
-            candidates
-                .iter()
-                .map(|c| (c.action_id, c.user_id, c.due_by)),
-        )
-        .await
-        .expect("the claim is made");
+            .expect("the owed reminders read");
+        let due: Vec<&Candidate> = owed.iter().collect();
+
+        for _ in 0..2 {
+            write(
+                &ctx,
+                seeded.coachee_id,
+                due[0].organization_id,
+                &due,
+                opens(),
+            )
+            .await
+            .expect("the reminder writes");
+        }
+
+        assert_eq!(emails(&seeded.db).await.len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_action_completed_after_it_was_read_is_not_sent() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        let action = seeded.due_monday("Draft the hiring plan").await;
+        let ctx = job_context_with(seeded.db.clone(), composing());
+        let owed = find_owed(&seeded.db, opens(), PAGE_SIZE)
+            .await
+            .expect("the owed reminders read");
         actions::ActiveModel {
             id: Set(action),
             status: Set(Status::Completed),
@@ -459,16 +497,163 @@ async fn an_action_completed_after_its_claim_is_released_and_not_sent() {
         .await
         .expect("the action completes");
 
-        let ctx = job_context_with(seeded.db.clone(), composing());
-        let due: Vec<(Claim, &Candidate)> = claims.into_iter().zip(&candidates).collect();
-        let handled = settle(&ctx, seeded.coachee_id, candidates[0].organization_id, &due).await;
+        let due: Vec<&Candidate> = owed.iter().collect();
+        write(
+            &ctx,
+            seeded.coachee_id,
+            due[0].organization_id,
+            &due,
+            opens(),
+        )
+        .await
+        .expect("the reminder writes");
 
-        assert!(handled);
         assert!(emails(&seeded.db).await.is_empty());
-        assert!(action_due_reminder::lock(&seeded.db, &[due[0].0.claim_id])
+        assert!(entity::action_due_reminders::Entity::find()
+            .all(&seeded.db)
             .await
-            .expect("the claims read")
+            .expect("the records read")
             .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Due earlier on Monday, but created after the reminder time: never owed.
+        for body in ["One", "Two", "Three"] {
+            seeded
+                .action(
+                    body,
+                    utc(2026, 12, 21, 16, 0),
+                    Status::NotStarted,
+                    opens() + TimeDelta::minutes(1),
+                    &[seeded.coachee_id],
+                )
+                .await;
+        }
+        seeded.due_monday("Draft the hiring plan").await;
+        let ctx = job_context_with(seeded.db.clone(), composing());
+
+        tick(&ctx, opens() + TimeDelta::hours(1), 2)
+            .await
+            .expect("the tick runs");
+
+        let subjects: Vec<String> = emails(&seeded.db)
+            .await
+            .into_iter()
+            .map(|(_, email)| email.subject)
+            .collect();
+        assert_eq!(subjects, ["1 action due tomorrow"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_email_is_never_sent_once_the_due_day_begins() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seeded.due_monday("Draft the hiring plan").await;
+
+        tick_at(&seeded, opens()).await;
+
+        let rows = email_outbox::Entity::find()
+            .all(&seeded.db)
+            .await
+            .expect("the outbox reads");
+        let deadlines: Vec<_> = rows.into_iter().map(|row| row.deadline).collect();
+        assert_eq!(deadlines, [Some(closes().naive_utc())]);
+    })
+    .await;
+}
+
+/// Seeds Dee's actions from before the relationship's only past session, on 2026-12-10:
+/// one of each status due 2026-12-05, one on hold due after that session, and Cal's.
+async fn seed_earlier(seeded: &Seeded) {
+    let created = utc(2026, 11, 1, 12, 0);
+    let before = utc(2026, 12, 5, 18, 0);
+    for (body, status) in [
+        ("Still not started", Status::NotStarted),
+        ("Still in progress", Status::InProgress),
+        ("Still on hold", Status::OnHold),
+        ("Already completed", Status::Completed),
+        ("Decided against", Status::WontDo),
+    ] {
+        seeded
+            .action(body, before, status, created, &[seeded.coachee_id])
+            .await;
+    }
+    seeded
+        .action(
+            "Due since the session",
+            utc(2026, 12, 12, 18, 0),
+            Status::OnHold,
+            created,
+            &[seeded.coachee_id],
+        )
+        .await;
+    seeded
+        .action(
+            "Cal's own",
+            before,
+            Status::NotStarted,
+            created,
+            &[seeded.coach_id],
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn the_email_lists_the_assignees_actions_still_open_from_before_the_last_session() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seed_earlier(&seeded).await;
+        seeded.due_monday("Draft the hiring plan").await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        let earlier = text
+            .split_once("Still open from before your last session:")
+            .map(|(_, earlier)| earlier)
+            .unwrap_or_else(|| panic!("no earlier section: {text}"));
+        for (body, status) in [
+            ("Still not started", "Not started"),
+            ("Still in progress", "In progress"),
+            ("Still on hold", "On hold"),
+        ] {
+            assert!(
+                earlier.contains(&format!(
+                    "- {body}\n  {status} · Due Sat, Dec 5 · With Cal Coach"
+                )),
+                "{body}: {text}"
+            );
+        }
+        for absent in [
+            "Already completed",
+            "Decided against",
+            "Due since the session",
+            "Cal's own",
+        ] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn earlier_actions_alone_send_no_email() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        seed_earlier(&seeded).await;
+
+        let written = subjects_at(&seeded, opens()).await;
+
+        assert!(written.is_empty(), "{written:?}");
     })
     .await;
 }

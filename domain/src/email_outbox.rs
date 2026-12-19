@@ -4,7 +4,8 @@
 //! [`enqueue`]s it on the caller's
 //! transaction, so a committed change always owes its email and a rolled-back one owes
 //! none. An email carrying an expiring link is written with [`replace`] instead, under a
-//! deadline, replacing any older unsent one. The sweep in [`crate::jobs::email_outbox`]
+//! deadline, replacing any older unsent one; one that reads wrong after a known instant is
+//! written with [`enqueue_until`], under that deadline. The sweep in [`crate::jobs::email_outbox`]
 //! delivers each row through a [`Mailer`] under the row's own idempotency key, and
 //! [`settle`] decides what the [`Receipt`] leaves behind. See
 //! `docs/architecture/email_outbox.md`.
@@ -172,6 +173,26 @@ pub async fn enqueue(
     email_outbox::lock_conversations(txn, &rows).await?;
     email_outbox::insert(txn, rows, Utc::now().naive_utc()).await?;
     Ok(count)
+}
+
+/// Writes `envelope` to the outbox on `txn` as [`enqueue`] does, never to be sent at or
+/// after `deadline`, naive UTC.
+///
+/// For an email that reads wrong once a known instant has passed, such as a reminder that
+/// something is due tomorrow. Unlike [`replace`] it supersedes nothing: a later email in the
+/// conversation does not make this one useless.
+pub async fn enqueue_until(
+    txn: &DatabaseTransaction,
+    envelope: Envelope,
+    deadline: NaiveDateTime,
+) -> Result<(), Error> {
+    let row = New {
+        deadline: Some(deadline),
+        ..New::try_from(envelope)?
+    };
+    email_outbox::lock_conversations(txn, slice::from_ref(&row)).await?;
+    email_outbox::insert(txn, vec![row], Utc::now().naive_utc()).await?;
+    Ok(())
 }
 
 /// What a row an email replaced is failed with.

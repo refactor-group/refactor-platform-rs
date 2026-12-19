@@ -235,13 +235,12 @@ Table refactor_platform.user_notification_settings {
   updated_at timestamptz [not null, default: `now()`]
 }
 
-// The actions-due reminder sweep's claim, one row per (action, assignee).
+// The actions-due reminder sweep's record, one row per (action, assignee).
 Table refactor_platform.action_due_reminders {
   id uuid [primary key, not null, default: `gen_random_uuid()`]
   action_id uuid [not null, ref: > refactor_platform.actions.id, note: 'Deleted with the action']
   user_id uuid [not null, ref: > refactor_platform.users.id, note: 'The assignee reminded; deleted with the user']
-  sent_for_due timestamptz [not null, note: 'The due date the reminder was sent for; a moved due date re-arms it']
-  claim_id uuid [not null, default: `gen_random_uuid()`, note: 'Regenerated on every claim']
+  sent_for_day date [not null, note: 'The due day, in the assignee\'s zone, the reminder was sent for; moving the due date to another day re-arms it']
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
 

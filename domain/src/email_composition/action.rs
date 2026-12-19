@@ -51,6 +51,11 @@ pub struct ActionsDue {
     pub due: When,
     /// Never empty.
     pub items: Vec<DueAction>,
+    /// The recipient's actions still open from before their last session, oldest due first;
+    /// may be empty.
+    pub earlier: Vec<EarlierAction>,
+    /// How many more such actions there are than `earlier` lists.
+    pub earlier_more: u64,
     /// The recipient's actions page.
     pub url: String,
 }
@@ -64,6 +69,21 @@ pub struct DueAction {
     pub with: String,
     /// The title of the goal it serves, when it serves one.
     pub goal: Option<String>,
+    /// Its session's actions tab.
+    pub url: String,
+}
+
+/// One action still open from before the recipient's last session, as they read it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EarlierAction {
+    /// What the action says.
+    pub body: String,
+    /// Its status, for example `On hold`.
+    pub status: String,
+    /// When it was due, in the recipient's zone.
+    pub due: When,
+    /// The full name of the other participant in the action's relationship.
+    pub with: String,
     /// Its session's actions tab.
     pub url: String,
 }

@@ -9,6 +9,17 @@ You have {{ email.action_count() }} due tomorrow, {{ email.due.date }}.
   With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}
   {{ item.url }}
 {% endfor %}
+{%- if !email.earlier.is_empty() %}
+Still open from before your last session:
+{% for item in email.earlier %}
+- {{ item.body }}
+  {{ item.status }} · Due {{ item.due.day }} · With {{ item.with }}
+  {{ item.url }}
+{% endfor %}
+{%- if email.earlier_more > 0 %}
+And {{ email.earlier_more }} more in your actions.
+{% endif %}
+{%- endif %}
 View your actions:
 {{ email.url }}
 
