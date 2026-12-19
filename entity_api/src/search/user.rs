@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use sea_orm::entity::prelude::DateTimeWithTimeZone;
-use sea_orm::sea_query::{Expr, Query, SelectStatement, SimpleExpr};
+use sea_orm::sea_query::{Condition, Expr, Query, SelectStatement, SimpleExpr};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter, QuerySelect,
     QueryTrait,
@@ -65,7 +65,7 @@ impl super::Searcher for Searcher {
             .column(Column::DisplayName)
             .column(Column::CreatedAt)
             .column(Column::UpdatedAt)
-            .filter(q.every_term_starts_a_word(&[FULL_NAME, DISPLAY_NAME, EMAIL]))
+            .filter(matches(&q))
             .apply_if(searched, |s, orgs| {
                 s.filter(Column::Id.in_subquery(members_of(orgs)))
             });
@@ -106,6 +106,15 @@ impl super::Searcher for Searcher {
     }
 }
 
+/// Every term starts a word of a name or of the email before its `@`, or the
+/// email starts with the whole query: an address typed past its `@` is found,
+/// a domain alone is not.
+fn matches(q: &NameQuery) -> Condition {
+    Condition::any()
+        .add(q.every_term_starts_a_word(&[FULL_NAME, DISPLAY_NAME], Some(EMAIL)))
+        .add(q.whole_prefix_of_any(&[EMAIL]))
+}
+
 /// Exact name or email, then a name starting with the whole query, then every
 /// term starting a word of a name, then the rest (a term matched only the email).
 fn score(q: &NameQuery) -> SimpleExpr {
@@ -118,7 +127,7 @@ fn score(q: &NameQuery) -> SimpleExpr {
         Expr::val(WHOLE_PREFIX),
     )
     .case(
-        q.every_term_starts_a_word(&[FULL_NAME, DISPLAY_NAME]),
+        q.every_term_starts_a_word(&[FULL_NAME, DISPLAY_NAME], None),
         Expr::val(NAME_PREFIX),
     )
     .finally(Expr::val(OTHER_PREFIX))

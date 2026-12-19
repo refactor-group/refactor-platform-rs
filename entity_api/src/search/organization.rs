@@ -51,7 +51,7 @@ impl super::Searcher for Searcher {
             .column(Column::Slug)
             .column(Column::CreatedAt)
             .column(Column::UpdatedAt)
-            .filter(q.every_term_starts_a_word(&[NAME, SLUG]))
+            .filter(q.every_term_starts_a_word(&[NAME, SLUG], None))
             // Archiving is lifecycle, not authorization: archived ones are gone.
             .filter(Column::ArchivedAt.is_null())
             .apply_if(req.filters.organization_id, |s, org| {

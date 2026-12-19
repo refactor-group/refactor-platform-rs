@@ -384,6 +384,33 @@ async fn a_word_starts_after_a_hyphen_or_apostrophe_but_not_inside_an_email() {
 }
 
 #[tokio::test]
+async fn a_hyphenated_email_domain_starts_no_word_but_the_address_is_still_found() {
+    within_time_limit(async {
+        let db = sqlite::database().await;
+        let viewer = super_admin(&db).await;
+        let jane = person(&db, "Jane", "Doe", "jane@acme-corp.zzz").await;
+        let sean = person(&db, "Sean", "Roe", "sean-patrick@acme-corp.zzz").await;
+
+        let find = |q: &'static str| {
+            let (db, viewer) = (&db, &viewer);
+            async move { ids(&search_as(db, viewer, spec(q, vec![HitType::User], 25, None)).await) }
+        };
+
+        // The part of the domain after its hyphen starts no word.
+        assert_eq!(find("corp").await, Vec::<Id>::new());
+        assert_eq!(find("corp.zzz").await, Vec::<Id>::new());
+        // A hyphen before the `@` still does.
+        assert_eq!(find("patrick").await, vec![sean]);
+        // The address is found whole and as it is typed.
+        assert_eq!(find("jane@acme-corp.zzz").await, vec![jane]);
+        assert_eq!(find("jane@acme-c").await, vec![jane]);
+        assert_eq!(find("sean-patrick@acme-corp.zzz").await, vec![sean]);
+        assert_eq!(find("SEAN-PATRICK@ACME-CO").await, vec![sean]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_name_is_found_as_it_is_stored_whatever_the_databases_case_folding() {
     within_time_limit(async {
         let db = sqlite::database().await;

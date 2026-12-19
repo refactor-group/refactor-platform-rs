@@ -117,7 +117,7 @@ fn hyphens_and_apostrophes_split_terms_but_not_the_whole_query() {
 
 #[test]
 fn every_term_must_start_a_word_of_some_field() {
-    let rendered = sql(NameQuery::new("jane do").every_term_starts_a_word(&["a", "b"]));
+    let rendered = sql(NameQuery::new("jane do").every_term_starts_a_word(&["a", "b"], None));
     for term in ["jane", "do"] {
         for field in ["a", "b"] {
             // The field with each word break replaced by a space.
@@ -132,4 +132,20 @@ fn every_term_must_start_a_word_of_some_field() {
     }
     // Terms are AND-ed; fields within a term are OR-ed.
     assert!(rendered.contains(") AND ("), "{rendered}");
+}
+
+#[test]
+fn a_term_starts_a_word_of_an_email_only_before_its_at_sign() {
+    let rendered = sql(NameQuery::new("corp").every_term_starts_a_word(&["a"], Some("e")));
+    for pattern in [
+        "'corp%'",
+        "'%-corp%@%'",
+        "E'%\\'corp%@%'",
+        "'%\u{2019}corp%@%'",
+    ] {
+        let test = format!("LOWER(e) LIKE LOWER({pattern}) ESCAPE ('!')");
+        assert!(rendered.contains(&test), "{test} in {rendered}");
+    }
+    // The email's word breaks are never replaced, which would reach its domain.
+    assert!(!rendered.contains("REPLACE(LOWER(e)"), "{rendered}");
 }

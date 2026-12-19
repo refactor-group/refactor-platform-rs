@@ -476,7 +476,9 @@ EXPLAIN SELECT id FROM refactor_platform.transcript_segments
 People and organizations are matched by name prefix (`LOWER(field) LIKE LOWER('term%')`), not
 full text: each word of `q` must start a word of the full name, display name or email
 (for organizations, the name or slug). A word starts after a space, hyphen or apostrophe,
-but not after `.` or `@`, so an email's domain never matches. `or` between words separates
+but not after `.` or `@`, and in an email only before the `@`, so an email's domain never
+matches (`corp` does not find `jane@acme-corp.com`). An email that starts with the whole
+query also matches, so an address typed past its `@` is found. `or` between words separates
 alternatives and a `-word` exclusion is ignored. They score by tier, which normally lists them above
 content (a one-word query ranks content at about `0.1` at most; text repeating every word
 of a longer query many times can score higher than the prefix tiers):

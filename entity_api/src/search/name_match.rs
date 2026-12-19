@@ -17,8 +17,8 @@ pub(crate) const OTHER_PREFIX: f32 = 0.85;
 const ESCAPE: char = '!';
 
 /// Characters that start a new word besides a space, so `jones` finds
-/// Smith-Jones and `brien` finds O'Brien. Not `.` or `@`: an email's domain
-/// would then match (`co` finding every `.com` address).
+/// Smith-Jones and `brien` finds O'Brien. Not `.` or `@`, and in an email only
+/// before the `@`: its domain would then match (`co` finding every `.com`).
 const WORD_BREAKS: [char; 3] = ['-', '\'', '\u{2019}'];
 
 /// The query compiled for prefix matching. Of the full-text syntax, `or`
@@ -92,24 +92,33 @@ impl NameQuery {
     pub(crate) fn whole_prefix_of_any(&self, fields: &[&'static str]) -> Condition {
         self.some_alternative(|alternative| {
             any(fields, |field| {
-                starts_with(lower(field), "", &alternative.whole).into_condition()
+                starts_with(lower(field), "", &alternative.whole, "").into_condition()
             })
         })
     }
 
     /// Every term of an alternative starts a word of some field: `jane do`
-    /// finds Jane Doe, `corp` Acme Corporation, and `jones` Smith-Jones.
-    pub(crate) fn every_term_starts_a_word(&self, fields: &[&'static str]) -> Condition {
+    /// finds Jane Doe, `corp` Acme Corporation, and `jones` Smith-Jones. A
+    /// term may instead start a word of `email` before its `@`.
+    pub(crate) fn every_term_starts_a_word(
+        &self,
+        fields: &[&'static str],
+        email: Option<&'static str>,
+    ) -> Condition {
         self.some_alternative(|alternative| {
             alternative
                 .terms
                 .iter()
                 .fold(Condition::all(), |all, term| {
-                    all.add(any(fields, |field| {
+                    let named = any(fields, |field| {
                         Condition::any()
-                            .add(starts_with(words(field), "", term))
-                            .add(starts_with(words(field), "% ", term))
-                    }))
+                            .add(starts_with(words(field), "", term, ""))
+                            .add(starts_with(words(field), "% ", term, ""))
+                    });
+                    all.add(match email {
+                        Some(email) => named.add(starts_a_local_word(email, term)),
+                        None => named,
+                    })
                 })
         })
     }
@@ -142,9 +151,25 @@ fn words(field: &'static str) -> SimpleExpr {
     })
 }
 
-/// `<text> LIKE LOWER('<lead><term>%')`, with the term's own wildcards escaped
-/// so `50%` or `a_b` match literally.
-fn starts_with(text: SimpleExpr, lead: &str, term: &str) -> SimpleExpr {
+/// `term` starts `email` or follows a [`WORD_BREAKS`] character before its
+/// `@`: `patrick` finds `sean-patrick@acme-corp.com`, `corp` does not.
+fn starts_a_local_word(email: &'static str, term: &str) -> Condition {
+    WORD_BREAKS.iter().fold(
+        Condition::any().add(starts_with(lower(email), "", term, "")),
+        |some, word_break| {
+            some.add(starts_with(
+                lower(email),
+                &format!("%{word_break}"),
+                term,
+                "@%",
+            ))
+        },
+    )
+}
+
+/// `<text> LIKE LOWER('<lead><term>%<tail>')`, with the term's own wildcards
+/// escaped so `50%` or `a_b` match literally.
+fn starts_with(text: SimpleExpr, lead: &str, term: &str, tail: &str) -> SimpleExpr {
     let escaped: String = term
         .chars()
         .flat_map(|c| match c {
@@ -154,7 +179,7 @@ fn starts_with(text: SimpleExpr, lead: &str, term: &str) -> SimpleExpr {
         .collect();
     // Built from operators rather than a SQL template: a template's
     // placeholders (`$1` or `?`) differ by backend.
-    let pattern = Expr::expr(Func::lower(Expr::val(format!("{lead}{escaped}%"))))
+    let pattern = Expr::expr(Func::lower(Expr::val(format!("{lead}{escaped}%{tail}"))))
         .binary(BinOper::Escape, Expr::cust(format!("'{ESCAPE}'")));
     text.binary(BinOper::Like, pattern)
 }
