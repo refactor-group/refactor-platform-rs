@@ -1427,6 +1427,18 @@ pub(crate) struct EarlierActions {
     pub(crate) more: u64,
 }
 
+/// One other person's actions due tomorrow, as an actions-due email gathers them.
+struct PersonActions {
+    /// The kind of the first action's relationship.
+    first_kind: Kind,
+    /// The earliest next session across their relationships, with its relationship's kind.
+    next: Option<(NaiveDateTime, Kind)>,
+    /// The latest due date among the actions.
+    last_due: NaiveDateTime,
+    /// The actions, in order.
+    items: Vec<DueAction>,
+}
+
 /// What one recipient's actions-due email in one organization names, loaded before the
 /// transaction that writes it.
 pub(crate) struct ActionsDueNotice {
@@ -1498,35 +1510,39 @@ impl ActionsDueNotice {
         let Some((first, _)) = actions.first() else {
             return Ok(());
         };
-        // Per other person: the first action's kind, the earliest next session across their
-        // relationships with its kind, and the actions in order.
         let by_person = actions.iter().fold(
-            HashMap::<Id, (Kind, Option<(NaiveDateTime, Kind)>, Vec<DueAction>)>::new(),
+            HashMap::<Id, PersonActions>::new(),
             |mut groups, (action, other_id)| {
-                let (_, next, items) = groups
-                    .entry(*other_id)
-                    .or_insert_with(|| (action.kind, None, Vec::new()));
+                let group = groups.entry(*other_id).or_insert_with(|| PersonActions {
+                    first_kind: action.kind,
+                    next: None,
+                    last_due: action.due_by.naive_utc(),
+                    items: Vec::new(),
+                });
                 let this_next = self.next.get(&action.coaching_relationship_id);
-                *next = next
-                    .iter()
-                    .copied()
+                group.next = group
+                    .next
+                    .into_iter()
                     .chain(this_next.map(|date| (*date, action.kind)))
                     .min_by_key(|(date, _)| *date);
-                items.push(self.item(action));
+                group.last_due = group.last_due.max(action.due_by.naive_utc());
+                group.items.push(self.item(action));
                 groups
             },
         );
         let mut groups: Vec<(Option<NaiveDateTime>, DueGroup)> = by_person
             .into_iter()
-            .map(|(other_id, (first_kind, next, items))| {
-                let rules = next.map_or(first_kind, |(_, kind)| kind).rules();
+            .map(|(other_id, person)| {
+                // A next session before the last action falls due is not "before then".
+                let next = person.next.filter(|(date, _)| *date > person.last_due);
+                let rules = next.map_or(person.first_kind, |(_, kind)| kind).rules();
                 let next = next.map(|(date, _)| date);
                 let group = DueGroup {
                     with: self.name_of(other_id),
                     session_label: rules.session_label(),
                     session_label_plural: rules.session_label_plural(),
                     next: next.map(|date| session_when(date, &self.recipient.timezone)),
-                    items,
+                    items: person.items,
                 };
                 (next, group)
             })

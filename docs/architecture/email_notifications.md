@@ -126,7 +126,9 @@ person's relationships, in its relationship kind's session label (with none, the
 group's first action) and the recipient's zone ("Your next
 coaching session with A is Thursday, March 5 at 10:00 AM. Before then, 2 actions are due
 tomorrow, Wednesday, March 4."), or, with none scheduled, "2 actions are due tomorrow,
-Wednesday, March 4, from your coaching sessions with A." Both dates leave out the year
+Wednesday, March 4, from your coaching sessions with A."; a next session that starts
+before the group's last action falls due reads as none, since the actions are not due "before
+then". Both dates leave out the year
 unless it differs from the current one in the recipient's zone (`When::date_near`). Groups come soonest next session first, those with
 none last, then by name. Each action shows its goal and a link to its session's actions tab,
 and a button leads to `/actions`. The next sessions load in one grouped query
