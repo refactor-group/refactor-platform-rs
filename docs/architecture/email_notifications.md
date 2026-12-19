@@ -115,8 +115,10 @@ The owed pairs are grouped into one email per assignee and organization (`Action
 most 100 emails a tick, each with all of its actions, the rest waiting for the next tick.
 The subject names the other people: "2 actions due tomorrow from your session with A",
 "from your sessions with A and B", or "with A, B and N others". Headed "Actions due", the
-body groups the actions by relationship. Each group opens with the relationship's next
-session after now, in the kind's own session label and the recipient's zone ("Your next
+body groups the actions by the other person, once each even when they share two
+relationships. Each group opens with the earliest next session after now across that
+person's relationships, in its relationship kind's session label (with none, the label of the
+group's first action) and the recipient's zone ("Your next
 coaching session with A is Thursday, March 5 at 10:00 AM. Before then, 2 actions are due
 tomorrow, Wednesday, March 4."), or, with none scheduled, "2 actions are due tomorrow,
 Wednesday, March 4, from your coaching sessions with A." Both dates leave out the year

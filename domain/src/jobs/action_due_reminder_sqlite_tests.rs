@@ -794,6 +794,44 @@ async fn the_next_session_is_each_relationships_earliest_one_after_now() {
 }
 
 #[tokio::test]
+async fn actions_with_one_person_across_two_relationships_form_one_group() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Dee coaching Cal: a second relationship between the same two people.
+        let (coach, coachee) = (seeded.coachee_id, seeded.coach_id);
+        let other = seed_relationship(&seeded.db, seeded.organization_id, coach, coachee).await;
+        let at = |day| utc(2026, 12, day, 16, 0).naive_utc();
+        seed_session(&seeded.db, seeded.relationship_id, None, at(29)).await;
+        let other_session = seed_session(&seeded.db, other, None, at(22)).await;
+        seeded.due_monday("Draft the hiring plan").await;
+        let in_other = Due {
+            session_id: Some(other_session),
+            ..seeded.dees()
+        };
+        seeded.action("Send the interview rubric", in_other).await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., subject, text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        assert_eq!(
+            subject,
+            "2 actions due tomorrow from your session with Cal Coach"
+        );
+        assert_eq!(text.matches("with Cal Coach is").count(), 1, "{text}");
+        assert!(
+            text.contains(
+                "Your next coaching session with Cal Coach is Tuesday, December 22 at 10:00 AM. \
+                 Before then, 2 actions are due tomorrow, Monday, December 21."
+            ),
+            "{text}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn each_group_opens_with_its_relationships_next_session() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;

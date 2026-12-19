@@ -1498,22 +1498,29 @@ impl ActionsDueNotice {
         let Some((first, _)) = actions.first() else {
             return Ok(());
         };
-        let by_relationship = actions.iter().fold(
-            HashMap::<Id, (Id, Kind, Vec<DueAction>)>::new(),
+        // Per other person: the first action's kind, the earliest next session across their
+        // relationships with its kind, and the actions in order.
+        let by_person = actions.iter().fold(
+            HashMap::<Id, (Kind, Option<(NaiveDateTime, Kind)>, Vec<DueAction>)>::new(),
             |mut groups, (action, other_id)| {
-                groups
-                    .entry(action.coaching_relationship_id)
-                    .or_insert_with(|| (*other_id, action.kind, Vec::new()))
-                    .2
-                    .push(self.item(action));
+                let (_, next, items) = groups
+                    .entry(*other_id)
+                    .or_insert_with(|| (action.kind, None, Vec::new()));
+                let this_next = self.next.get(&action.coaching_relationship_id);
+                *next = next
+                    .iter()
+                    .copied()
+                    .chain(this_next.map(|date| (*date, action.kind)))
+                    .min_by_key(|(date, _)| *date);
+                items.push(self.item(action));
                 groups
             },
         );
-        let mut groups: Vec<(Option<NaiveDateTime>, DueGroup)> = by_relationship
+        let mut groups: Vec<(Option<NaiveDateTime>, DueGroup)> = by_person
             .into_iter()
-            .map(|(relationship_id, (other_id, kind, items))| {
-                let next = self.next.get(&relationship_id).copied();
-                let rules = kind.rules();
+            .map(|(other_id, (first_kind, next, items))| {
+                let rules = next.map_or(first_kind, |(_, kind)| kind).rules();
+                let next = next.map(|(date, _)| date);
                 let group = DueGroup {
                     with: self.name_of(other_id),
                     session_label: rules.session_label(),
