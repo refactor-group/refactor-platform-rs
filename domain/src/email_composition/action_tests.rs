@@ -245,3 +245,16 @@ fn the_html_intro_bolds_how_many_are_due_in_both_forms() {
         "{html}"
     );
 }
+
+#[test]
+fn an_older_action_from_another_year_shows_its_year() {
+    let mut email = actions_due_with_earlier();
+    email.earlier[0].items[0].due = when("Monday, December 22, 2025", "Mon, Dec 22", "5:00 PM");
+
+    let (html, text) = bodies(&email);
+
+    for body in [&html, &text] {
+        assert!(body.contains("Due Mon, Dec 22, 2025 ·"), "{body}");
+        assert!(body.contains("Due Tue, Feb 24 ·"), "{body}");
+    }
+}

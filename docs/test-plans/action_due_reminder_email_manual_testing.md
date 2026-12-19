@@ -412,7 +412,7 @@ Seed and assign `Draft the hiring plan` due `:'tomorrow'` to the coachee. Run
   below it `Still open from before your last session:` and then the sections `In progress`
   (`Old in progress`), `Not started` (`Old not started`) and `On hold` (`Old on hold`), in that
   order, plus any seed actions from the query above under their status, each section oldest
-  due first; each item shows `Due <Mon D>` as Chicago reads it and `With <coach>`, with no
+  due first; each item shows `Due <Mon D>` as Chicago reads it (`Due <Mon D>, YYYY` when from another year) and `With <coach>`, with no
   status of its own, and links to its session's actions tab.
 - **Expect** `Old completed`, `Old won't do`, `Old but the coach's` and `Due since the
   session` absent.

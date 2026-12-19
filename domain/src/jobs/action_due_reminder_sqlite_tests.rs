@@ -941,6 +941,36 @@ async fn each_group_opens_with_its_relationships_next_session() {
 }
 
 #[tokio::test]
+async fn a_next_session_at_the_due_time_is_named() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Monday 17:00 in Chicago, when the action falls due, as an accepted suggestion sets it.
+        seed_session(
+            &seeded.db,
+            seeded.relationship_id,
+            None,
+            due_monday().naive_utc(),
+        )
+        .await;
+        seeded.due_monday("Draft the hiring plan").await;
+
+        let written = tick_at(&seeded, opens()).await;
+
+        let [(.., text)] = written.as_slice() else {
+            panic!("one email, not {written:?}");
+        };
+        assert!(
+            text.contains(
+                "Your next coaching session with Cal Coach is Monday, December 21 at 5:00 PM. \
+                 Before then, 1 action is due tomorrow, Monday, December 21."
+            ),
+            "{text}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_next_session_before_the_last_due_time_is_not_named() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;

@@ -6,6 +6,7 @@
 //! layout, inlines the stylesheet and addresses the result from [`Brand`]. See
 //! `docs/architecture/email_composition.md`.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD;
@@ -151,6 +152,16 @@ impl When {
             &self.date_without_year
         } else {
             &self.date
+        }
+    }
+
+    /// [`When::day`], adding the year when it is not `this_year`: `Mon, Dec 22`, but
+    /// `Mon, Dec 22, 2025` in 2026.
+    pub fn day_near(&self, this_year: i32) -> Cow<'_, str> {
+        if self.year == this_year {
+            Cow::Borrowed(&self.day)
+        } else {
+            Cow::Owned(format!("{}, {}", self.day, self.year))
         }
     }
 }

@@ -20,7 +20,7 @@
 <p><strong>{{ section.heading }}</strong></p>
 {% for item in section.items -%}
 {% call m::suggestion(item.body, loop.last, item.url) -%}
-<p class="suggestion-meta">Due {{ item.due.day }} · With {{ item.with }}</p>
+<p class="suggestion-meta">Due {{ email.near_day(item.due) }} · With {{ item.with }}</p>
 {%- endcall %}
 {% endfor -%}
 {% if section.more > 0 -%}

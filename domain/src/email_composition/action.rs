@@ -1,5 +1,7 @@
 //! The emails telling an assignee about their actions: one assigned, and those due tomorrow.
 
+use std::borrow::Cow;
+
 use super::{templates, Actor, Email, Parties, Person, When};
 
 /// An action was assigned to the recipient. The assigner is the recipient or the session's
@@ -127,6 +129,11 @@ impl ActionsDue {
     /// `when`'s full date, with its year only when that is not this year.
     pub fn near<'a>(&self, when: &'a When) -> &'a str {
         when.date_near(self.this_year)
+    }
+
+    /// `when`'s short date, with its year only when that is not this year.
+    pub fn near_day<'a>(&self, when: &'a When) -> Cow<'a, str> {
+        when.day_near(self.this_year)
     }
 }
 

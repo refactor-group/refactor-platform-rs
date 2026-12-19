@@ -130,7 +130,8 @@ group's first action) and the recipient's zone ("Your next
 coaching session with A is Thursday, March 5 at 10:00 AM. Before then, 2 actions are due
 tomorrow, Wednesday, March 4."), or, with none scheduled, "2 actions are due tomorrow,
 Wednesday, March 4, from your coaching sessions with A."; a next session that starts
-before the group's last action falls due reads as none, since the actions are not due "before
+strictly before the group's last action falls due reads as none (one starting exactly then,
+as an accepted suggestion's due date is, still counts), since the actions are not due "before
 then". Both dates leave out the year
 unless it differs from the current one in the recipient's zone (`When::date_near`). Groups come soonest next session first, those with
 none last, then by name. Each action shows its goal and a link to its session's actions tab,
@@ -139,7 +140,8 @@ and a button leads to `/actions`. The next sessions load in one grouped query
 from before your last session": the assignee's own actions in the same relationships that
 are not started, in progress or on hold and were due before each relationship's most recent
 past session, in one section per status that has any ("In progress", "Not started", "On
-hold", in that order), each oldest due first with its due day and the other participant, at
+hold", in that order), each oldest due first with its short due day (with its year when not the current one,
+`When::day_near`) and the other participant, at
 most 5 a section with "And N more in your actions." counting that section's rest. They are
 read in one query for the relationships' last sessions and one for their actions, which ranks
 and counts them per status in a window (`action_due_reminder::find_earlier_open`). A

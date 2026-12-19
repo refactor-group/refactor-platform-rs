@@ -1533,8 +1533,9 @@ impl ActionsDueNotice {
         let mut groups: Vec<(Option<NaiveDateTime>, DueGroup)> = by_person
             .into_iter()
             .map(|(other_id, person)| {
-                // A next session before the last action falls due is not "before then".
-                let next = person.next.filter(|(date, _)| *date > person.last_due);
+                // A next session strictly before the last action falls due is not "before
+                // then"; one at that time is, as an action due at the session's start.
+                let next = person.next.filter(|(date, _)| *date >= person.last_due);
                 let rules = next.map_or(person.first_kind, |(_, kind)| kind).rules();
                 let next = next.map(|(date, _)| date);
                 let group = DueGroup {

@@ -19,7 +19,7 @@ Still open from before your last session:
 {{ section.heading }}:
 {% for item in section.items %}
 - {{ item.body }}
-  Due {{ item.due.day }} · With {{ item.with }}
+  Due {{ email.near_day(item.due) }} · With {{ item.with }}
   {{ item.url }}
 {% endfor %}
 {%- if section.more > 0 %}
