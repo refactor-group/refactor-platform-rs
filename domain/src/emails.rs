@@ -1081,6 +1081,25 @@ pub(crate) struct SessionNotice {
 }
 
 /// Writes `envelopes` to the outbox on `txn`; returns who they address.
+/// Writes `email` to `recipient_id` alone, in their own conversation, on `txn`, never to be sent
+/// at or after `deadline`. Fails when it does not render.
+async fn write_one<E: Email>(
+    txn: &DatabaseTransaction,
+    brand: &Brand,
+    email: &E,
+    recipient_id: Id,
+    deadline: Option<NaiveDateTime>,
+) -> Result<(), Error> {
+    let envelope = Envelope {
+        kind: E::KIND,
+        subject: Subject::User(recipient_id),
+        recipient_id,
+        email: compose(email, brand)?,
+        deadline,
+    };
+    write(txn, vec![envelope]).await.map(|_| ())
+}
+
 async fn write(txn: &DatabaseTransaction, envelopes: Vec<Envelope>) -> Result<Vec<Id>, Error> {
     let recipients = envelopes.iter().map(|e| e.recipient_id).collect();
     email_outbox::enqueue(txn, envelopes).await?;
@@ -1571,14 +1590,14 @@ impl ActionsDueNotice {
                 .collect(),
             url: self.actions_url.clone(),
         };
-        let envelope = Envelope {
-            kind: ActionsDue::KIND,
-            subject: Subject::User(self.recipient.id),
-            recipient_id: self.recipient.id,
-            email: compose(&email, &self.composing.brand)?,
-            deadline: Some(deadline.naive_utc()),
-        };
-        write(txn, vec![envelope]).await.map(|_| ())
+        write_one(
+            txn,
+            &self.composing.brand,
+            &email,
+            self.recipient.id,
+            Some(deadline.naive_utc()),
+        )
+        .await
     }
 
     /// `action` as the recipient reads it.
@@ -1910,14 +1929,7 @@ impl ReminderNotice {
         let (duration, url) = self.composing.length_and_link(session);
         let reminder = SessionCopy::of(to.copy(&self.parties.organization, Vec::new()), session)
             .reminder(session, duration, url);
-        let envelope = Envelope {
-            kind: SessionReminder::KIND,
-            subject: Subject::User(to.user.id),
-            recipient_id: to.user.id,
-            email: compose(&reminder, &self.composing.brand)?,
-            deadline: None,
-        };
-        write(txn, vec![envelope]).await.map(|_| ())
+        write_one(txn, &self.composing.brand, &reminder, to.user.id, None).await
     }
 }
 

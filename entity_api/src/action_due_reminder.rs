@@ -219,19 +219,7 @@ pub async fn record(
     db: &impl ConnectionTrait,
     reminded: impl IntoIterator<Item = (Id, Id, NaiveDate, DateTimeWithTimeZone)>,
 ) -> Result<Vec<Id>, Error> {
-    let now: DateTimeWithTimeZone = Utc::now().into();
-    let rows = reminded
-        .into_iter()
-        .map(|(action_id, user_id, day, due_by)| ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(action_id),
-            user_id: Set(user_id),
-            sent_for_day: Set(day),
-            due_by: Set(due_by),
-            created_at: Set(now),
-            updated_at: Set(now),
-        });
-    Ok(Entity::insert_many(rows)
+    Ok(Entity::insert_many(rows(reminded))
         .on_conflict(
             OnConflict::columns([Column::ActionId, Column::UserId])
                 .update_columns([Column::SentForDay, Column::DueBy, Column::UpdatedAt])
@@ -260,19 +248,7 @@ pub async fn restamp(
     db: &impl ConnectionTrait,
     moved: impl IntoIterator<Item = (Id, Id, NaiveDate, DateTimeWithTimeZone)>,
 ) -> Result<(), Error> {
-    let now: DateTimeWithTimeZone = Utc::now().into();
-    let rows: Vec<ActiveModel> = moved
-        .into_iter()
-        .map(|(action_id, user_id, day, due_by)| ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(action_id),
-            user_id: Set(user_id),
-            sent_for_day: Set(day),
-            due_by: Set(due_by),
-            created_at: Set(now),
-            updated_at: Set(now),
-        })
-        .collect();
+    let rows: Vec<ActiveModel> = rows(moved).collect();
     if rows.is_empty() {
         return Ok(());
     }
@@ -289,6 +265,24 @@ pub async fn restamp(
         .exec_without_returning(db)
         .await?;
     Ok(())
+}
+
+/// A record row for each `(action_id, user_id, day, due_by)`, written now.
+fn rows(
+    pairs: impl IntoIterator<Item = (Id, Id, NaiveDate, DateTimeWithTimeZone)>,
+) -> impl Iterator<Item = ActiveModel> {
+    let now: DateTimeWithTimeZone = Utc::now().into();
+    pairs
+        .into_iter()
+        .map(move |(action_id, user_id, day, due_by)| ActiveModel {
+            id: Set(Id::new_v4()),
+            action_id: Set(action_id),
+            user_id: Set(user_id),
+            sent_for_day: Set(day),
+            due_by: Set(due_by),
+            created_at: Set(now),
+            updated_at: Set(now),
+        })
 }
 
 /// Each of `action_ids` still open and assigned to `user_id`, who is still in its

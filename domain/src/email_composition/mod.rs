@@ -7,6 +7,7 @@
 //! `docs/architecture/email_composition.md`.
 
 use std::borrow::Cow;
+use std::fmt::Display;
 use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD;
@@ -126,6 +127,15 @@ impl From<&users::Model> for Person {
             full_name: user.full_name().into_owned(),
             email: user.email.clone(),
         }
+    }
+}
+
+/// `count` of `noun` as the copy says it: `1 action`, `3 actions`.
+pub(crate) fn count_of<T: Copy + Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
+    if count == T::from(1) {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
     }
 }
 

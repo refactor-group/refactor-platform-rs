@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{templates, Actor, Email, Parties, Person, When};
+use super::{count_of, templates, Actor, Email, Parties, Person, When};
 
 /// An action was assigned to the recipient. The assigner is the recipient or the session's
 /// other participant.
@@ -139,10 +139,7 @@ impl ActionsDue {
 
 /// `count` actions as the copy says it: "1 action", "3 actions".
 fn actions(count: usize) -> String {
-    match count {
-        1 => "1 action".to_string(),
-        count => format!("{count} actions"),
-    }
+    count_of(count, "action")
 }
 
 /// Whose sessions the actions come from, as the subject says it: "session with A",
@@ -152,10 +149,7 @@ fn sessions_with(names: &[&str]) -> String {
         [one] => format!("session with {one}"),
         [first, second] => format!("sessions with {first} and {second}"),
         [first, second, rest @ ..] => {
-            let others = match rest.len() {
-                1 => "1 other".to_string(),
-                count => format!("{count} others"),
-            };
+            let others = count_of(rest.len(), "other");
             format!("sessions with {first}, {second} and {others}")
         }
         [] => "sessions".to_string(),
