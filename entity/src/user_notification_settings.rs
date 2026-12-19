@@ -17,6 +17,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub user_id: Id,
     pub suggested_actions_email_enabled: bool,
+    pub action_due_reminder_email_enabled: bool,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     #[serde(skip)]
@@ -41,6 +42,7 @@ impl Model {
         Self {
             user_id,
             suggested_actions_email_enabled: true,
+            action_due_reminder_email_enabled: true,
             created_at: now,
             updated_at: now,
         }

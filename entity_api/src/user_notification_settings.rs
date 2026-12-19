@@ -16,14 +16,18 @@ pub use entity::user_notification_settings::Model;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub suggested_actions_email_enabled: Option<bool>,
+    pub action_due_reminder_email_enabled: Option<bool>,
 }
 
 impl Changes {
     /// The columns this change writes, one per supplied setting.
     fn columns(&self) -> Vec<Column> {
-        [self
-            .suggested_actions_email_enabled
-            .map(|_| Column::SuggestedActionsEmailEnabled)]
+        [
+            self.suggested_actions_email_enabled
+                .map(|_| Column::SuggestedActionsEmailEnabled),
+            self.action_due_reminder_email_enabled
+                .map(|_| Column::ActionDueReminderEmailEnabled),
+        ]
         .into_iter()
         .flatten()
         .collect()
@@ -97,6 +101,9 @@ pub async fn upsert(
         suggested_actions_email_enabled: Set(changes
             .suggested_actions_email_enabled
             .unwrap_or(defaults.suggested_actions_email_enabled)),
+        action_due_reminder_email_enabled: Set(changes
+            .action_due_reminder_email_enabled
+            .unwrap_or(defaults.action_due_reminder_email_enabled)),
         created_at: Set(defaults.created_at),
         updated_at: Set(defaults.updated_at),
     };

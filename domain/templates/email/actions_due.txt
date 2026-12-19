@@ -1,0 +1,17 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Actions due tomorrow{% endblock %}
+
+{% block content -%}
+You have {{ email.action_count() }} due tomorrow, {{ email.due.date }}.
+{% for item in email.items %}
+- {{ item.body }}
+  With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}
+  {{ item.url }}
+{% endfor %}
+View your actions:
+{{ email.url }}
+
+You can turn these emails off in Notification settings:
+{{ brand.notification_settings_url }}
+{%- endblock %}

@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, the session reminder by the reminder sweep in the transaction that keeps its claim, the suggested actions email by the transcript analysis effects job in the transaction that claims the session's one email, and a resent session or series invite in the transaction that bumps its `SEQUENCE`. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, the session reminder by the reminder sweep in the transaction that keeps its claim, the actions-due reminder by its sweep in the transaction that keeps its claims, the suggested actions email by the transcript analysis effects job in the transaction that claims the session's one email, and a resent session or series invite in the transaction that bumps its `SEQUENCE`. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -12,10 +12,11 @@ Transactional emails are sent via [Resend](https://resend.com/). Every email is 
 | Session Reminder | Periodic sweep, 24h before the session starts | Coachee; both colleagues |
 | Session Rescheduled | Periodic sweep, once a single session's edited schedule settles | Coach + coachee |
 | Action Assigned | Action created, suggestion accepted, or assignees added | Each new assignee |
+| Actions Due | Periodic sweep, from the start of the assignee's working hours the day before their open actions are due | Each assignee, one email per organization listing every action due that day, with `action_due_reminder_email_enabled` on (the default) |
 | Added to Organization | An admin grants an existing user a role in an organization | The attached user, unless they added themselves |
 | Suggested Actions | A session's first transcript scan that suggests at least one action, once per session ever | Coach + coachee, each with `suggested_actions_email_enabled` on (the default) |
 
-Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments, suggested actions) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
+Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments, actions due, suggested actions) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
 ## How Emails Are Written
 
@@ -31,6 +32,7 @@ A failed read or render costs only the email; a failed outbox write fails the ch
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Suggested actions**: Written by the `transcript-analysis-effects` job in the transaction that claims the session's one email ever (see [Transcript suggestions](transcript_suggestions.md#effects)). The setting is `suggested_actions_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read or write rolls back and is retried with backoff; a failed render costs only that copy.
+- **Actions due**: Written by the `action-due-reminder` sweep; see [Actions Due Reminders](#actions-due-reminders). The setting is `action_due_reminder_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read, render or write releases the email's claims to retry next tick.
 - **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many active organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the organizations read and the outbox write, both on the grant's transaction, can fail the grant.
 - **Welcome**: Written in the transaction that creates the member, after the user, relationship and audit writes, together with their setup link: the email is written with `email_outbox::replace` in the user's `setup` token conversation with the token's expiry as its deadline, so it is never sent after the link expires, then the link's token is stored (ending any older setup link). The email is rendered before the audit writes, so the audit lock is never held while it renders. Everything it names (the admin, the organization, the new user and their relationship's kind) is passed in. It names the admin and the organization, lists three first steps, and calls sessions by the invitee's relationship kind (`coaching session`, else `session` when they have none or both kinds). A stack that cannot compose, a link lifetime out of range, or a failed render skips both the link and the email and the member is still created; only the token and outbox writes can fail the create. Resending the invite issues a new link and writes a new email in one transaction, which fails any older welcome email not yet sent; there any failure fails the request, including a stack with no email provider, which is refused before anything is written.
 - **Password reset**: Written by the reset request's background task, after the response has gone out (see [Password reset](password_reset.md)), so nothing about it reaches the caller. The email is composed around a new reset link, then written with `email_outbox::replace` in the user's `password_reset` token conversation with the token's expiry as its deadline, and the token is stored, in one transaction; an older reset email not yet sent fails as superseded and the older link ends. An unknown address writes nothing. A stack that cannot compose, a link lifetime out of range, a failed render or a failed write is logged at WARN and writes neither the email nor the token; a provider failure shows on the outbox row.
@@ -88,6 +90,30 @@ may have been written. The outbox owns delivery and its retries.
 The sweep is scheduled only when emails can be composed (`FRONTEND_BASE_URL` is set) and
 the lead time is valid; otherwise it logs one warning at startup naming the setting and is
 not scheduled.
+
+## Actions Due Reminders
+
+Written by a periodic sweep (`domain::jobs::action_due_reminder`, every 15 minutes, first run
+at startup). An open action (`not_started` or `in_progress`) due on day D, read in its
+assignee's zone, is reminded from the start of the assignee's working hours on D-1 until D
+begins. A start that a clock change skips opens at the first time after the gap; one it
+repeats opens at its first occurrence. Each assignee of a shared action is reminded in their
+own zone. Nothing is reminded once its due day has begun, nor an action created after its
+reminder time, nor one with no assignee.
+
+Each tick reads the open actions due in the next 48 hours, keeps those whose reminder is
+owed now for assignees still in the action's organization with the email on, and claims each
+(action, assignee) pair in `action_due_reminders` with an upsert keyed by the pair. The claim
+holds the due date it was sent for, so moving an action's due date re-arms its reminder.
+
+The claims are grouped into one email per assignee and organization (`ActionsDue`), listing
+each action with the other participant's name, its goal, and a link to its session's actions
+tab, plus a button to `/actions`. Each email is settled in its own transaction: what it names
+loads first, on the pool; the transaction then locks its claims, rereads the actions, writes
+the email in the assignee's own conversation for those still open, assigned and due as
+claimed, and releases the rest so a later tick decides them afresh. A failed read, render or
+write releases all of the email's claims. Not scheduled, with one startup warning, when
+`FRONTEND_BASE_URL` is unset.
 
 ## Calendar invite descriptions
 

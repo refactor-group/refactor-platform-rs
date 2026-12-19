@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::future::Future;
 
@@ -20,7 +21,7 @@ use crate::{
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
-        action::ActionAssigned,
+        action::{ActionAssigned, ActionsDue, DueAction},
         calendar_attachments, compose,
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
@@ -1016,6 +1017,9 @@ const ACTION_PAGE_PATH: &str = "/coaching-sessions/{session_id}?tab=actions";
 const SUGGESTIONS_PAGE_PATH: &str =
     "/coaching-sessions/{session_id}?tab=actions&review=suggestions";
 
+/// Where an actions-due email's button opens: the recipient's actions.
+const ACTIONS_PATH: &str = "/actions";
+
 /// Where an added-to-organization email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
 
@@ -1406,6 +1410,98 @@ pub(crate) struct SuggestedAction {
     pub(crate) due: NaiveDateTime,
     /// What the existing action it may repeat says.
     pub(crate) duplicate_of: Option<String>,
+}
+
+/// One action an actions-due email lists, as the sweep read it.
+pub(crate) struct DueActionFacts<'a> {
+    pub(crate) body: Option<&'a str>,
+    pub(crate) goal_title: Option<&'a str>,
+    pub(crate) due_by: DateTime<Utc>,
+    pub(crate) coaching_session_id: Id,
+    /// The participant of its relationship who is not the recipient, or the recipient when
+    /// they hold both seats.
+    pub(crate) other_id: Id,
+}
+
+/// What one recipient's actions-due email in one organization names, loaded before the
+/// transaction that writes it.
+pub(crate) struct ActionsDueNotice {
+    composing: Composing,
+    actions_url: String,
+    recipient: users::Model,
+    organization_name: String,
+    /// The other participants the email names, by id.
+    others: HashMap<Id, users::Model>,
+}
+
+impl ActionsDueNotice {
+    /// Loads what `recipient_id`'s actions-due email in `organization_id` names, for actions
+    /// whose other participants are `other_ids`.
+    pub(crate) async fn load(
+        db: &impl ConnectionTrait,
+        config: &Config,
+        recipient_id: Id,
+        organization_id: Id,
+        other_ids: &[Id],
+    ) -> Result<Self, Error> {
+        let composing = Composing::at(config, ACTION_PAGE_PATH)?;
+        let actions_url = Composing::at(config, ACTIONS_PATH)?.page.url();
+        let recipient = user::find_by_id_without_roles(db, recipient_id).await?;
+        let organization_name = organization::find_by_id(db, organization_id).await?.name;
+        let others = user::find_by_ids(db, other_ids)
+            .await?
+            .into_iter()
+            .map(|other| (other.id, other))
+            .collect();
+        Ok(Self {
+            composing,
+            actions_url,
+            recipient,
+            organization_name,
+            others,
+        })
+    }
+
+    /// Writes the email listing `actions`, all due on one day, on `txn`, in the recipient's own
+    /// conversation. Writes nothing for no actions; fails when it does not render, so it is
+    /// retried.
+    pub(crate) async fn enqueue(
+        &self,
+        txn: &DatabaseTransaction,
+        actions: &[DueActionFacts<'_>],
+    ) -> Result<(), Error> {
+        let Some(first) = actions.first() else {
+            return Ok(());
+        };
+        let email = ActionsDue {
+            recipient: Person::from(&self.recipient),
+            organization_name: self.organization_name.clone(),
+            due: session_when(first.due_by.naive_utc(), &self.recipient.timezone),
+            items: actions.iter().map(|action| self.item(action)).collect(),
+            url: self.actions_url.clone(),
+        };
+        let envelope = Envelope {
+            kind: ActionsDue::KIND,
+            subject: Subject::User(self.recipient.id),
+            recipient_id: self.recipient.id,
+            email: compose(&email, &self.composing.brand)?,
+        };
+        write(txn, vec![envelope]).await.map(|_| ())
+    }
+
+    /// `action` as the recipient reads it.
+    fn item(&self, action: &DueActionFacts<'_>) -> DueAction {
+        DueAction {
+            body: action.body.unwrap_or_default().to_string(),
+            with: self
+                .others
+                .get(&action.other_id)
+                .map(|other| Person::from(other).full_name)
+                .unwrap_or_default(),
+            goal: action.goal_title.map(str::to_string),
+            url: self.composing.page.session(action.coaching_session_id),
+        }
+    }
 }
 
 /// What a session's suggested actions emails name, loaded in the transaction that writes them.

@@ -3,6 +3,7 @@ use uuid::Uuid;
 pub mod prelude;
 
 // Core entities
+pub mod action_due_reminders;
 pub mod action_reviews;
 pub mod actions;
 pub mod actions_users;

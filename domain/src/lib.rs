@@ -12,8 +12,8 @@ pub use entity_api::{
 
 // Re-exports from `entity` crate via `entity_api`
 pub use entity_api::{
-    actions, agreements, audit_events, cancelled_coaching_sessions, coachees, coaches,
-    coaching_relationship_kind, coaching_relationships, coaching_session_images,
+    action_due_reminders, actions, agreements, audit_events, cancelled_coaching_sessions, coachees,
+    coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
     coaching_session_notices, coaching_session_pending_reschedules,
     coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
     coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,

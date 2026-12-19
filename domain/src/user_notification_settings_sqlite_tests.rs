@@ -12,6 +12,7 @@ use crate::{users, Id};
 fn email_off() -> Changes {
     Changes {
         suggested_actions_email_enabled: Some(false),
+        ..Default::default()
     }
 }
 
@@ -32,6 +33,7 @@ async fn a_user_who_never_chose_gets_the_email() -> Result<(), Error> {
         let settings = find_by_user_id(&db, user_id).await?;
 
         assert!(settings.suggested_actions_email_enabled);
+        assert!(settings.action_due_reminder_email_enabled);
         assert_eq!(stored(&db, user_id).await, None);
         Ok::<(), Error>(())
     })
@@ -111,6 +113,7 @@ async fn a_stored_choice_can_be_turned_back_on() -> Result<(), Error> {
             user_id,
             Changes {
                 suggested_actions_email_enabled: Some(true),
+                ..Default::default()
             },
         )
         .await?;
@@ -119,6 +122,30 @@ async fn a_stored_choice_can_be_turned_back_on() -> Result<(), Error> {
         assert!(settings.suggested_actions_email_enabled);
         assert!(after.suggested_actions_email_enabled);
         assert_eq!(after.created_at, before.created_at);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn changing_one_setting_leaves_the_other_as_chosen() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let user_id = seed_user(&db).await;
+        upsert(&db, user_id, email_off()).await?;
+
+        let settings = upsert(
+            &db,
+            user_id,
+            Changes {
+                action_due_reminder_email_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        assert!(!settings.suggested_actions_email_enabled);
+        assert!(!settings.action_due_reminder_email_enabled);
         Ok::<(), Error>(())
     })
     .await

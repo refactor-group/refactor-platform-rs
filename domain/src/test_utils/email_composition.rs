@@ -1,14 +1,15 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
+use crate::email_composition::action::DueAction;
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
-    calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
-    Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled,
-    SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled, SuggestedActions,
-    Welcome, When,
+    calendar_attachments, compose, ActionAssigned, ActionsDue, Actor, AddedToOrganization, Bodies,
+    Brand, Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled,
+    SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
+    SuggestedActions, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -161,6 +162,35 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
+/// Two of Jane's actions due tomorrow, one serving a goal.
+pub(crate) fn actions_due() -> ActionsDue {
+    let Parties {
+        recipient,
+        organization_name,
+        ..
+    } = parties();
+    ActionsDue {
+        recipient,
+        organization_name,
+        due: march_4(),
+        items: vec![
+            DueAction {
+                body: "Draft the hiring plan".into(),
+                with: "Alex Smith".into(),
+                goal: Some("Grow the team".into()),
+                url: format!("{SESSION_URL}?tab=actions"),
+            },
+            DueAction {
+                body: "Send the interview rubric".into(),
+                with: "Sam Lee".into(),
+                goal: None,
+                url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
+            },
+        ],
+        url: "https://app.example.com/actions".into(),
+    }
+}
+
 /// Three actions suggested from an untitled session: one for Jane due on the date it named,
 /// one for Alex and one for both due on the default date, the last maybe repeating an action.
 pub(crate) fn suggested_actions() -> SuggestedActions {
@@ -257,6 +287,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         ),
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
+        composed(&actions_due(), brand),
         composed(&suggested_actions(), brand),
         composed(&added_to_organization(), brand),
         composed(&welcome(), brand),

@@ -26,7 +26,7 @@ pub mod session;
 pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
-pub use action::ActionAssigned;
+pub use action::{ActionAssigned, ActionsDue};
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};

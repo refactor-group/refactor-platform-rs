@@ -73,6 +73,7 @@ flowchart LR
     subgraph jobs["domain::jobs"]
         PR["password_reset::Sweep\n(daily, AfterInterval)"]
         SR["session_reminder::Sweep\n(15 min, Immediately)"]
+        ADR["action_due_reminder::Sweep\n(15 min, Immediately)"]
         PRS["coaching_session_pending_reschedule::Sweep\n(15 s, Immediately)"]
         TAE["transcript_analysis_effects::Sweep\n(60 s + wake, Immediately)"]
         TAP["transcript_analysis_effects::Purge\n(1 h, AfterInterval)"]
@@ -83,9 +84,11 @@ flowchart LR
     S -->|spawn| PR
     S -->|spawn| SR
     S -->|spawn| PRS
+    S -->|spawn| ADR
     PR -->|"DELETE older than 30d"| DB
     SR -->|"claim due pairs\n(upsert ON CONFLICT)"| DB
     SR -->|"send via Resend"| R["Resend"]
+    ADR -->|"claim owed (action, assignee) pairs\n(upsert ON CONFLICT);\nwrite digests to the email outbox"| DB
     PRS -->|"claim due rows and owed invites\n(lease, SKIP LOCKED)"| DB
     PRS -->|"write reschedules and owed invites\nto the email outbox"| DB
     S -->|spawn| TAE
@@ -193,6 +196,7 @@ drains over several ticks instead of in one burst of work.
 |---|---|---|---|
 | `password-reset-sweep` | 24h | After interval | Deletes `password_reset_attempts` rows older than 30 days. Retention outlives the 24-hour daily-cap window; the rest is forensics. |
 | `session-reminder` | `SESSION_REMINDER_POLL_MINUTES` (default 15) | Immediately | Writes the composed reminder of an upcoming session to the email outbox for each participant the relationship's kind reminds (a coaching relationship's coachee, both colleagues), keeping its claim in the same transaction. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset or `SESSION_REMINDER_LEAD_HOURS` is out of range. |
+| `action-due-reminder` | 15m | Immediately | Writes each assignee's email listing their open actions due tomorrow to the email outbox, one per organization, from the start of their working hours the day before, in their zone. Claims each (action, assignee) in `action_due_reminders` holding the due date it was sent for, so a moved due date re-arms it. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset. See [Actions Due Reminders](email_notifications.md#actions-due-reminders). |
 | `email-outbox` | 1s | Immediately | Delivers due `email_outbox` rows, rendered emails, through the configured provider (Resend) under each row's idempotency key, retrying with backoff and failing rows past 20 hours. Always scheduled. In production the server refuses to start without a provider; elsewhere the sweep fails due rows unsent. See [`email_outbox.md`](email_outbox.md). |
 | `email-outbox-purge` | 1h | After interval | Deletes sent `email_outbox` rows after 7 days and failed rows after 90. |
 | `transcript-analysis-effects` | 60s, and on each wake | Immediately | Runs the effects completed transcript scans owe, in batches of 10 until a batch comes back short; see [Effects](transcript_suggestions.md#effects). Always scheduled, so effects owed while `ASSEMBLY_AI_API_KEY` was set still run. |
@@ -218,6 +222,7 @@ The session-store expiry task in `web::init_server` stays hand-rolled: it is
 |---|---|
 | `domain/src/jobs/mod.rs` | `Job` trait, `Context`, `Outcome`, `Scheduler` |
 | `domain/src/jobs/session_reminder.rs` | Upcoming-session reminder sweep |
+| `domain/src/jobs/action_due_reminder.rs` | Actions-due reminder sweep |
 | `domain/src/jobs/password_reset.rs` | Password-reset attempt retention sweep |
 | `domain/src/jobs/coaching_session_pending_reschedule.rs` | Settled-reschedule email sweep |
 | `domain/src/jobs/email_outbox.rs` | Email outbox delivery sweep and purge |

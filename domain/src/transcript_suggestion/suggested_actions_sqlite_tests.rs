@@ -213,6 +213,7 @@ impl Seeded {
             user_id,
             Changes {
                 suggested_actions_email_enabled: Some(false),
+                ..Default::default()
             },
         )
         .await

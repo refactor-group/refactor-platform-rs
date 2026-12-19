@@ -1,0 +1,18 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}Due {{ email.due.date }}.{% endblock %}
+
+{% block title %}Actions due tomorrow{% endblock %}
+
+{% block content -%}
+<p>You have {{ email.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>.</p>
+{% for item in email.items -%}
+{% call m::suggestion(loop.last) -%}
+<p class="suggestion-title"><a class="link" href="{{ item.url }}">{{ item.body }}</a></p>
+<p class="suggestion-meta">With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}</p>
+{%- endcall %}
+{% endfor -%}
+{% call m::button(email.url, "View your actions") %}{% endcall %}
+<p class="secondary">You can turn these emails off in <a class="link" href="{{ brand.notification_settings_url }}">Notification settings</a>.</p>
+{% endblock %}

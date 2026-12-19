@@ -14,12 +14,16 @@ pub struct UpdateParams {
     /// Whether the user receives the email summarizing a session's suggested actions.
     /// Omitted or `null` keeps the current value.
     pub suggested_actions_email_enabled: Option<bool>,
+    /// Whether the user receives the email, the working morning before, listing their open
+    /// actions due the next day. Omitted or `null` keeps the current value.
+    pub action_due_reminder_email_enabled: Option<bool>,
 }
 
 impl From<UpdateParams> for Changes {
     fn from(params: UpdateParams) -> Self {
         Self {
             suggested_actions_email_enabled: params.suggested_actions_email_enabled,
+            action_due_reminder_email_enabled: params.action_due_reminder_email_enabled,
         }
     }
 }
