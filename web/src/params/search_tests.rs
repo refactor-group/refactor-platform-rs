@@ -65,9 +65,18 @@ fn unknown_type_token_is_a_400() {
 #[test]
 fn inactive_type_tokens_are_silently_dropped() {
     let mut p = params("review");
-    p.types = Some("goals,notes,users,organizations".to_string());
+    p.types = Some("goals,notes".to_string());
     let spec = p.compile().expect("compiles");
     assert_eq!(spec.types, vec![HitType::Goal]);
+}
+
+#[test]
+fn users_and_organizations_are_active_type_tokens() {
+    // Who may search them is the domain's call, from the caller's roles.
+    let mut p = params("jane");
+    p.types = Some("users,organizations".to_string());
+    let spec = p.compile().expect("compiles");
+    assert_eq!(spec.types, vec![HitType::Organization, HitType::User]);
 }
 
 #[test]
@@ -89,7 +98,7 @@ fn transcript_suggestions_is_an_active_type_token() {
 #[test]
 fn all_requested_types_dropped_means_search_nothing_not_everything() {
     let mut p = params("review");
-    p.types = Some("users,organizations".to_string());
+    p.types = Some("notes".to_string());
     let spec = p.compile().expect("compiles");
     assert!(spec.types.is_empty());
 }
