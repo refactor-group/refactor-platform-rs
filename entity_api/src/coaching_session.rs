@@ -758,6 +758,53 @@ pub async fn find_prior_session(
     )
 }
 
+/// The date of each of `relationship_ids`' most recent session strictly before `before`;
+/// a relationship with none is absent.
+pub async fn find_prior_dates(
+    db: &impl ConnectionTrait,
+    relationship_ids: &[Id],
+    before: NaiveDateTime,
+) -> Result<Vec<(Id, NaiveDateTime)>, Error> {
+    Ok(dates_by_relationship(
+        relationship_ids,
+        Column::Date.max(),
+        Column::Date.lt(before),
+    )
+    .into_tuple()
+    .all(db)
+    .await?)
+}
+
+/// The date of each of `relationship_ids`' earliest session strictly after `after`; a
+/// relationship with none is absent.
+pub async fn find_next_dates(
+    db: &impl ConnectionTrait,
+    relationship_ids: &[Id],
+    after: NaiveDateTime,
+) -> Result<Vec<(Id, NaiveDateTime)>, Error> {
+    Ok(
+        dates_by_relationship(relationship_ids, Column::Date.min(), Column::Date.gt(after))
+            .into_tuple()
+            .all(db)
+            .await?,
+    )
+}
+
+/// `pick` of the session dates matching `filter`, one per relationship in `relationship_ids`.
+fn dates_by_relationship(
+    relationship_ids: &[Id],
+    pick: Expr,
+    filter: impl IntoCondition,
+) -> Select<Entity> {
+    Entity::find()
+        .select_only()
+        .column(Column::CoachingRelationshipId)
+        .column_as(pick, "date")
+        .filter(Column::CoachingRelationshipId.is_in(relationship_ids.iter().copied()))
+        .filter(filter)
+        .group_by(Column::CoachingRelationshipId)
+}
+
 /// Earliest session in the relationship strictly after `after`. Used to eagerly
 /// carry a just-deferred topic into the already-existing next session.
 pub async fn find_next_session(

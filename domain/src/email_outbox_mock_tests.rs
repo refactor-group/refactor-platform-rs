@@ -9,6 +9,7 @@ fn envelope(subject: Subject, recipient_id: Id) -> Envelope {
         subject,
         recipient_id,
         email: outgoing_email("test"),
+        deadline: None,
     }
 }
 

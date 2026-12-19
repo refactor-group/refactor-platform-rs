@@ -1,6 +1,6 @@
 //! The email listing the actions suggested from a session's conversation.
 
-use super::{templates, Email, Parties, Person, When};
+use super::{count_of, templates, Email, Parties, Person, When};
 
 /// Actions were suggested from a session the recipient took part in; none is an action until
 /// one of them accepts it.
@@ -47,10 +47,7 @@ templates!(
 impl SuggestedActions {
     /// How many were suggested, as the copy says it: "1 suggested action", "3 suggested actions".
     pub fn suggestion_count(&self) -> String {
-        match self.items.len() {
-            1 => "1 suggested action".to_string(),
-            count => format!("{count} suggested actions"),
-        }
+        count_of(self.items.len(), "suggested action")
     }
 
     /// The inbox preview line, worded for one suggestion or several.

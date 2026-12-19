@@ -1,14 +1,15 @@
 //! One sample of each composed email, for snapshots, layout checks and previews.
 
+use crate::email_composition::action::{DueAction, DueGroup, EarlierAction, EarlierSection};
 use crate::email_composition::organization::Membership;
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
-    calendar_attachments, compose, ActionAssigned, Actor, AddedToOrganization, Bodies, Brand,
-    Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled, SeriesScheduled,
-    SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled, SuggestedActions,
-    Welcome, When,
+    calendar_attachments, compose, ActionAssigned, ActionsDue, Actor, AddedToOrganization, Bodies,
+    Brand, Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled,
+    SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
+    SuggestedActions, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -35,9 +36,13 @@ pub(crate) fn parties() -> Parties {
     }
 }
 
+/// A [`When`] whose `date` reads `date`, for example `Wednesday, March 4, 2026`.
 pub(crate) fn when(date: &str, day: &str, time: &str) -> When {
+    let (date_without_year, year) = date.rsplit_once(", ").expect("a date with its year");
     When {
         date: date.into(),
+        date_without_year: date_without_year.into(),
+        year: year.parse().expect("a year"),
         day: day.into(),
         time: time.into(),
     }
@@ -161,6 +166,118 @@ pub(crate) fn action_assigned() -> ActionAssigned {
     }
 }
 
+/// Two of Jane's actions due tomorrow from her coaching with Alex, one serving a goal, ahead
+/// of their next session.
+pub(crate) fn actions_due() -> ActionsDue {
+    let Parties {
+        recipient,
+        organization_name,
+        ..
+    } = parties();
+    ActionsDue {
+        recipient,
+        organization_name,
+        due: march_4(),
+        this_year: 2026,
+        groups: vec![DueGroup {
+            with: "Alex Smith".into(),
+            session_label: "coaching session",
+            session_label_plural: "coaching sessions",
+            next: Some(when("Thursday, March 5, 2026", "Thu, Mar 5", "10:00 AM")),
+            items: vec![
+                DueAction {
+                    body: "Draft the hiring plan".into(),
+                    goal: Some("Grow the team".into()),
+                    url: format!("{SESSION_URL}?tab=actions"),
+                },
+                DueAction {
+                    body: "Send the interview rubric".into(),
+                    goal: None,
+                    url: format!("{SESSION_URL}?tab=actions"),
+                },
+            ],
+        }],
+        earlier: Vec::new(),
+        url: "https://app.example.com/actions".into(),
+    }
+}
+
+/// One of Jane's actions due tomorrow from her sessions with Sam, a colleague, with no
+/// session scheduled.
+pub(crate) fn colleague_group() -> DueGroup {
+    DueGroup {
+        with: "Sam Lee".into(),
+        session_label: "session",
+        session_label_plural: "sessions",
+        next: None,
+        items: vec![DueAction {
+            body: "Review the onboarding plan".into(),
+            goal: None,
+            url: "https://app.example.com/coaching-sessions/2?tab=actions".into(),
+        }],
+    }
+}
+
+/// [`actions_due`], with Jane's actions still open from before her last session: one in
+/// progress, two not started and one on hold.
+pub(crate) fn actions_due_with_earlier() -> ActionsDue {
+    let earlier = |body: &str, date: &str, day: &str, with: &str, session: u32| EarlierAction {
+        body: body.into(),
+        due: when(date, day, "5:00 PM"),
+        with: with.into(),
+        url: format!("https://app.example.com/coaching-sessions/{session}?tab=actions"),
+    };
+    let section = |heading: &str, items| EarlierSection {
+        heading: heading.into(),
+        items,
+        more: 0,
+    };
+    ActionsDue {
+        earlier: vec![
+            section(
+                "In progress",
+                vec![earlier(
+                    "Share the team charter",
+                    "Monday, February 23, 2026",
+                    "Mon, Feb 23",
+                    "Alex Smith",
+                    1,
+                )],
+            ),
+            section(
+                "Not started",
+                vec![
+                    earlier(
+                        "Read the onboarding guide",
+                        "Tuesday, February 24, 2026",
+                        "Tue, Feb 24",
+                        "Sam Lee",
+                        2,
+                    ),
+                    earlier(
+                        "Book the offsite",
+                        "Friday, February 27, 2026",
+                        "Fri, Feb 27",
+                        "Alex Smith",
+                        1,
+                    ),
+                ],
+            ),
+            section(
+                "On hold",
+                vec![earlier(
+                    "Pick a recruiting agency",
+                    "Wednesday, February 25, 2026",
+                    "Wed, Feb 25",
+                    "Alex Smith",
+                    1,
+                )],
+            ),
+        ],
+        ..actions_due()
+    }
+}
+
 /// Three actions suggested from an untitled session: one for Jane due on the date it named,
 /// one for Alex and one for both due on the default date, the last maybe repeating an action.
 pub(crate) fn suggested_actions() -> SuggestedActions {
@@ -257,6 +374,7 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         ),
         composed(&series_cancelled(), brand),
         composed(&action_assigned(), brand),
+        composed(&actions_due_with_earlier(), brand),
         composed(&suggested_actions(), brand),
         composed(&added_to_organization(), brand),
         composed(&welcome(), brand),

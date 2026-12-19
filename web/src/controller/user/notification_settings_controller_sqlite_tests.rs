@@ -9,33 +9,49 @@ use serde_json::json;
 
 use crate::test_utils::sqlite::{assert_signed_out_refused, TestApp};
 
-/// The user reads their defaults, keeps them with an empty change, then turns the email off.
+/// Both settings, as the routes return them.
+fn settings(suggested_actions: bool, action_due_reminder: bool) -> serde_json::Value {
+    json!({
+        "suggested_actions_email_enabled": suggested_actions,
+        "action_due_reminder_email_enabled": action_due_reminder,
+    })
+}
+
+/// The user reads their defaults, keeps them with an empty change, then turns each email off
+/// in turn, leaving the other as it was.
 #[tokio::test]
 async fn the_user_reads_and_changes_their_own_settings() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let coachee = app.fixture.user(Caller::Coachee);
         let path = format!("/users/{coachee}/notification_settings");
-        let enabled = |on: bool| json!({ "suggested_actions_email_enabled": on });
 
         let reply = app.send(Caller::Coachee, Method::GET, &path, None).await;
         assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body["data"], enabled(true));
+        assert_eq!(reply.body["data"], settings(true, true));
 
         let reply = app
             .send(Caller::Coachee, Method::PUT, &path, Some(json!({})))
             .await;
         assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body["data"], enabled(true));
+        assert_eq!(reply.body["data"], settings(true, true));
 
+        let off = json!({ "action_due_reminder_email_enabled": false });
         let reply = app
-            .send(Caller::Coachee, Method::PUT, &path, Some(enabled(false)))
+            .send(Caller::Coachee, Method::PUT, &path, Some(off))
             .await;
         assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body["data"], enabled(false));
+        assert_eq!(reply.body["data"], settings(true, false));
+
+        let off = json!({ "suggested_actions_email_enabled": false });
+        let reply = app
+            .send(Caller::Coachee, Method::PUT, &path, Some(off))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.body["data"], settings(false, false));
 
         let reply = app.send(Caller::Coachee, Method::GET, &path, None).await;
-        assert_eq!(reply.body["data"], enabled(false));
+        assert_eq!(reply.body["data"], settings(false, false));
     })
     .await;
 }
@@ -59,10 +75,7 @@ async fn an_unknown_setting_is_refused() {
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
 
         let reply = app.send(Caller::Coachee, Method::GET, &path, None).await;
-        assert_eq!(
-            reply.body["data"],
-            json!({ "suggested_actions_email_enabled": true })
-        );
+        assert_eq!(reply.body["data"], settings(true, true));
     })
     .await;
 }
@@ -87,10 +100,7 @@ async fn only_the_user_reads_or_changes_their_settings() {
         }
 
         let reply = app.send(Caller::Coachee, Method::GET, &path, None).await;
-        assert_eq!(
-            reply.body["data"],
-            json!({ "suggested_actions_email_enabled": true })
-        );
+        assert_eq!(reply.body["data"], settings(true, true));
     })
     .await;
 }

@@ -7,9 +7,9 @@ use axum_login::{
     AuthManagerLayerBuilder,
 };
 use domain::jobs::{
-    coaching_session_image_purge, coaching_session_pending_reschedule, email_outbox,
-    meeting_recording_stall, password_reset, session_reminder, transcript_analysis_effects,
-    transcript_suggestions, user_activity, Scheduler,
+    action_due_reminder, coaching_session_image_purge, coaching_session_pending_reschedule,
+    email_outbox, meeting_recording_stall, password_reset, session_reminder,
+    transcript_analysis_effects, transcript_suggestions, user_activity, Scheduler,
 };
 use domain::transcript_suggestion::effect::{Effect, Effects};
 use domain::transcript_suggestion::suggested_actions::SuggestedActions;
@@ -177,6 +177,9 @@ pub async fn init_server(app_state: AppState) -> Result<()> {
     scheduler.spawn(email_outbox::Sweep::from_config(&app_state.config).await?);
     scheduler.spawn(email_outbox::Purge);
     if let Some(sweep) = session_reminder::Sweep::from_config(&app_state.config) {
+        scheduler.spawn(sweep);
+    }
+    if let Some(sweep) = action_due_reminder::Sweep::from_config(&app_state.config) {
         scheduler.spawn(sweep);
     }
     match coaching_session_image_purge::Purge::from_config(&app_state.config) {

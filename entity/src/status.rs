@@ -34,6 +34,9 @@ impl Status {
     /// The completed statuses, for pushing an open/completed split into a query.
     pub const COMPLETED: [Status; 2] = [Status::Completed, Status::WontDo];
 
+    /// The statuses of an action still to be done: neither completed nor on hold.
+    pub const ACTIVE: [Status; 2] = [Status::NotStarted, Status::InProgress];
+
     /// Returns `true` for the completed statuses (`Completed` or `WontDo`).
     pub fn is_completed(&self) -> bool {
         Self::COMPLETED.contains(self)

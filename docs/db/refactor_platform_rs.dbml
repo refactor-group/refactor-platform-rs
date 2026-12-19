@@ -230,8 +230,24 @@ Table refactor_platform.magic_link_tokens {
 Table refactor_platform.user_notification_settings {
   user_id uuid [primary key, not null, note: 'The user these settings belong to']
   suggested_actions_email_enabled boolean [not null, default: true, note: 'Whether the user receives the email summarizing a session\'s suggested actions']
+  action_due_reminder_email_enabled boolean [not null, default: true, note: 'Whether the user receives the email, the day before, listing their open actions due the next day']
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
+}
+
+// The actions-due reminder sweep's record, one row per (action, assignee).
+Table refactor_platform.action_due_reminders {
+  id uuid [primary key, not null, default: `gen_random_uuid()`]
+  action_id uuid [not null, ref: > refactor_platform.actions.id, note: 'Deleted with the action']
+  user_id uuid [not null, ref: > refactor_platform.users.id, note: 'The assignee reminded; deleted with the user']
+  sent_for_day date [not null, note: 'The due day, in the assignee\'s zone, the reminder was sent for; moving the due date to another day re-arms it']
+  due_by timestamptz [not null, note: 'The action\'s due date when the row was last written; the sweep reads the pair again only once the action\'s due date differs']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (action_id, user_id) [unique, name: "uq_action_due_reminders_action_user"]
+  }
 }
 
 Table refactor_platform.authorized_sessions {

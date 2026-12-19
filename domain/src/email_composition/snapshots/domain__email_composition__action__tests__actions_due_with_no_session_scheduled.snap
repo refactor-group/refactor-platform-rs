@@ -1,0 +1,32 @@
+---
+source: domain/src/email_composition/action_tests.rs
+expression: "copy(&ActionsDue { groups: vec![colleague_group()], ..actions_due() })"
+---
+Subject: 1 action due tomorrow from your session with Sam Lee
+Preheader: Due Wednesday, March 4, 2026.
+
+Actions due
+
+Hi Jane,
+
+1 action is due tomorrow, Wednesday, March 4, from your sessions with Sam Lee.
+
+- Review the onboarding plan
+  https://app.example.com/coaching-sessions/2?tab=actions
+
+View your actions:
+https://app.example.com/actions
+
+You can turn these emails off in Notification settings:
+https://app.example.com/settings/notifications
+
+---
+
+You're receiving this because you have actions assigned to you with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

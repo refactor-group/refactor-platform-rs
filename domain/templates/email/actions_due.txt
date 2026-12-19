@@ -1,0 +1,35 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Actions due{% endblock %}
+
+{% block content -%}
+{% for group in email.groups -%}
+{% if !loop.first %}
+{% endif -%}
+{% if let Some(next) = group.next %}Your next {{ group.session_label }} with {{ group.with }} is {{ email.near(next) }} at {{ next.time }}. Before then, {{ group.actions_are() }} due tomorrow, {{ email.near(email.due) }}.{% else %}{{ group.actions_are() }} due tomorrow, {{ email.near(email.due) }}, from your {{ group.session_label_plural }} with {{ group.with }}.{% endif %}
+{% for item in group.items %}
+- {{ item.body }}{% if let Some(goal) = item.goal %}
+  Goal: {{ goal }}{% endif %}
+  {{ item.url }}
+{% endfor %}
+{%- endfor %}
+{%- if !email.earlier.is_empty() %}
+Still open from before your last session:
+{% for section in email.earlier %}
+{{ section.heading }}:
+{% for item in section.items %}
+- {{ item.body }}
+  Due {{ email.near_day(item.due) }} · With {{ item.with }}
+  {{ item.url }}
+{% endfor %}
+{%- if section.more > 0 %}
+And {{ section.more }} more in your actions.
+{% endif %}
+{%- endfor %}
+{%- endif %}
+View your actions:
+{{ email.url }}
+
+You can turn these emails off in Notification settings:
+{{ brand.notification_settings_url }}
+{%- endblock %}

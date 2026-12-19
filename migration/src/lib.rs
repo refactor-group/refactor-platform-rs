@@ -84,6 +84,7 @@ mod m20261204_000001_create_transcript_analysis_effects;
 mod m20261209_000000_create_action_reviews;
 mod m20261216_000000_add_end_reason_to_meeting_recordings;
 mod m20261218_000000_create_user_activity;
+mod m20261219_000000_create_action_due_reminders;
 
 pub struct Migrator;
 
@@ -177,6 +178,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000000_create_action_reviews::Migration),
             Box::new(m20261216_000000_add_end_reason_to_meeting_recordings::Migration),
             Box::new(m20261218_000000_create_user_activity::Migration),
+            Box::new(m20261219_000000_create_action_due_reminders::Migration),
         ]
     }
 }

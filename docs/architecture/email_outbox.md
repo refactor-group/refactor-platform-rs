@@ -18,7 +18,7 @@ Resend-hosted template.
 | **Safe with many replicas.** | Rows are claimed with `FOR UPDATE SKIP LOCKED` and every state change is conditional on the caller still holding the claim. |
 | **Ordered per conversation.** | A row is not claimed while an older pending row exists for the same subject and recipient. Writers to one conversation are serialized by a transaction-scoped advisory lock taken before the rows are stamped, so rows are ordered by commit, assuming replica clocks are NTP-synced. |
 | **Never outlives the key window.** | Resend remembers a key for 24 hours. A row older than 20 hours is failed without an attempt, so a late retry can never become a duplicate. |
-| **Never sends a dead link.** | A row written with a deadline is failed unsent once the deadline passes, and a newer email in its token conversation fails the older unsent one and ends the deadline of one in flight. |
+| **Never sends a dead link or a stale date.** | A row written with a deadline is failed unsent once the deadline passes, and a newer email in its token conversation fails the older unsent one and ends the deadline of one in flight. |
 | **A render error never undoes the user's action.** | Senders render before enqueueing and log and skip a render or configuration failure. Only the insert itself can fail the caller's transaction. |
 | **Requests never wait on Resend.** | Requests only insert rows. |
 
@@ -69,7 +69,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 | `state` text | `pending`, `sent` or `failed` (CHECK constraint, not a Postgres enum). |
 | `attempts` smallint | Attempts so far. |
 | `not_before` timestamp | Earliest next attempt. |
-| `deadline` timestamp null | When sending stops being worth it, such as when the email's link expires. Unset for every other email. |
+| `deadline` timestamp null | When sending stops being worth it: when the email's link expires, or when an actions-due reminder's due day begins. Unset for every other email. |
 | `claim_id` uuid null, `lease_until` timestamp null | The current claim and when it lapses. |
 | `last_error` text null | Last failure as Resend described it. Never the body. |
 | `created_at`, `updated_at`, `finished_at` | `finished_at` is set when the row becomes `sent` or `failed`. |
@@ -129,9 +129,14 @@ a newer email", body cleared), then sets the deadline of every row still pending
 (one claimed between the two statements included), then writes the new row, so a second reset leaves only the newest link deliverable. A row already in flight
 keeps its claim and body, so a delivery under way still records as sent; if it is released
 for a retry instead, it fails unsent at its next claim. A pending row past its deadline
-never holds back the rows behind it, so the new one is sent at once. A deadline is not a
-priority or a send time: every other email leaves it unset and is bounded by the 20-hour
-cutoff alone.
+never holds back the rows behind it, so the new one is sent at once.
+
+Any `Envelope` may carry a deadline, for an email whose words go wrong at a known instant
+with no newer email to replace it; `enqueue` writes it as given, in the usual conversation,
+superseding nothing. The actions-due reminder sets the start of the due day, so a delivery
+delayed past midnight is failed rather than saying "due tomorrow" on the day itself; such a
+failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
+time: every other email leaves it unset and is bounded by the 20-hour cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff
 30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days for sent rows and 90 for failed ones. The sweep polls
@@ -177,7 +182,7 @@ sum by (kind, outcome) (count_over_time({service="rust-app"} |= "[email-outbox]"
 | `entity::email_outbox` | The row. |
 | `entity_api::lease` | The claim and held-claim filter the outbox shares with pending reschedules, pending invites and transcript analysis effects. |
 | `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
-| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
+| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject, recipient and optional deadline), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |
 | `domain::jobs::email_outbox` | The sweep and the purge, composed from a `Mailer` and a `RetryPolicy`. |

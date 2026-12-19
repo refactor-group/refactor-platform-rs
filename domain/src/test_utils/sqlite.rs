@@ -13,7 +13,7 @@ use entity::roles::Role;
 use entity::status::Status;
 use entity::transcription::TranscriptionStatus;
 use entity::{
-    action_reviews, actions, actions_users, agreements, audit_events,
+    action_due_reminders, action_reviews, actions, actions_users, agreements, audit_events,
     cancelled_coaching_session_series, cancelled_coaching_sessions, coaching_relationships,
     coaching_session_images, coaching_session_notices, coaching_session_pending_invites,
     coaching_session_pending_reschedules, coaching_session_reminders, coaching_session_series,
@@ -59,6 +59,13 @@ pub fn at(hour: u32) -> DateTime<FixedOffset> {
         .fixed_offset()
 }
 
+/// The instant `y-m-d h:min`, UTC.
+pub fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(y, m, d, h, min, 0)
+        .single()
+        .expect("the instant is valid")
+}
+
 /// A fresh in-memory database holding every entity's table, with foreign keys enforced.
 pub async fn database() -> DatabaseConnection {
     let mut options = ConnectOptions::new("sqlite::memory:");
@@ -87,6 +94,7 @@ pub async fn database() -> DatabaseConnection {
 
     // Every entity except `coaches` and `coachees`, which are narrower views of `users`.
     db.get_schema_builder()
+        .register(action_due_reminders::Entity)
         .register(action_reviews::Entity)
         .register(actions::Entity)
         .register(actions_users::Entity)
@@ -173,6 +181,8 @@ const MIGRATION_INDEXES: &[&str] = &[
      ON coaching_session_notices (coaching_session_id, user_id)",
     "CREATE UNIQUE INDEX refactor_platform.uq_coaching_session_reminders_session_user \
      ON coaching_session_reminders (coaching_session_id, user_id)",
+    "CREATE UNIQUE INDEX refactor_platform.uq_action_due_reminders_action_user \
+     ON action_due_reminders (action_id, user_id)",
     "CREATE UNIQUE INDEX refactor_platform.uq_coaching_session_pending_invites_session_user \
      ON coaching_session_pending_invites (coaching_session_id, user_id)",
     "CREATE UNIQUE INDEX refactor_platform.uq_coaching_session_pending_invites_series_user \

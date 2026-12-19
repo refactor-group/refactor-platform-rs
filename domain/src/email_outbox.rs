@@ -4,7 +4,8 @@
 //! [`enqueue`]s it on the caller's
 //! transaction, so a committed change always owes its email and a rolled-back one owes
 //! none. An email carrying an expiring link is written with [`replace`] instead, under a
-//! deadline, replacing any older unsent one. The sweep in [`crate::jobs::email_outbox`]
+//! deadline, replacing any older unsent one. Any other envelope may carry a deadline too,
+//! for an email that reads wrong after a known instant. The sweep in [`crate::jobs::email_outbox`]
 //! delivers each row through a [`Mailer`] under the row's own idempotency key, and
 //! [`settle`] decides what the [`Receipt`] leaves behind. See
 //! `docs/architecture/email_outbox.md`.
@@ -109,6 +110,8 @@ pub struct Envelope {
     pub subject: Subject,
     pub recipient_id: Id,
     pub email: OutgoingEmail,
+    /// When the email stops being worth sending, naive UTC; never sent at or after it.
+    pub deadline: Option<NaiveDateTime>,
 }
 
 impl TryFrom<Envelope> for New {
@@ -120,7 +123,7 @@ impl TryFrom<Envelope> for New {
             subject_key: envelope.subject.key(),
             recipient_user_id: envelope.recipient_id,
             request: serde_json::to_value(&envelope.email)?,
-            deadline: None,
+            deadline: envelope.deadline,
         })
     }
 }
@@ -142,15 +145,12 @@ impl TryFrom<TokenEnvelope> for New {
     type Error = Error;
 
     fn try_from(envelope: TokenEnvelope) -> Result<Self, Error> {
-        let row = New::try_from(Envelope {
+        New::try_from(Envelope {
             kind: envelope.kind,
             subject: Subject::Token(envelope.recipient_id, envelope.purpose),
             recipient_id: envelope.recipient_id,
             email: envelope.email,
-        })?;
-        Ok(New {
             deadline: Some(envelope.deadline),
-            ..row
         })
     }
 }

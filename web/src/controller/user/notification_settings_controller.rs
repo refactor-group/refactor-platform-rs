@@ -16,12 +16,16 @@ pub(crate) struct SettingsResponse {
     /// Whether the user receives the email summarizing a session's suggested actions.
     /// `true` when the user never chose.
     pub suggested_actions_email_enabled: bool,
+    /// Whether the user receives the email, at the start of their working hours the day
+    /// before, listing their open actions due the next day. `true` when the user never chose.
+    pub action_due_reminder_email_enabled: bool,
 }
 
 impl From<NotificationSettingsApi::Model> for SettingsResponse {
     fn from(settings: NotificationSettingsApi::Model) -> Self {
         Self {
             suggested_actions_email_enabled: settings.suggested_actions_email_enabled,
+            action_due_reminder_email_enabled: settings.action_due_reminder_email_enabled,
         }
     }
 }

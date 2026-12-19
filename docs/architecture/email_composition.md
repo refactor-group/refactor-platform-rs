@@ -28,7 +28,7 @@ domain/src/email_composition/
   mod.rs       Email, compose, Brand, Person, When, Parties, Actor, templates!
   session.rs   SessionScheduled, SessionRescheduled, SessionCancelled, SessionReminder
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
-  action.rs    ActionAssigned
+  action.rs    ActionAssigned, ActionsDue
   suggestion.rs  SuggestedActions
   organization.rs  AddedToOrganization
   account.rs   Welcome, PasswordReset

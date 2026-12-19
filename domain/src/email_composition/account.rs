@@ -1,6 +1,6 @@
 //! The emails about a user's account: the invitation to set it up, and a password reset.
 
-use super::{templates, Email, Person, FROM_DISPLAY_NAME};
+use super::{count_of, templates, Email, Person, FROM_DISPLAY_NAME};
 
 /// The recipient was given an account in an organization by one of its administrators and has
 /// yet to set a password.
@@ -96,10 +96,7 @@ pub fn expires_in(seconds: u64) -> String {
             (seconds.div_ceil(MINUTE).max(1), "minute"),
             |(length, unit)| (seconds / length, unit),
         );
-    match count {
-        1 => format!("1 {unit}"),
-        n => format!("{n} {unit}s"),
-    }
+    count_of(count, unit)
 }
 
 #[cfg(test)]

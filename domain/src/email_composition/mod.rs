@@ -6,6 +6,8 @@
 //! layout, inlines the stylesheet and addresses the result from [`Brand`]. See
 //! `docs/architecture/email_composition.md`.
 
+use std::borrow::Cow;
+use std::fmt::Display;
 use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD;
@@ -26,7 +28,7 @@ pub mod session;
 pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
-pub use action::ActionAssigned;
+pub use action::{ActionAssigned, ActionsDue};
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
@@ -128,15 +130,50 @@ impl From<&users::Model> for Person {
     }
 }
 
+/// `count` of `noun` as the copy says it: `1 action`, `3 actions`.
+pub(crate) fn count_of<T: Copy + Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
+    if count == T::from(1) {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
 /// A start, formatted in the recipient's zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct When {
     /// For example `Wednesday, March 4, 2026`.
     pub date: String,
+    /// [`When::date`] without its year, for example `Wednesday, March 4`.
+    pub date_without_year: String,
+    /// The year it falls in.
+    pub year: i32,
     /// The short date a subject line uses, for example `Wed, Mar 4`.
     pub day: String,
     /// For example `10:00 AM`.
     pub time: String,
+}
+
+impl When {
+    /// The full date, leaving out the year when it is `this_year`, as a date close to now
+    /// reads: `Tuesday, December 22`, but `Friday, January 1, 2027` in 2026.
+    pub fn date_near(&self, this_year: i32) -> &str {
+        if self.year == this_year {
+            &self.date_without_year
+        } else {
+            &self.date
+        }
+    }
+
+    /// [`When::day`], adding the year when it is not `this_year`: `Mon, Dec 22`, but
+    /// `Mon, Dec 22, 2025` in 2026.
+    pub fn day_near(&self, this_year: i32) -> Cow<'_, str> {
+        if self.year == this_year {
+            Cow::Borrowed(&self.day)
+        } else {
+            Cow::Owned(format!("{}, {}", self.day, self.year))
+        }
+    }
 }
 
 /// Who an email is between and what their sessions are called.
