@@ -116,8 +116,11 @@ whose due date has moved since, not every action due soon. Moving an action to a
 re-arms its reminder; moving only its time within the reminded day owes nothing, and the
 sweep then stores the new `due_by` on the row so the pair is not read again.
 
-The owed pairs are grouped into one email per assignee and organization (`ActionsDue`), at
-most 100 emails a tick, each with all of its actions, the rest waiting for the next tick.
+The owed pairs are grouped into one email per assignee and organization (`ActionsDue`), each
+with all of its actions. A tick writes them the earliest-opened window first (then by
+assignee), so a backlog drains fairly before the windows close, and starts no new email after
+5 minutes (`TICK_BUDGET`, a third of the interval); the rest wait for the next tick, logged
+once at INFO with their count, and are not counted as failures.
 The subject names the other people: "2 actions due tomorrow from your session with A",
 "from your sessions with A and B", or "with A, B and N others". Headed "Actions due", the
 body groups the actions by the other person, once each even when they share two

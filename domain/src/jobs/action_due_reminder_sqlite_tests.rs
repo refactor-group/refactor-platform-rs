@@ -190,18 +190,23 @@ impl Seeded {
 }
 
 /// Runs one tick of `seeded`'s database at `now`, reading `page_size` candidates at a time
-/// and writing at most `max_emails`.
-async fn tick_limited(seeded: &Seeded, now: DateTime<Utc>, page_size: u64, max_emails: usize) {
+/// and starting emails for `budget`; returns what it reports.
+async fn tick_limited(
+    seeded: &Seeded,
+    now: DateTime<Utc>,
+    page_size: u64,
+    budget: std::time::Duration,
+) -> Outcome {
     let ctx = job_context_with(seeded.db.clone(), composing());
-    tick(&ctx, now, page_size, max_emails)
+    tick(&ctx, now, page_size, budget)
         .await
-        .expect("the tick runs");
+        .expect("the tick runs")
 }
 
 /// Runs one tick of `seeded`'s database at `now`; returns each written email's addressee,
 /// kind, conversation, subject and text.
 async fn tick_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<(Id, String, String, String, String)> {
-    tick_limited(seeded, now, PAGE_SIZE, MAX_EMAILS_PER_TICK).await;
+    tick_limited(seeded, now, PAGE_SIZE, TICK_BUDGET).await;
     emails(&seeded.db)
         .await
         .into_iter()
@@ -228,7 +233,7 @@ async fn subjects(db: &DatabaseConnection) -> Vec<String> {
 
 /// Runs one tick at `now`; returns each written email's subject.
 async fn subjects_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<String> {
-    tick_limited(seeded, now, PAGE_SIZE, MAX_EMAILS_PER_TICK).await;
+    tick_limited(seeded, now, PAGE_SIZE, TICK_BUDGET).await;
     subjects(&seeded.db).await
 }
 
@@ -539,13 +544,7 @@ async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
         }
         seeded.due_monday("Draft the hiring plan").await;
 
-        tick_limited(
-            &seeded,
-            opens() + TimeDelta::hours(1),
-            2,
-            MAX_EMAILS_PER_TICK,
-        )
-        .await;
+        tick_limited(&seeded, opens() + TimeDelta::hours(1), 2, TICK_BUDGET).await;
 
         assert_eq!(
             subjects(&seeded.db).await,
@@ -658,10 +657,11 @@ async fn earlier_actions_alone_send_no_email() {
 }
 
 #[tokio::test]
-async fn the_email_cap_never_splits_one_assignees_email() {
+async fn a_tick_out_of_time_never_splits_an_email_and_the_next_resumes() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        // Cal's action sorts between Dee's two; Cal's window opened Sunday 08:00 UTC.
+        // Cal's action sorts between Dee's two; Cal's window opened Sunday 08:00 UTC, before
+        // Dee's at 15:00.
         for (body, hour, assignee) in [
             ("Dee's first", 20, seeded.coachee_id),
             ("Cal's", 21, seeded.coach_id),
@@ -674,20 +674,70 @@ async fn the_email_cap_never_splits_one_assignees_email() {
             seeded.action(body, due).await;
         }
 
-        tick_limited(&seeded, opens(), 1, 1).await;
+        let outcome = tick_limited(&seeded, opens(), 1, std::time::Duration::ZERO).await;
         let first = subjects(&seeded.db).await;
-        tick_limited(&seeded, opens(), 1, 1).await;
+        tick_limited(&seeded, opens(), 1, std::time::Duration::ZERO).await;
+        tick_limited(&seeded, opens(), 1, std::time::Duration::ZERO).await;
 
-        assert_eq!(first.len(), 1, "{first:?}");
-        let mut written = subjects(&seeded.db).await;
-        written.sort();
+        assert_eq!((outcome.processed, outcome.attempted), (1, 1));
         assert_eq!(
-            written,
+            first,
+            ["1 action due tomorrow from your session with Dee Coachee"]
+        );
+        assert_eq!(
+            subjects(&seeded.db).await,
             [
                 "1 action due tomorrow from your session with Dee Coachee",
                 "2 actions due tomorrow from your session with Cal Coach",
             ]
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_email_whose_window_opened_first_goes_first() {
+    within_time_limit(async {
+        let seeded = Seeded::new(true).await;
+        // Ann's id sorts after every other, and her window opened first: Sunday 00:00 UTC.
+        let ann = Id::from_u128(u128::MAX);
+        seed_user_as(
+            &seeded.db,
+            ann,
+            "ann@example.com".to_string(),
+            ("Ann", "Early"),
+            None,
+        )
+        .await;
+        set_timezone(&seeded.db, ann, "UTC").await;
+        users::ActiveModel {
+            id: Set(ann),
+            working_hours_start: Set(NaiveTime::MIN),
+            ..Default::default()
+        }
+        .update(&seeded.db)
+        .await
+        .expect("Ann's hours are set");
+        seed_membership(&seeded.db, ann, seeded.organization_id).await;
+        let with_ann =
+            seed_relationship(&seeded.db, seeded.organization_id, seeded.coach_id, ann).await;
+        let date = utc(2026, 12, 10, 16, 0).naive_utc();
+        let session_id = seed_session(&seeded.db, with_ann, None, date).await;
+        seeded.due_monday("Dee's").await;
+        let anns = Due {
+            session_id: Some(session_id),
+            ..Due::for_(vec![ann])
+        };
+        seeded.action("Ann's", anns).await;
+
+        tick_limited(&seeded, opens(), PAGE_SIZE, std::time::Duration::ZERO).await;
+
+        let written: Vec<Id> = emails(&seeded.db)
+            .await
+            .into_iter()
+            .map(|(row, _)| row.recipient_user_id)
+            .collect();
+        assert_eq!(written, [ann]);
     })
     .await;
 }

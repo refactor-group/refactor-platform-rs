@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
@@ -47,9 +47,10 @@ use crate::Id;
 /// How often the sweep looks for due reminders.
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// Most emails one tick writes; the rest stay due for the next tick. The cap falls between
-/// emails, so an email always lists every action it owes.
-const MAX_EMAILS_PER_TICK: usize = 100;
+/// How long one tick keeps starting emails; the rest stay owed for the next tick. A third of
+/// [`INTERVAL`], so a tick ends well before the next begins. It is checked between emails,
+/// so an email always lists every action it owes.
+const TICK_BUDGET: Duration = Duration::from_secs(5 * 60);
 
 /// How many candidates one read returns.
 const PAGE_SIZE: u64 = 500;
@@ -93,30 +94,41 @@ impl Job for Sweep {
     }
 
     async fn run(&self, ctx: &Context) -> Result<Outcome, Error> {
-        tick(ctx, Utc::now(), PAGE_SIZE, MAX_EMAILS_PER_TICK).await
+        tick(ctx, Utc::now(), PAGE_SIZE, TICK_BUDGET).await
     }
 }
 
 /// One tick at `now`, reading candidates `page_size` at a time: writes one email per assignee
-/// and organization owed one, at most `max_emails`. Counts emails.
+/// and organization owed one, longest owed first, starting no new email once `budget` has
+/// passed (always at least one). Counts the emails it tried; those left wait for the next
+/// tick.
 async fn tick(
     ctx: &Context,
     now: DateTime<Utc>,
     page_size: u64,
-    max_emails: usize,
+    budget: Duration,
 ) -> Result<Outcome, Error> {
     let owed = find_owed(&ctx.db, now, page_size).await?;
     if owed.is_empty() {
         return Ok(Outcome::IDLE);
     }
     let emails = by_email(&owed);
-    let mut handled = 0;
-    for ((user_id, organization_id), due) in emails.iter().take(max_emails) {
+    let started = Instant::now();
+    let (mut tried, mut handled) = (0, 0);
+    for ((user_id, organization_id), due) in &emails {
+        if tried > 0 && started.elapsed() >= budget {
+            break;
+        }
+        tried += 1;
         if settle(ctx, *user_id, *organization_id, due, now).await {
             handled += 1;
         }
     }
-    Ok(Outcome::partial(handled, emails.len() as u64))
+    let left = emails.len() - tried;
+    if left > 0 {
+        info!("[action-due-reminder] out of time; {left} reminder emails left for the next tick");
+    }
+    Ok(Outcome::partial(handled, tried as u64))
 }
 
 /// The reminders owed at `now`, read a page at a time until the window is exhausted, so
@@ -154,15 +166,29 @@ async fn restamp(db: &DatabaseConnection, moved: &Candidate) {
         });
 }
 
-/// `owed`, grouped by (assignee, organization).
-fn by_email(owed: &[Candidate]) -> BTreeMap<(Id, Id), Vec<&Candidate>> {
-    owed.iter().fold(BTreeMap::new(), |mut emails, candidate| {
-        emails
-            .entry((candidate.user_id, candidate.organization_id))
-            .or_insert_with(Vec::new)
-            .push(candidate);
-        emails
-    })
+/// `owed`, grouped by (assignee, organization), the one whose window opened first first, then
+/// by assignee, so a backlog drains fairly before the windows close.
+fn by_email(owed: &[Candidate]) -> Vec<((Id, Id), Vec<&Candidate>)> {
+    let mut emails: Vec<_> = owed
+        .iter()
+        .fold(BTreeMap::new(), |mut emails, candidate| {
+            emails
+                .entry((candidate.user_id, candidate.organization_id))
+                .or_insert_with(Vec::new)
+                .push(candidate);
+            emails
+        })
+        .into_iter()
+        .collect();
+    emails.sort_by_cached_key(|((user_id, _), due)| {
+        let opened = due
+            .iter()
+            .filter_map(|c| window_of(c))
+            .map(|w| w.start)
+            .min();
+        (opened, *user_id)
+    });
+    emails
 }
 
 /// Writes one assignee's email in one organization; returns whether it was handled. A failure

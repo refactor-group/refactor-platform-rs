@@ -28,8 +28,9 @@ The sweep runs at startup and then every 15 minutes. Each tick:
    action's local due day in `sent_for_day`. Candidates due in the next 50 hours are read in
    pages until the window is exhausted, leaving out in SQL each pair whose row's `due_by`
    equals the action's current one.
-2. Groups them by (assignee, organization) and writes at most 100 emails a tick, each with
-   all of its actions; the rest wait for the next tick. For each group it first loads what the email
+2. Groups them by (assignee, organization) and writes them earliest-opened window first,
+   each with all of its actions, starting no new email after 5 minutes a tick; the rest wait
+   for the next tick. For each group it first loads what the email
    names, including the assignee's own actions in the same relationships that are not started,
    in progress or on hold and were due before the relationship's most recent past session.
 3. Then, in one transaction per group, rereads each action (still open, still assigned, same
