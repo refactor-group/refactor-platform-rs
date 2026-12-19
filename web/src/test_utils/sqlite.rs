@@ -612,10 +612,14 @@ impl TestApp {
         headers: &[(&str, &str)],
         body: Body,
     ) -> Response {
-        let mut request = Request::builder()
-            .uri(path)
-            .method(method)
-            .header("x-version", API_VERSION);
+        let mut request = Request::builder().uri(path).method(method);
+        // A test that sets its own `x-version` replaces the default one.
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("x-version"))
+        {
+            request = request.header("x-version", API_VERSION);
+        }
         if let Some(cookie) = cookie {
             request = request.header("cookie", cookie);
         }

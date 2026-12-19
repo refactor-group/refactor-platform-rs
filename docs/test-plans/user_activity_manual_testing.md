@@ -161,6 +161,7 @@ login b_admin jim@refactorgroup.com   password
 | E8 | super | `activity super $FAKE` | 404 |
 | E9 | b_admin | `activity b_admin $FAKE` | 403, the same body as E3: a non-admin cannot tell which organizations exist |
 | E10 | b_admin | `activity b_admin $ORG_B` | 200: b_admin administers org B, so E3's refusal is about the organization, not the caller |
+| E11 | a_admin | `curl -s -w '\n%{http_code}\n' -b /tmp/a_admin.jar -H "$VER" "$BASE/organizations/not-a-uuid/user_activity"` | 400, `Invalid organization_id` |
 
 ### F. Response
 

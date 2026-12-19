@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, FixedOffset};
 use domain::test_utils::sqlite::fixture::set_role;
@@ -170,6 +171,53 @@ async fn an_unknown_organization_has_no_activity_to_list() {
             .await;
 
         assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+/// A path id that is not a UUID is a bad request.
+#[tokio::test]
+async fn a_malformed_organization_id_is_a_bad_request() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+
+        let reply = app
+            .send(
+                Caller::Super,
+                Method::GET,
+                "/organizations/not-a-uuid/user_activity",
+                None,
+            )
+            .await;
+
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(&reply.bytes[..], b"Invalid organization_id");
+    })
+    .await;
+}
+
+/// A request for an API version the server does not serve is a bad request.
+#[tokio::test]
+async fn an_unknown_api_version_is_a_bad_request() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let path = path(app.fixture.o1);
+
+        let reply = app
+            .send_with(
+                Caller::Super,
+                Method::GET,
+                &path,
+                &[("x-version", "9.9.9")],
+                Body::empty(),
+            )
+            .await;
+
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            &reply.bytes[..],
+            b"`x-version` header is not a valid API version"
+        );
     })
     .await;
 }

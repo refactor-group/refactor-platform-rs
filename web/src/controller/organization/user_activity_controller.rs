@@ -26,9 +26,12 @@ use crate::{controller::ApiResponse, AppState, Error};
     ),
     responses(
         (status = 200, description = "One entry per member, ordered by `user_id`", body = [domain::user_activity::MemberActivity]),
+        (status = 400, description = "`organization_id` is not a UUID, or `x-version` is missing or not a valid API version"),
         (status = 401, description = "Not signed in"),
         (status = 403, description = "Caller does not administer the organization"),
         (status = 404, description = "No such organization; only a super admin gets this, anyone else gets 403 first"),
+        (status = 500, description = "Internal Server Error"),
+        (status = 503, description = "Service temporarily unavailable"),
     ),
     security(
         ("cookie_auth" = [])
