@@ -131,13 +131,12 @@ keeps its claim and body, so a delivery under way still records as sent; if it i
 for a retry instead, it fails unsent at its next claim. A pending row past its deadline
 never holds back the rows behind it, so the new one is sent at once.
 
-An email whose words go wrong at a known instant, without a newer email to replace it, is
-written with `email_outbox::enqueue_until` instead: `enqueue` plus a deadline, in its usual
-conversation, superseding nothing. The actions-due reminder uses it with the start of the due
-day, so a delivery delayed past midnight is failed rather than saying "due tomorrow" on the
-day itself; such a failure logs at ERROR like any other missed deadline. A deadline is not a
-priority or a send time: every other email leaves it unset and is bounded by the 20-hour
-cutoff alone.
+Any `Envelope` may carry a deadline, for an email whose words go wrong at a known instant
+with no newer email to replace it; `enqueue` writes it as given, in the usual conversation,
+superseding nothing. The actions-due reminder sets the start of the due day, so a delivery
+delayed past midnight is failed rather than saying "due tomorrow" on the day itself; such a
+failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
+time: every other email leaves it unset and is bounded by the 20-hour cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff
 30s doubling to a 30-minute cap, cutoff 20 hours, retention 7 days for sent rows and 90 for failed ones. The sweep polls
@@ -183,7 +182,7 @@ sum by (kind, outcome) (count_over_time({service="rust-app"} |= "[email-outbox]"
 | `entity::email_outbox` | The row. |
 | `entity_api::lease` | The claim and held-claim filter the outbox shares with pending reschedules, pending invites and transcript analysis effects. |
 | `entity_api::email_outbox` | `insert`, `claim`, `mark_sent`, `release`, `fail`, `purge`: one statement each, every transition filtered by the held claim. `supersede`: two statements over one conversation, failing its unleased pending rows, then setting every row still pending's deadline to now. |
-| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject and recipient), `enqueue`, `enqueue_until` (`enqueue` with a deadline), `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
+| `domain::email_outbox` | `OutgoingEmail`, `Envelope` (the email with its subject, recipient and optional deadline), `enqueue`, `TokenEnvelope` (an email carrying a user's expiring link, with its purpose and deadline), `replace` (writes a `TokenEnvelope` in its token conversation, superseding the older rows there), the `Mailer` trait and its `Receipt`, `RetryPolicy` with `lapsed`, and the pure `settle`, which maps a receipt to the row's next state. |
 | `domain::gateway::mailer` | `from_config`: the configured `Mailer`, if any; `ensure_configured`: a config error when no provider is configured, for a write that must not queue email that cannot leave. |
 | `domain::gateway::resend` | `Mailer` for Resend: maps an `OutgoingEmail` onto its send fields and classifies responses into `Receipt`. |
 | `domain::jobs::email_outbox` | The sweep and the purge, composed from a `Mailer` and a `RetryPolicy`. |

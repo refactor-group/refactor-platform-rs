@@ -660,7 +660,7 @@ async fn seed_assigned_action(
 }
 
 /// Assigns `action_id` to `user_id`.
-async fn assign(db: &DatabaseConnection, action_id: Id, user_id: Id) {
+pub async fn assign(db: &DatabaseConnection, action_id: Id, user_id: Id) {
     let now = Utc::now();
     actions_users::ActiveModel {
         id: Set(Id::new_v4()),

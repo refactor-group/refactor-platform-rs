@@ -11,8 +11,8 @@ use sea_orm::{
     entity::prelude::*,
     sea_query::{Expr, OnConflict, Query, SelectStatement},
     ActiveValue::Set,
-    Condition, ConnectionTrait, ExprTrait, FromQueryResult, JoinType, PaginatorTrait, QueryOrder,
-    QuerySelect, QueryTrait,
+    ConnectionTrait, ExprTrait, FromQueryResult, JoinType, PaginatorTrait, QueryOrder, QuerySelect,
+    QueryTrait,
 };
 
 use crate::error::Error;
@@ -21,12 +21,6 @@ use crate::user_role::is_member;
 /// How far past `now` a due date can be and still be owed a reminder now: the reminder goes
 /// out the day before, so nothing due more than two days out can be due yet.
 const HORIZON: Duration = Duration::hours(48);
-
-/// The statuses a reminder is owed for.
-const OPEN: [Status; 2] = [Status::NotStarted, Status::InProgress];
-
-/// The statuses an earlier action is still listed in.
-const STILL_OPEN: [Status; 3] = [Status::NotStarted, Status::InProgress, Status::OnHold];
 
 /// One open action an assignee may be owed a reminder of, with what its email names.
 #[derive(Clone, Debug, PartialEq, Eq, FromQueryResult)]
@@ -49,23 +43,9 @@ pub struct Candidate {
     pub sent_for_day: Option<NaiveDate>,
 }
 
-/// Where a page of candidates ends: the next page starts after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cursor {
-    pub due_by: DateTimeWithTimeZone,
-    pub action_id: Id,
-    pub user_id: Id,
-}
-
-impl From<&Candidate> for Cursor {
-    fn from(candidate: &Candidate) -> Self {
-        Self {
-            due_by: candidate.due_by,
-            action_id: candidate.action_id,
-            user_id: candidate.user_id,
-        }
-    }
-}
+/// Where a page of candidates ends, as its last row's `(due_by, action_id, user_id)`: the
+/// next page starts after it.
+pub type Cursor = (DateTimeWithTimeZone, Id, Id);
 
 /// One page of the open actions due in `(now, now + 48h]`, each beside an assignee still in
 /// the action's organization who has not turned the email off, ordered by due date, action
@@ -141,7 +121,7 @@ pub async fn find_candidates(
             coaching_sessions::Relation::CoachingRelationships.def(),
         )
         .join(JoinType::LeftJoin, actions::Relation::Goals.def())
-        .filter(actions::Column::Status.is_in(OPEN))
+        .filter(actions::Column::Status.is_in(Status::ACTIVE))
         .filter(actions::Column::DueBy.gt(now))
         .filter(actions::Column::DueBy.lte(now + HORIZON))
         .filter(Expr::exists(opted_out).not())
@@ -179,22 +159,17 @@ fn sent_for_day() -> SelectStatement {
 }
 
 /// Rows ordered after `after` by due date, then action, then assignee.
-fn past(after: Cursor) -> Condition {
-    let action = actions_users::Column::ActionId;
-    let user = actions_users::Column::UserId;
-    Condition::any()
-        .add(actions::Column::DueBy.gt(after.due_by))
-        .add(
-            Condition::all()
-                .add(actions::Column::DueBy.eq(after.due_by))
-                .add(
-                    Condition::any().add(action.gt(after.action_id)).add(
-                        Condition::all()
-                            .add(action.eq(after.action_id))
-                            .add(user.gt(after.user_id)),
-                    ),
-                ),
-        )
+fn past((due_by, action_id, user_id): Cursor) -> Expr {
+    Expr::tuple([
+        Expr::col((actions::Entity, actions::Column::DueBy)),
+        Expr::col((actions_users::Entity, actions_users::Column::ActionId)),
+        Expr::col((actions_users::Entity, actions_users::Column::UserId)),
+    ])
+    .gt(Expr::tuple([
+        due_by.into(),
+        action_id.into(),
+        user_id.into(),
+    ]))
 }
 
 /// Records each `(action_id, user_id, day)` as reminded for `day` and returns the actions
@@ -259,7 +234,7 @@ pub async fn find_open_assigned(
         .join(JoinType::InnerJoin, actions::Relation::ActionsUsers.def())
         .filter(actions_users::Column::UserId.eq(user_id))
         .filter(actions::Column::Id.is_in(action_ids.iter().copied()))
-        .filter(actions::Column::Status.is_in(OPEN))
+        .filter(actions::Column::Status.is_in(Status::ACTIVE))
         .into_tuple()
         .all(db)
         .await?)
@@ -298,7 +273,7 @@ pub async fn find_earlier_open(
         )
         .filter(actions_users::Column::UserId.eq(user_id))
         .filter(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
-        .filter(actions::Column::Status.is_in(STILL_OPEN))
+        .filter(actions::Column::Status.is_not_in(Status::COMPLETED))
         .filter(actions::Column::DueBy.lt(before));
     let total = earlier.clone().count(db).await?;
     let listed = earlier

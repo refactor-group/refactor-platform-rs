@@ -8,8 +8,7 @@
 {% block content -%}
 <p>{% if let Some(title) = email.title %}<strong>{{ title }}</strong>, your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.day }}, produced{% else %}Your {{ email.parties.session_label }} with <strong>{{ email.parties.other.full_name }}</strong> on {{ email.when.day }} produced{% endif %} {{ email.suggestion_count() }}. {{ email.review_note() }} {{ email.acceptance_note() }}</p>
 {% for item in email.items -%}
-{% call m::suggestion(loop.last) -%}
-<p class="suggestion-title">{{ item.body }}</p>
+{% call m::suggestion(item.body, loop.last) -%}
 <p class="suggestion-meta">{{ email.owner(item) }} · Due {{ item.due.day }}</p>
 {% if let Some(existing) = item.duplicate_of -%}
 <p class="suggestion-duplicate">Possible duplicate of “{{ existing }}”</p>

@@ -342,7 +342,7 @@ New and moved senders write their emails through `domain::email_outbox`; see `do
 
 - Write the email in the transaction that makes the change it announces, after that change's own writes and its audit events, since the conversation lock is taken last: the audit lock is the last lock before it, so every write takes the two in that order. Load everything the email names before the transaction begins; never read through the pool inside it.
 - Pick the `Subject` by conversation: `CoachingRelationship` for session and series emails, `User` for any other email to one person. An email carrying an expiring link is written as a `TokenEnvelope`, which puts it in its `Token` conversation.
-- Give an email a deadline only when there is a known instant after which delivering it is worse than not delivering it. For a link whose token expires, set it to that expiry and write the email as a `TokenEnvelope` with `email_outbox::replace`, so a newer token's email replaces the older one. For an email whose words go wrong at an instant, such as a reminder that something is due tomorrow, write it with `email_outbox::enqueue_until` and that instant. A deadline is not a priority or a send time.
+- Give an email a deadline only when there is a known instant after which delivering it is worse than not delivering it. Set it on the `Envelope`. For a link whose token expires, set it to that expiry and write the email as a `TokenEnvelope` with `email_outbox::replace`, so a newer token's email replaces the older one. A deadline is not a priority or a send time.
 - Use `enqueue` for everything else; an email that still informs when late is bounded by the outbox's max age alone.
 
 ## Module Organization

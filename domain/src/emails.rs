@@ -4,6 +4,7 @@ use std::future::Future;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use entity_api::action_due_reminder::{Candidate, Earlier};
 use entity_api::coaching_relationship::notify_member_ids;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -39,7 +40,6 @@ use crate::{
     magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
-    status::Status,
     text::capitalized,
     token_purpose::TokenPurpose,
     user, user_notification_settings, users,
@@ -601,6 +601,7 @@ fn envelope<E: Email>(
             subject,
             recipient_id,
             email,
+            deadline: None,
         })
 }
 
@@ -1413,33 +1414,11 @@ pub(crate) struct SuggestedAction {
     pub(crate) duplicate_of: Option<String>,
 }
 
-/// One action an actions-due email lists, as the sweep read it.
-pub(crate) struct DueActionFacts<'a> {
-    pub(crate) body: Option<&'a str>,
-    pub(crate) goal_title: Option<&'a str>,
-    pub(crate) due_by: DateTime<Utc>,
-    pub(crate) coaching_session_id: Id,
-    /// The participant of its relationship who is not the recipient, or the recipient when
-    /// they hold both seats.
-    pub(crate) other_id: Id,
-}
-
-/// One of the recipient's actions still open from before their last session, as the sweep
-/// read it.
-pub(crate) struct EarlierActionFacts {
-    pub(crate) body: Option<String>,
-    pub(crate) status: Status,
-    pub(crate) due_by: DateTime<Utc>,
-    pub(crate) coaching_session_id: Id,
-    /// As [`DueActionFacts::other_id`].
-    pub(crate) other_id: Id,
-}
-
-/// The earlier actions an actions-due email lists, oldest due first, and how many more there
-/// are.
+/// The earlier actions an actions-due email lists, oldest due first, each beside the other
+/// participant of its relationship, and how many more there are.
 #[derive(Default)]
 pub(crate) struct EarlierActions {
-    pub(crate) listed: Vec<EarlierActionFacts>,
+    pub(crate) listed: Vec<(Earlier, Id)>,
     pub(crate) more: u64,
 }
 
@@ -1485,28 +1464,32 @@ impl ActionsDueNotice {
         })
     }
 
-    /// Writes the email listing `actions`, all due on one day, on `txn`, in the recipient's own
-    /// conversation, never to be sent at or after `deadline`, when the due day begins. Writes
-    /// nothing for no actions; fails when it does not render, so it is retried.
+    /// Writes the email listing `actions`, all due on one day and each beside the other
+    /// participant of its relationship, on `txn`, in the recipient's own conversation, never
+    /// to be sent at or after `deadline`, when the due day begins. Writes nothing for no
+    /// actions; fails when it does not render, so it is retried.
     pub(crate) async fn enqueue(
         &self,
         txn: &DatabaseTransaction,
-        actions: &[DueActionFacts<'_>],
+        actions: &[(&Candidate, Id)],
         deadline: DateTime<Utc>,
     ) -> Result<(), Error> {
-        let Some(first) = actions.first() else {
+        let Some((first, _)) = actions.first() else {
             return Ok(());
         };
         let email = ActionsDue {
             recipient: Person::from(&self.recipient),
             organization_name: self.organization_name.clone(),
             due: session_when(first.due_by.naive_utc(), &self.recipient.timezone),
-            items: actions.iter().map(|action| self.item(action)).collect(),
+            items: actions
+                .iter()
+                .map(|(action, other_id)| self.item(action, *other_id))
+                .collect(),
             earlier: self
                 .earlier
                 .listed
                 .iter()
-                .map(|action| self.earlier_item(action))
+                .map(|(action, other_id)| self.earlier_item(action, *other_id))
                 .collect(),
             earlier_more: self.earlier.more,
             url: self.actions_url.clone(),
@@ -1516,27 +1499,29 @@ impl ActionsDueNotice {
             subject: Subject::User(self.recipient.id),
             recipient_id: self.recipient.id,
             email: compose(&email, &self.composing.brand)?,
+            deadline: Some(deadline.naive_utc()),
         };
-        email_outbox::enqueue_until(txn, envelope, deadline.naive_utc()).await
+        write(txn, vec![envelope]).await.map(|_| ())
     }
 
-    /// `action` as the recipient reads it.
-    fn item(&self, action: &DueActionFacts<'_>) -> DueAction {
+    /// `action`, shared with `other_id`, as the recipient reads it.
+    fn item(&self, action: &Candidate, other_id: Id) -> DueAction {
         DueAction {
-            body: action.body.unwrap_or_default().to_string(),
-            with: self.name_of(action.other_id),
-            goal: action.goal_title.map(str::to_string),
+            body: action.body.clone().unwrap_or_default(),
+            with: self.name_of(other_id),
+            goal: action.goal_title.clone(),
             url: self.composing.page.session(action.coaching_session_id),
         }
     }
 
-    /// The earlier `action` as the recipient reads it, its status in sentence case.
-    fn earlier_item(&self, action: &EarlierActionFacts) -> EarlierAction {
+    /// The earlier `action`, shared with `other_id`, as the recipient reads it, its status in
+    /// sentence case.
+    fn earlier_item(&self, action: &Earlier, other_id: Id) -> EarlierAction {
         EarlierAction {
             body: action.body.clone().unwrap_or_default(),
             status: capitalized(&action.status.to_string().to_lowercase()),
             due: session_when(action.due_by.naive_utc(), &self.recipient.timezone),
-            with: self.name_of(action.other_id),
+            with: self.name_of(other_id),
             url: self.composing.page.session(action.coaching_session_id),
         }
     }
@@ -1856,6 +1841,7 @@ impl ReminderNotice {
             subject: Subject::User(to.user.id),
             recipient_id: to.user.id,
             email: compose(&reminder, &self.composing.brand)?,
+            deadline: None,
         };
         write(txn, vec![envelope]).await.map(|_| ())
     }

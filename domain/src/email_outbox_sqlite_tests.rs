@@ -70,6 +70,7 @@ fn envelope(recipient_id: Id, kind: &'static str) -> Envelope {
         subject: Subject::User(recipient_id),
         recipient_id,
         email: outgoing_email(kind),
+        deadline: None,
     }
 }
 
@@ -521,6 +522,35 @@ async fn replace_fails_the_older_unsent_email_and_ends_the_deadline_of_one_in_fl
         );
         assert_eq!(stored[0].claim_id, Some(in_flight[0].claim_id));
         assert!(stored[1].finished_at.is_some() && stored[1].claim_id.is_none());
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+    .await
+    .expect("the test runs");
+}
+
+#[tokio::test]
+async fn enqueue_writes_each_envelopes_own_deadline() {
+    within_time_limit(async {
+        let db = database().await;
+        let user = seed_user(&db).await;
+        let deadline = Utc::now().naive_utc() + TimeDelta::hours(3);
+
+        let txn = db.begin().await?;
+        enqueue(
+            &txn,
+            [
+                Envelope {
+                    deadline: Some(deadline),
+                    ..envelope(user, "due")
+                },
+                envelope(user, "undated"),
+            ],
+        )
+        .await?;
+        txn.commit().await?;
+
+        let deadlines: Vec<_> = rows(&db).await.iter().map(|row| row.deadline).collect();
+        assert_eq!(deadlines, [Some(deadline), None]);
         Ok::<(), Box<dyn std::error::Error>>(())
     })
     .await

@@ -125,9 +125,8 @@ loads first on the pool. The transaction then rereads the actions, records in
 `DO UPDATE` skips a pair already recorded for that day, so a second sweep writing the same
 pair waits on the unique index and then records nothing), and writes the email for the ones
 it recorded. A failure or a crash rolls back and leaves nothing recorded, so the next tick
-tries again. The email is written with `email_outbox::enqueue_until` with the start of the
-due day as its deadline, so a late delivery is failed rather than saying "due tomorrow" on
-the due day. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset.
+tries again. The email's envelope carries the start of the due day as its outbox deadline,
+so a late delivery is failed rather than saying "due tomorrow" on the due day. Not scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset.
 
 ## Calendar invite descriptions
 

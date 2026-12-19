@@ -59,6 +59,13 @@ pub fn at(hour: u32) -> DateTime<FixedOffset> {
         .fixed_offset()
 }
 
+/// The instant `y-m-d h:min`, UTC.
+pub fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(y, m, d, h, min, 0)
+        .single()
+        .expect("the instant is valid")
+}
+
 /// A fresh in-memory database holding every entity's table, with foreign keys enforced.
 pub async fn database() -> DatabaseConnection {
     let mut options = ConnectOptions::new("sqlite::memory:");

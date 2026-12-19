@@ -73,43 +73,31 @@ fn actions_due_copy() {
     );
 }
 
+/// Asserts both of `email`'s bodies contain `phrase` exactly when `said`.
+fn assert_both_say(email: &ActionsDue, phrase: &str, said: bool) {
+    let (html, text) = bodies(email);
+    assert_eq!(html.contains(phrase), said, "{html}");
+    assert_eq!(text.contains(phrase), said, "{text}");
+}
+
 #[test]
 fn the_earlier_section_shows_only_when_there_are_earlier_actions() {
     for email in [actions_due(), actions_due_with_earlier()] {
-        let (html, text) = bodies(&email);
         let shown = !email.earlier.is_empty();
 
-        assert_eq!(
-            html.contains("Still open from before your last session"),
-            shown,
-            "{html}"
-        );
-        assert_eq!(
-            text.contains("Still open from before your last session"),
-            shown,
-            "{text}"
-        );
+        assert_both_say(&email, "Still open from before your last session", shown);
     }
 }
 
 #[test]
 fn more_earlier_actions_than_listed_are_counted() {
     for more in [0, 3] {
-        let (html, text) = bodies(&ActionsDue {
+        let email = ActionsDue {
             earlier_more: more,
             ..actions_due_with_earlier()
-        });
+        };
 
-        assert_eq!(
-            html.contains("And 3 more in your actions."),
-            more > 0,
-            "{html}"
-        );
-        assert_eq!(
-            text.contains("And 3 more in your actions."),
-            more > 0,
-            "{text}"
-        );
+        assert_both_say(&email, "And 3 more in your actions.", more > 0);
     }
 }
 
@@ -120,17 +108,6 @@ fn a_due_actions_goal_is_named_only_when_it_serves_one() {
         email.items.truncate(1);
         email.items[0].goal = goal.clone();
 
-        let (html, text) = bodies(&email);
-
-        assert_eq!(
-            html.contains("Goal: Grow the team"),
-            goal.is_some(),
-            "{html}"
-        );
-        assert_eq!(
-            text.contains("Goal: Grow the team"),
-            goal.is_some(),
-            "{text}"
-        );
+        assert_both_say(&email, "Goal: Grow the team", goal.is_some());
     }
 }

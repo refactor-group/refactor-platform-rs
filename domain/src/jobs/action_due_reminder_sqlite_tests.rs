@@ -1,31 +1,24 @@
 //! Which reminders a tick writes, against a real SQL engine.
 
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use chrono::{DateTime, TimeDelta, Utc};
+use entity::email_outbox;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 use super::*;
-use crate::coaching_relationship_kind::Kind;
 use crate::status::Status;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::jobs::job_context_with;
+use crate::test_utils::sqlite::fixture::{assign, seed_relationship, seed_session, set_timezone};
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_membership, seed_organization, seed_user_as,
+    database, mirror_migration_defaults, seed_membership, seed_organization, seed_user_as, utc,
     within_time_limit,
 };
 use crate::user_notification_settings::{upsert, Changes};
-use crate::{actions, coaching_relationships, coaching_sessions, users};
-use entity::{actions_users, email_outbox};
-use sea_orm::EntityTrait;
+use crate::{actions, users};
 
 /// Enough to compose an email.
 fn composing() -> Config {
     Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
-
-fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(y, m, d, h, min, 0)
-        .single()
-        .expect("a valid instant")
 }
 
 /// Monday 2026-12-21, 17:00 in Chicago.
@@ -51,6 +44,26 @@ struct Seeded {
     session_id: Id,
 }
 
+/// One action to seed: its due date, status, creation and assignees.
+struct Due {
+    due_by: DateTime<Utc>,
+    status: Status,
+    created_at: DateTime<Utc>,
+    assignees: Vec<Id>,
+}
+
+impl Due {
+    /// Not started, due Monday, created well before its reminder, assigned to `assignees`.
+    fn for_(assignees: Vec<Id>) -> Self {
+        Self {
+            due_by: due_monday(),
+            status: Status::NotStarted,
+            created_at: utc(2026, 12, 10, 17, 0),
+            assignees,
+        }
+    }
+}
+
 impl Seeded {
     async fn new(coachee_is_member: bool) -> Self {
         let db = database().await;
@@ -63,9 +76,9 @@ impl Seeded {
             }
         };
         let (coach_id, coachee_id) = (person("Cal", "Coach").await, person("Dee", "Coachee").await);
+        set_timezone(&db, coachee_id, "America/Chicago").await;
         users::ActiveModel {
             id: Set(coachee_id),
-            timezone: Set("America/Chicago".to_string()),
             working_hours_start: Set(NaiveTime::from_hms_opt(9, 0, 0).expect("a valid time")),
             ..Default::default()
         }
@@ -77,43 +90,9 @@ impl Seeded {
         if coachee_is_member {
             seed_membership(&db, coachee_id, organization_id).await;
         }
-        let now = Utc::now();
-        let relationship_id = Id::new_v4();
-        coaching_relationships::ActiveModel {
-            id: Set(relationship_id),
-            organization_id: Set(organization_id),
-            coach_id: Set(coach_id),
-            coachee_id: Set(coachee_id),
-            kind: Set(Kind::Coaching),
-            slug: Set(format!("relationship-{relationship_id}")),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(&db)
-        .await
-        .expect("the relationship is seeded");
-        let session_id = coaching_sessions::ActiveModel {
-            id: Set(Id::new_v4()),
-            coaching_relationship_id: Set(relationship_id),
-            coaching_session_series_id: Set(None),
-            ical_sequence: Set(0),
-            ical_recurrence_id: Set(None),
-            collab_document_name: Set(None),
-            date: Set(utc(2026, 12, 10, 16, 0).naive_utc()),
-            duration_minutes: Set(60),
-            title: Set(None),
-            meeting_url: Set(None),
-            provider: Set(None),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-            hydrated_at: Set(None),
-            scheduled_by_user_id: Set(coach_id),
-            meeting_url_created_by_user_id: Set(None),
-        }
-        .insert(&db)
-        .await
-        .expect("the session is seeded")
-        .id;
+        let relationship_id = seed_relationship(&db, organization_id, coach_id, coachee_id).await;
+        let date = utc(2026, 12, 10, 16, 0).naive_utc();
+        let session_id = seed_session(&db, relationship_id, None, date).await;
         Self {
             db,
             coachee_id,
@@ -122,57 +101,38 @@ impl Seeded {
         }
     }
 
-    /// An action reading `body`, due at `due_by`, in `status`, created at `created_at`,
-    /// assigned to `assignees`.
-    async fn action(
-        &self,
-        body: &str,
-        due_by: DateTime<Utc>,
-        status: Status,
-        created_at: DateTime<Utc>,
-        assignees: &[Id],
-    ) -> Id {
+    /// An action reading `body`, as `due` describes it.
+    async fn action(&self, body: &str, due: Due) -> Id {
         let id = actions::ActiveModel {
             id: Set(Id::new_v4()),
             coaching_session_id: Set(self.session_id),
             goal_id: Set(None),
             user_id: Set(self.coach_id),
             body: Set(Some(body.to_string())),
-            due_by: Set(Some(due_by.into())),
-            status: Set(status),
-            status_changed_at: Set(created_at.into()),
-            created_at: Set(created_at.into()),
-            updated_at: Set(created_at.into()),
+            due_by: Set(Some(due.due_by.into())),
+            status: Set(due.status),
+            status_changed_at: Set(due.created_at.into()),
+            created_at: Set(due.created_at.into()),
+            updated_at: Set(due.created_at.into()),
         }
         .insert(&self.db)
         .await
         .expect("the action is seeded")
         .id;
-        for &user_id in assignees {
-            actions_users::ActiveModel {
-                id: Set(Id::new_v4()),
-                action_id: Set(id),
-                user_id: Set(user_id),
-                created_at: Set(created_at.into()),
-                updated_at: Set(created_at.into()),
-            }
-            .insert(&self.db)
-            .await
-            .expect("the assignee is seeded");
+        for user_id in due.assignees {
+            assign(&self.db, id, user_id).await;
         }
         id
     }
 
     /// An open action of Dee's due Monday, created well before its reminder.
     async fn due_monday(&self, body: &str) -> Id {
-        self.action(
-            body,
-            due_monday(),
-            Status::NotStarted,
-            utc(2026, 12, 10, 17, 0),
-            &[self.coachee_id],
-        )
-        .await
+        self.action(body, self.dees()).await
+    }
+
+    /// [`Due::for_`] Dee.
+    fn dees(&self) -> Due {
+        Due::for_(vec![self.coachee_id])
     }
 
     async fn move_due(&self, action_id: Id, due_by: DateTime<Utc>) {
@@ -185,13 +145,34 @@ impl Seeded {
         .await
         .expect("the due date moves");
     }
+
+    /// The reminders owed at the window's opening.
+    async fn owed(&self) -> Vec<Candidate> {
+        find_owed(&self.db, opens(), PAGE_SIZE)
+            .await
+            .expect("the owed reminders read")
+    }
+
+    /// Writes Dee's email of `owed` at the window's opening.
+    async fn write_owed(&self, owed: &[Candidate]) {
+        let ctx = job_context_with(self.db.clone(), composing());
+        let due: Vec<&Candidate> = owed.iter().collect();
+        write(&ctx, self.coachee_id, due[0].organization_id, &due, opens())
+            .await
+            .expect("the reminder writes");
+    }
+}
+
+/// Runs one tick of `seeded`'s database at `now`, reading `page_size` candidates at a time.
+async fn tick_paged(seeded: &Seeded, now: DateTime<Utc>, page_size: u64) {
+    let ctx = job_context_with(seeded.db.clone(), composing());
+    tick(&ctx, now, page_size).await.expect("the tick runs");
 }
 
 /// Runs one tick of `seeded`'s database at `now`; returns each written email's addressee,
 /// kind, conversation, subject and text.
 async fn tick_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<(Id, String, String, String, String)> {
-    let ctx = job_context_with(seeded.db.clone(), composing());
-    tick(&ctx, now, PAGE_SIZE).await.expect("the tick runs");
+    tick_paged(seeded, now, PAGE_SIZE).await;
     emails(&seeded.db)
         .await
         .into_iter()
@@ -207,13 +188,19 @@ async fn tick_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<(Id, String, String
         .collect()
 }
 
-/// Each written email's subject.
-async fn subjects_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<String> {
-    tick_at(seeded, now)
+/// Each email written so far's subject.
+async fn subjects(db: &DatabaseConnection) -> Vec<String> {
+    emails(db)
         .await
         .into_iter()
-        .map(|(.., subject, _)| subject)
+        .map(|(_, email)| email.subject)
         .collect()
+}
+
+/// Runs one tick at `now`; returns each written email's subject.
+async fn subjects_at(seeded: &Seeded, now: DateTime<Utc>) -> Vec<String> {
+    tick_paged(seeded, now, PAGE_SIZE).await;
+    subjects(&seeded.db).await
 }
 
 #[tokio::test]
@@ -312,15 +299,11 @@ async fn only_open_actions_are_reminded() {
             (Status::WontDo, false),
         ] {
             let seeded = Seeded::new(true).await;
-            seeded
-                .action(
-                    "Draft the hiring plan",
-                    due_monday(),
-                    status.clone(),
-                    utc(2026, 12, 10, 17, 0),
-                    &[seeded.coachee_id],
-                )
-                .await;
+            let due = Due {
+                status: status.clone(),
+                ..seeded.dees()
+            };
+            seeded.action("Draft the hiring plan", due).await;
 
             let written = subjects_at(&seeded, opens()).await;
 
@@ -334,15 +317,11 @@ async fn only_open_actions_are_reminded() {
 async fn an_action_created_after_its_reminder_time_is_not_reminded() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        seeded
-            .action(
-                "Draft the hiring plan",
-                due_monday(),
-                Status::NotStarted,
-                opens() + TimeDelta::minutes(30),
-                &[seeded.coachee_id],
-            )
-            .await;
+        let due = Due {
+            created_at: opens() + TimeDelta::minutes(30),
+            ..seeded.dees()
+        };
+        seeded.action("Draft the hiring plan", due).await;
 
         let written = subjects_at(&seeded, opens() + TimeDelta::hours(1)).await;
 
@@ -356,13 +335,7 @@ async fn an_unassigned_action_is_not_reminded() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
         seeded
-            .action(
-                "Draft the hiring plan",
-                due_monday(),
-                Status::NotStarted,
-                utc(2026, 12, 10, 17, 0),
-                &[],
-            )
+            .action("Draft the hiring plan", Due::for_(vec![]))
             .await;
 
         let written = subjects_at(&seeded, opens()).await;
@@ -412,15 +385,8 @@ async fn an_assignee_no_longer_in_the_organization_is_not_reminded() {
 async fn each_assignee_of_a_shared_action_is_reminded_in_their_own_zone() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
-        seeded
-            .action(
-                "Agree on the first two roles",
-                due_monday(),
-                Status::NotStarted,
-                utc(2026, 12, 10, 17, 0),
-                &[seeded.coachee_id, seeded.coach_id],
-            )
-            .await;
+        let shared = Due::for_(vec![seeded.coachee_id, seeded.coach_id]);
+        seeded.action("Agree on the first two roles", shared).await;
 
         // Cal is in UTC, working from 08:00: his window opened Sunday 08:00 UTC.
         let written: Vec<Id> = tick_at(&seeded, opens())
@@ -456,22 +422,10 @@ async fn writing_the_same_reminders_twice_sends_one_email() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
         seeded.due_monday("Draft the hiring plan").await;
-        let ctx = job_context_with(seeded.db.clone(), composing());
-        let owed = find_owed(&seeded.db, opens(), PAGE_SIZE)
-            .await
-            .expect("the owed reminders read");
-        let due: Vec<&Candidate> = owed.iter().collect();
+        let owed = seeded.owed().await;
 
         for _ in 0..2 {
-            write(
-                &ctx,
-                seeded.coachee_id,
-                due[0].organization_id,
-                &due,
-                opens(),
-            )
-            .await
-            .expect("the reminder writes");
+            seeded.write_owed(&owed).await;
         }
 
         assert_eq!(emails(&seeded.db).await.len(), 1);
@@ -484,10 +438,7 @@ async fn an_action_completed_after_it_was_read_is_not_sent() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
         let action = seeded.due_monday("Draft the hiring plan").await;
-        let ctx = job_context_with(seeded.db.clone(), composing());
-        let owed = find_owed(&seeded.db, opens(), PAGE_SIZE)
-            .await
-            .expect("the owed reminders read");
+        let owed = seeded.owed().await;
         actions::ActiveModel {
             id: Set(action),
             status: Set(Status::Completed),
@@ -497,16 +448,7 @@ async fn an_action_completed_after_it_was_read_is_not_sent() {
         .await
         .expect("the action completes");
 
-        let due: Vec<&Candidate> = owed.iter().collect();
-        write(
-            &ctx,
-            seeded.coachee_id,
-            due[0].organization_id,
-            &due,
-            opens(),
-        )
-        .await
-        .expect("the reminder writes");
+        seeded.write_owed(&owed).await;
 
         assert!(emails(&seeded.db).await.is_empty());
         assert!(entity::action_due_reminders::Entity::find()
@@ -524,29 +466,18 @@ async fn an_owed_reminder_behind_a_page_of_unowed_ones_is_still_sent() {
         let seeded = Seeded::new(true).await;
         // Due earlier on Monday, but created after the reminder time: never owed.
         for body in ["One", "Two", "Three"] {
-            seeded
-                .action(
-                    body,
-                    utc(2026, 12, 21, 16, 0),
-                    Status::NotStarted,
-                    opens() + TimeDelta::minutes(1),
-                    &[seeded.coachee_id],
-                )
-                .await;
+            let unowed = Due {
+                due_by: utc(2026, 12, 21, 16, 0),
+                created_at: opens() + TimeDelta::minutes(1),
+                ..seeded.dees()
+            };
+            seeded.action(body, unowed).await;
         }
         seeded.due_monday("Draft the hiring plan").await;
-        let ctx = job_context_with(seeded.db.clone(), composing());
 
-        tick(&ctx, opens() + TimeDelta::hours(1), 2)
-            .await
-            .expect("the tick runs");
+        tick_paged(&seeded, opens() + TimeDelta::hours(1), 2).await;
 
-        let subjects: Vec<String> = emails(&seeded.db)
-            .await
-            .into_iter()
-            .map(|(_, email)| email.subject)
-            .collect();
-        assert_eq!(subjects, ["1 action due tomorrow"]);
+        assert_eq!(subjects(&seeded.db).await, ["1 action due tomorrow"]);
     })
     .await;
 }
@@ -572,8 +503,12 @@ async fn the_email_is_never_sent_once_the_due_day_begins() {
 /// Seeds Dee's actions from before the relationship's only past session, on 2026-12-10:
 /// one of each status due 2026-12-05, one on hold due after that session, and Cal's.
 async fn seed_earlier(seeded: &Seeded) {
-    let created = utc(2026, 11, 1, 12, 0);
-    let before = utc(2026, 12, 5, 18, 0);
+    let earlier = |status, assignee| Due {
+        due_by: utc(2026, 12, 5, 18, 0),
+        status,
+        created_at: utc(2026, 11, 1, 12, 0),
+        assignees: vec![assignee],
+    };
     for (body, status) in [
         ("Still not started", Status::NotStarted),
         ("Still in progress", Status::InProgress),
@@ -582,26 +517,16 @@ async fn seed_earlier(seeded: &Seeded) {
         ("Decided against", Status::WontDo),
     ] {
         seeded
-            .action(body, before, status, created, &[seeded.coachee_id])
+            .action(body, earlier(status, seeded.coachee_id))
             .await;
     }
+    let since = Due {
+        due_by: utc(2026, 12, 12, 18, 0),
+        ..earlier(Status::OnHold, seeded.coachee_id)
+    };
+    seeded.action("Due since the session", since).await;
     seeded
-        .action(
-            "Due since the session",
-            utc(2026, 12, 12, 18, 0),
-            Status::OnHold,
-            created,
-            &[seeded.coachee_id],
-        )
-        .await;
-    seeded
-        .action(
-            "Cal's own",
-            before,
-            Status::NotStarted,
-            created,
-            &[seeded.coach_id],
-        )
+        .action("Cal's own", earlier(Status::NotStarted, seeded.coach_id))
         .await;
 }
 

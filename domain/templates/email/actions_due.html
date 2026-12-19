@@ -8,16 +8,14 @@
 {% block content -%}
 <p>You have {{ email.action_count() }} due tomorrow, <strong>{{ email.due.date }}</strong>.</p>
 {% for item in email.items -%}
-{% call m::suggestion(loop.last) -%}
-<p class="suggestion-title"><a class="link" href="{{ item.url }}">{{ item.body }}</a></p>
+{% call m::suggestion(item.body, loop.last, item.url) -%}
 <p class="suggestion-meta">With {{ item.with }}{% if let Some(goal) = item.goal %} · Goal: {{ goal }}{% endif %}</p>
 {%- endcall %}
 {% endfor -%}
 {% if !email.earlier.is_empty() -%}
 <p><strong>Still open from before your last session</strong></p>
 {% for item in email.earlier -%}
-{% call m::suggestion(loop.last) -%}
-<p class="suggestion-title"><a class="link" href="{{ item.url }}">{{ item.body }}</a></p>
+{% call m::suggestion(item.body, loop.last, item.url) -%}
 <p class="suggestion-meta">{{ item.status }} · Due {{ item.due.day }} · With {{ item.with }}</p>
 {%- endcall %}
 {% endfor -%}
