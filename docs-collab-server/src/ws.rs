@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
+use bytes::Bytes;
 use futures::future::join_all;
 use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
@@ -233,7 +234,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(ws_handler))
         .route(
-            "/api/documents/:name",
+            "/api/documents/{name}",
             post(rest::create_document)
                 .get(rest::document_emptiness)
                 .delete(rest::delete_document),
@@ -310,7 +311,7 @@ impl PendingFrames {
 struct Connection {
     auth: HashMap<String, DocAuth>,
     joined: HashMap<String, (Arc<Document>, ConnectionId)>,
-    peers: StreamMap<String, BroadcastStream<Vec<u8>>>,
+    peers: StreamMap<String, BroadcastStream<Bytes>>,
 }
 
 impl Connection {
@@ -536,7 +537,7 @@ async fn handle_sync_frame(
 /// caller keeps the doc loaded for the connection's lifetime.
 async fn join_document(
     state: &AppState,
-    peers: &mut StreamMap<String, BroadcastStream<Vec<u8>>>,
+    peers: &mut StreamMap<String, BroadcastStream<Bytes>>,
     name: &str,
 ) -> Result<(Arc<Document>, ConnectionId), String> {
     let doc = state

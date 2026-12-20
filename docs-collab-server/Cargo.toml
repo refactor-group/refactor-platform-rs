@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Web + websockets
-axum = { version = "0.7", features = ["ws"] }
+axum = { version = "0.8", features = ["ws"] }
 
 # Storage
 sqlx = { version = "0.9", features = ["postgres", "time", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
@@ -62,7 +62,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util", "net", "io-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 proptest = "1"
-tokio-tungstenite = "0.24"
+tokio-tungstenite = "0.29"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3"
 yrs = { version = "0.26", features = ["sync"] }

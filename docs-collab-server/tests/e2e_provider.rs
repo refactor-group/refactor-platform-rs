@@ -41,7 +41,7 @@ async fn handshake_byte_replay_against_running_server() {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth_token.bin"),
     )
     .expect("auth_token.bin fixture");
-    ws.send(Message::Binary(auth_bytes))
+    ws.send(Message::binary(auth_bytes))
         .await
         .expect("send auth");
 
