@@ -17,7 +17,7 @@ use sea_orm::{
     IntoActiveModel, QuerySelect, RuntimeErr, Set, SqlErr, TransactionTrait,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use utoipa::{IntoParams, ToSchema};
 
 pub use entity::users::Role;
@@ -383,37 +383,44 @@ pub async fn verify_password(
     password_to_verify: &str,
     password_hash: Option<&str>,
 ) -> Result<(), Error> {
-    let hash = password_hash.ok_or(Error {
+    check_password(
+        password_to_verify.to_owned(),
+        password_hash.map(str::to_owned),
+    )
+    .await
+}
+
+/// Checks `password` against `hash` on a blocking thread. With no hash it checks a decoy and
+/// fails, so the time taken does not reveal whether an account or password exists.
+async fn check_password(password: String, hash: Option<String>) -> Result<(), Error> {
+    let matched = match hash {
+        Some(hash) => password_matches(password, hash).await,
+        None => {
+            password_matches(password, decoy_hash().to_owned()).await;
+            false
+        }
+    };
+    matched.then_some(()).ok_or(Error {
         source: None,
         error_kind: EntityApiErrorKind::RecordUnauthenticated,
-    })?;
+    })
+}
 
-    match password_auth::verify_password(password_to_verify, hash) {
-        Ok(_) => Ok(()),
-        Err(_) => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordUnauthenticated,
-        }),
-    }
+/// Whether `password` matches `hash`. argon2 runs off the async workers.
+async fn password_matches(password: String, hash: String) -> bool {
+    tokio::task::spawn_blocking(move || password_auth::verify_password(password, &hash).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+/// A hash with the same argon2 cost as a real one, checked when there is no real one.
+fn decoy_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| password_auth::generate_hash("decoy"))
 }
 
 pub fn generate_hash(password: String) -> String {
     password_auth::generate_hash(password)
-}
-
-async fn authenticate_user(creds: Credentials, user: Model) -> Result<Option<Model>, Error> {
-    let hash = user.password.as_deref().ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordUnauthenticated,
-    })?;
-
-    match password_auth::verify_password(creds.password, hash) {
-        Ok(_) => Ok(Some(user)),
-        Err(_) => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordUnauthenticated,
-        }),
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -448,13 +455,10 @@ impl AuthnBackend for Backend {
         &self,
         creds: Self::Credentials,
     ) -> Result<Option<Self::User>, Self::Error> {
-        match find_by_email(self.db.as_ref(), &creds.email).await? {
-            Some(user) => authenticate_user(creds, user).await,
-            None => Err(Error {
-                source: None,
-                error_kind: EntityApiErrorKind::RecordUnauthenticated,
-            }),
-        }
+        // An unknown email still costs a password check.
+        let user = find_by_email(self.db.as_ref(), &creds.email).await?;
+        let hash = user.as_ref().and_then(|user| user.password.clone());
+        check_password(creds.password, hash).await.map(|()| user)
     }
 
     async fn get_user(&self, user_id: &UserId<Self>) -> Result<Option<Self::User>, Self::Error> {
@@ -941,3 +945,7 @@ mod test {
 #[cfg(test)]
 #[path = "user_working_hours_tests.rs"]
 mod working_hours_tests;
+
+#[cfg(test)]
+#[path = "user_password_tests.rs"]
+mod password_tests;
