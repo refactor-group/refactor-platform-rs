@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use regex::Regex;
 use sea_orm::DatabaseConnection;
@@ -12,7 +12,7 @@ use service::config::Config;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
-use super::{magic_link_routes, password_reset_routes, ApiDoc};
+use super::{define_routes, magic_link_routes, password_reset_routes, ApiDoc};
 use crate::middleware::throttle::ThrottlePolicy;
 use crate::AppState;
 
@@ -498,16 +498,21 @@ fn the_session_read_documents_its_organization() {
 /// A function building one group of routes.
 type Routes = fn(AppState) -> Router;
 
-/// The statuses of `burst + 1` requests to `method uri` from one address, over a fresh `routes`.
-async fn statuses_past_the_burst(routes: Routes, method: &str, uri: &str) -> Vec<StatusCode> {
-    let app = routes(AppState::new(
+/// An app state with a disconnected database and no providers.
+fn test_state() -> AppState {
+    AppState::new(
         service::AppState::new(Config::default(), &Arc::new(DatabaseConnection::default())),
         Arc::new(sse::Manager::default()),
         domain::events::EventPublisher::default(),
         None,
         None,
         None,
-    ));
+    )
+}
+
+/// The statuses of `burst + 1` requests to `method uri` from one address, over a fresh `routes`.
+async fn statuses_past_the_burst(routes: Routes, method: &str, uri: &str) -> Vec<StatusCode> {
+    let app = routes(test_state());
     let mut statuses = Vec::new();
     for _ in 0..=ThrottlePolicy::AUTH_ENDPOINT.burst {
         let request = Request::builder()
@@ -551,5 +556,31 @@ async fn the_unauthenticated_token_routes_are_throttled_per_address() {
             throttled_past_the_burst(&statuses),
             "{method} {uri}: {statuses:?}"
         );
+    }
+}
+
+/// An unknown path is a 404 for every method, and no file is served.
+#[tokio::test]
+async fn an_unknown_path_is_not_found_for_any_method_and_serves_no_files() {
+    let app = define_routes(test_state());
+    // The crate dir holds Cargo.toml; a file fallback would serve it.
+    let requests = [
+        (Method::GET, "/Cargo.toml"),
+        (Method::GET, "/no-such-route-xyz"),
+        (Method::POST, "/no-such-route-xyz"),
+    ];
+
+    for (method, uri) in requests {
+        let request = Request::builder()
+            .method(&method)
+            .uri(uri)
+            .body(Body::empty())
+            .expect("the request builds");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
 }

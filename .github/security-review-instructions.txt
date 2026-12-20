@@ -26,6 +26,11 @@ Throttling (web/src/middleware/throttle.rs, docs/architecture/throttling.md):
 - A route moved out of a throttled group, a loosened policy, a new unauthenticated route with no throttle, or a limit keyed on something the attacker can vary per request is a finding.
 - Do not report the mere absence of rate limiting on authenticated routes.
 
+Files served from disk:
+- An unmatched path must return 404 and serve nothing. A ServeDir or ServeFile, or a fallback_service or nest_service at "/" that wraps one, serves everything under its directory; in production the backend's working directory /app holds the server binaries, the base schema, and root.crt.
+- For a change to web/src/router.rs, docs-collab-server/src, either Dockerfile's WORKDIR or COPY steps, or nginx/ or nginx-preview/ locations that forward to a server, confirm unknown paths still 404. A route that serves files must point at a directory holding only public assets.
+- A fallback is not a route and does not appear in a route list: check each router (define_routes, and the docs-collab-server router) for fallback or fallback_service, not just the diff.
+
 Also check:
 - Secrets, tokens, transcript text, or note contents written to logs or returned in error responses.
 - Webhook handlers that act before verifying the signature.
