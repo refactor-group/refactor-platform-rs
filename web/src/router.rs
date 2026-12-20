@@ -10,7 +10,6 @@ use axum::{
     routing::{delete, get, patch, post, put},
     Router,
 };
-use tower_http::services::ServeDir;
 
 use crate::controller::{
     action_controller, agreement_controller, coaching_session, coaching_session_controller,
@@ -304,7 +303,6 @@ pub fn define_routes(app_state: AppState) -> Router {
         .merge(sse_routes(app_state))
         // **** FIXME: protect the OpenAPI web UI
         .merge(RapiDoc::with_openapi("/api-docs/openapi2.json", ApiDoc::openapi()).path("/rapidoc"))
-        .fallback_service(static_routes())
 }
 
 /// Every API route whose signed-in requests count as user activity.
@@ -938,9 +936,4 @@ fn webhook_routes(app_state: AppState) -> Router {
     Router::new()
         .route("/webhooks/recall_ai", post(webhook_controller::recall_ai))
         .with_state(app_state)
-}
-
-// This will serve static files that we can use as a "fallback" for when the server panics
-pub fn static_routes() -> Router {
-    Router::new().nest_service("/", ServeDir::new("./"))
 }
