@@ -15,7 +15,6 @@ use domain::transcript_suggestion::effect::{Effect, Effects};
 use domain::transcript_suggestion::suggested_actions::SuggestedActions;
 use domain::user::Backend;
 use futures::future::join_all;
-use sqlx::postgres::{PgPool, PgPoolOptions};
 use tower_sessions::ExpiredDeletion;
 use tower_sessions_sqlx_store::PostgresStore;
 
@@ -25,7 +24,7 @@ use log::*;
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
 use sea_orm::DatabaseConnection;
 use service::config::{ApiVersion, Config};
-use service::{SCHEMA, SESSION_POOL_MAX_CONNECTIONS};
+use service::SCHEMA;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -91,26 +90,6 @@ impl AppState {
     }
 }
 
-/// Opens the pool backing the session store, separate from SeaORM's.
-///
-/// Its connections come out of `db_max_connections`; see `service::init_database`.
-///
-/// The store and SeaORM use the same SQLx version, so `db.get_postgres_connection_pool()`
-/// could replace this pool; it stays separate to keep its own connection budget.
-async fn session_pool(config: &Config) -> Result<PgPool> {
-    PgPoolOptions::new()
-        .max_connections(SESSION_POOL_MAX_CONNECTIONS)
-        .acquire_timeout(StdDuration::from_secs(config.db_acquire_timeout_secs))
-        .idle_timeout(StdDuration::from_secs(config.db_idle_timeout_secs))
-        .max_lifetime(StdDuration::from_secs(config.db_max_lifetime_secs))
-        .connect(config.database_url())
-        .await
-        .map_err(|err| {
-            error!("Session store pool failed to connect: {err}");
-            Error::Web(WebErrorKind::Other)
-        })
-}
-
 /// How long in-flight requests and job runs get to finish after a shutdown signal.
 /// Under Docker's 10-second stop timeout, so the process exits before it is killed.
 const DRAIN_LIMIT: StdDuration = StdDuration::from_secs(8);
@@ -135,8 +114,13 @@ async fn shutdown_signal() {
 }
 
 pub async fn init_server(app_state: AppState) -> Result<()> {
-    // Session layer
-    let session_store = PostgresStore::new(session_pool(&app_state.config).await?)
+    // Session layer, on SeaORM's pool. `init_database` refuses a non-Postgres database,
+    // so getting the Postgres pool cannot panic.
+    let session_pool = app_state
+        .db_conn_ref()
+        .get_postgres_connection_pool()
+        .clone();
+    let session_store = PostgresStore::new(session_pool)
         .with_schema_name(SCHEMA)
         .and_then(|store| store.with_table_name(domain::authorized_session::TABLE))
         .map_err(|err| {
