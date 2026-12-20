@@ -81,7 +81,8 @@ impl ThrottlePolicy {
 
 | Policy | Sustained rate | Burst | Intended for |
 |---|---|---|---|
-| `AUTH_ENDPOINT` | ~10 req/min per IP | 10 | Unauthenticated credential-recovery / login flows: password-reset, magic-link, future signup/login |
+| `AUTH_ENDPOINT` | ~10 req/min per IP | 10 | Unauthenticated credential-recovery flows: password-reset, magic-link, future signup |
+| `LOGIN_ENDPOINT` | ~20 req/min per IP | 20 | `POST /login`. Looser than `AUTH_ENDPOINT` because several coaches can sign in from one office address (shared NAT); still stops one address from flooding argon2, which every sign-in costs, known email or not |
 | `SEARCH_ENDPOINT` | ~1 req/sec per IP | 10 | `GET /search`, sized for search-as-you-type |
 | `HEALTH_ENDPOINT` | ~1 req/sec per IP | 5 | `GET /health/ready`, which costs a database round trip; uptime probes and deploy checks stay well under it |
 
@@ -139,11 +140,12 @@ The wiring lives in [`web::lib::init_server`](../../web/src/lib.rs); the inline 
 |---|---|---|
 | `/password-reset/*` | `AUTH_ENDPOINT` | [`web::router::password_reset_routes`](../../web/src/router.rs) |
 | `/magic-link/*` | `AUTH_ENDPOINT` | [`web::router::magic_link_routes`](../../web/src/router.rs) |
+| `/login` | `LOGIN_ENDPOINT` | [`web::router::user_session_routes`](../../web/src/router.rs) |
 | `/health/ready` | `HEALTH_ENDPOINT` | [`web::router::health_routes`](../../web/src/router.rs) |
 
 Future candidates (not yet throttled — add when they ship):
 
-- `/login` — once we implement signup or login lockout / brute-force protection.
+- Signup, when it ships (`AUTH_ENDPOINT`).
 
 ## Adding throttling to a new endpoint
 

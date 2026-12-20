@@ -652,7 +652,7 @@ impl TestApp {
         if let Some(cookie) = self.cookies.get(&caller) {
             return cookie.clone();
         }
-        let cookie = login(&self.app, caller).await;
+        let cookie = self.sign_in_carrying(None, caller).await;
         self.cookies.insert(caller, cookie.clone());
         cookie
     }
@@ -797,31 +797,44 @@ impl TestApp {
 impl TestApp {
     /// Posts `email` and `password` to `/login` with no session cookie; the status.
     pub(crate) async fn log_in(&self, email: &str, password: &str) -> StatusCode {
-        post_login(&self.app, email, password).await.status()
+        self.post_login(None, email, password).await.status()
+    }
+
+    /// Signs `caller` in carrying `cookie`, if any; the session cookie the reply sets.
+    pub(crate) async fn sign_in_carrying(&self, cookie: Option<&str>, caller: Caller) -> String {
+        session_cookie(
+            &self.post_login(cookie, &caller.email(), PASSWORD).await,
+            caller,
+        )
+    }
+
+    /// Posts `email` and `password` to `/login`, carrying `cookie` if any.
+    async fn post_login(&self, cookie: Option<&str>, email: &str, password: &str) -> Response {
+        let form = format!(
+            "email={}&password={}",
+            urlencoding::encode(email),
+            urlencoding::encode(password)
+        );
+        self.respond(
+            cookie,
+            Method::POST,
+            "/login",
+            &[("content-type", "application/x-www-form-urlencoded")],
+            Body::from(form),
+        )
+        .await
+    }
+
+    /// The status of `GET path` sent with `cookie`.
+    pub(crate) async fn status_carrying(&self, cookie: &str, path: &str) -> StatusCode {
+        self.respond(Some(cookie), Method::GET, path, &[], Body::empty())
+            .await
+            .status()
     }
 }
 
-/// Posts `email` and `password` to `/login` with no session cookie.
-async fn post_login(app: &Router, email: &str, password: &str) -> Response {
-    let form = format!(
-        "email={}&password={}",
-        urlencoding::encode(email),
-        urlencoding::encode(password)
-    );
-    let request = Request::builder()
-        .uri("/login")
-        .method(Method::POST)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(form))
-        .expect("the login request builds");
-    app.clone()
-        .oneshot(request)
-        .await
-        .expect("the router answers")
-}
-
-async fn login(app: &Router, caller: Caller) -> String {
-    let response = post_login(app, &caller.email(), PASSWORD).await;
+/// The session cookie a successful sign-in by `caller` sets.
+fn session_cookie(response: &Response, caller: Caller) -> String {
     assert_eq!(response.status(), StatusCode::OK, "{caller:?} signs in");
     response
         .headers()

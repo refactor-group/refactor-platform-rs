@@ -4,13 +4,13 @@ use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
-use sea_orm::{ConnectionTrait, DatabaseConnection, IntoActiveModel, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, DatabaseConnection, IntoActiveModel, TransactionTrait};
 use sha2::{Digest, Sha256};
 
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::password_policy;
 use crate::token_purpose::TokenPurpose;
 use crate::{magic_link_tokens, users, Id};
-use entity_api::user::generate_hash;
 use entity_api::user_invite_status::InviteStatus;
 
 /// A new magic link token: the raw value its link carries, and when it expires.
@@ -118,31 +118,8 @@ pub async fn complete_setup(
 ) -> Result<users::Model, Error> {
     let mut params = params.into_update_map();
 
-    let password = params.remove("password")?;
-
-    let confirm_password = params.remove("confirm_password")?;
-
     let raw_token = params.remove("token")?;
-
-    if password != confirm_password {
-        warn!("Password confirmation does not match during magic link setup");
-        return Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Validation(
-                "Password confirmation does not match".to_string(),
-            ),
-        });
-    }
-
-    // Server-side policy enforcement — independent of any FE validation.
-    // Same policy as `password_reset::complete_password_reset` so setup
-    // and reset flows can't diverge on what's an acceptable password.
-    crate::password_policy::validate_password(&password)?;
-
-    params.insert(
-        "password".to_string(),
-        Some(Value::String(Some(generate_hash(password)))),
-    );
+    password_policy::replace_with_hash(&mut params).await?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
@@ -230,6 +207,7 @@ mod tests {
         use entity_api::mutate::{IntoUpdateMap, UpdateMap};
         use entity_api::{magic_link_tokens, user_roles};
         use sea_orm::prelude::DateTimeWithTimeZone;
+        use sea_orm::Value;
         use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
         use uuid::Uuid;
 

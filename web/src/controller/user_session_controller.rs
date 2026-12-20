@@ -4,8 +4,10 @@ use crate::AppState;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Form, Json};
 use chrono::Utc;
 use domain::user::{AuthSession, Credentials};
+use domain::users;
 use log::*;
 use serde_json::json;
+use tower_sessions::Session;
 
 /// Logs the user into the platform and returns a new session cookie.
 ///
@@ -23,8 +25,9 @@ use serde_json::json;
         (status = 200, description = "Logs in and returns session authentication cookie"),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 429, description = "Too many requests (per-IP throttle)"),
         (status = 500, description = "Internal Server Error"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 503, description = "Service temporarily unavailable: no password-check slot freed in time")
     ),
     security(
         ("cookie_auth" = [])
@@ -33,48 +36,30 @@ use serde_json::json;
 pub async fn login(
     State(app_state): State<AppState>,
     auth_session: AuthSession,
+    session: Session,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
-    let user = match auth_session.authenticate(creds.clone()).await {
-        Ok(Some(user)) => user,
-        Ok(None) => {
-            // No user found - this should also be treated as an authentication error
-            warn!("Authentication failed, invalid user: {:?}", creds.email);
-            // TODO: replace this with a more idiomatic Rust 1-liner using from/into
-            return Err(WebError::from(domain::error::Error {
+    // A wrong password or unknown email is a 401 and no free argon2 slot a 503, as the domain
+    // maps them; `authenticate` refuses an unknown email, so it never succeeds with no user.
+    let user = auth_session
+        .authenticate(creds)
+        .await
+        .map_err(|error| match error {
+            axum_login::Error::Backend(error) => WebError::from(error),
+            axum_login::Error::Session(error) => session_login_failed(error),
+        })?
+        .ok_or_else(|| {
+            WebError::from(domain::error::Error {
                 source: None,
                 error_kind: domain::error::DomainErrorKind::Internal(
                     domain::error::InternalErrorKind::Entity(
                         domain::error::EntityErrorKind::Unauthenticated,
                     ),
                 ),
-            }));
-        }
-        Err(auth_error) => {
-            // Convert axum_login error to WebError by creating domain error manually.
-            // This maps EntityApiErrorKind::RecordUnauthenticated to a 401 through the web layer.
-            error!("Authentication failed with error: {auth_error:?}");
-            // TODO: replace this with a more idiomatic Rust 1-liner using from/into
-            return Err(WebError::from(domain::error::Error {
-                source: Some(Box::new(auth_error)),
-                error_kind: domain::error::DomainErrorKind::Internal(
-                    domain::error::InternalErrorKind::Entity(
-                        domain::error::EntityErrorKind::Unauthenticated,
-                    ),
-                ),
-            }));
-        }
-    };
+            })
+        })?;
 
-    if let Err(login_error) = auth_session.login(&user).await {
-        warn!("Session login failed: {login_error:?}");
-        return Err(WebError::from(domain::error::Error {
-            source: Some(Box::new(login_error)),
-            error_kind: domain::error::DomainErrorKind::Internal(
-                domain::error::InternalErrorKind::Other("Session login failed".to_string()),
-            ),
-        }));
-    }
+    sign_in(&session, &auth_session, &user).await?;
     app_state
         .user_activity
         .logged_in(user.id, Utc::now().into());
@@ -95,6 +80,29 @@ pub async fn login(
         StatusCode::OK.into(),
         user_session_json,
     )))
+}
+
+/// Signs `user` in on a new session id, so an id planted before sign-in is useless after.
+/// axum-login cycles the id only on a session with no one signed in; this also cycles one
+/// already signed in as someone else, which an attacker can plant.
+async fn sign_in(
+    session: &Session,
+    auth_session: &AuthSession,
+    user: &users::Model,
+) -> WebResult<()> {
+    session.cycle_id().await.map_err(session_login_failed)?;
+    auth_session.login(user).await.map_err(session_login_failed)
+}
+
+/// A session store failure during sign-in, as a 500.
+fn session_login_failed(error: impl std::error::Error + Send + Sync + 'static) -> WebError {
+    warn!("Session login failed: {error:?}");
+    WebError::from(domain::error::Error {
+        source: Some(Box::new(error)),
+        error_kind: domain::error::DomainErrorKind::Internal(
+            domain::error::InternalErrorKind::Other("Session login failed".to_string()),
+        ),
+    })
 }
 
 /// Logs the user out of the platform by destroying their session.

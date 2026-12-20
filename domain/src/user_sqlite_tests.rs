@@ -6,7 +6,10 @@ use entity::email_outbox::State;
 use sea_orm::{DatabaseConnection, EntityTrait, Value};
 use service::config::Config;
 
-use super::{create_in_organization, parse_working_hours, resend_invite, update};
+use super::{
+    create_in_organization, parse_working_hours, resend_invite, update, update_password,
+    verify_password,
+};
 use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
@@ -14,8 +17,9 @@ use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::magic_link_token::validate_token;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::email_outbox::{emails, rows};
+use crate::test_utils::sqlite::fixture::{password_hash, PASSWORD};
 use crate::test_utils::sqlite::{
-    self, mirror_migration_defaults, seed_membership, seed_organization, seed_user,
+    self, mirror_migration_defaults, seed_membership, seed_organization, seed_user, seed_user_as,
     within_time_limit,
 };
 use crate::token_purpose::TokenPurpose;
@@ -276,6 +280,25 @@ async fn creating_a_member_writes_their_welcome_email_with_a_link_that_signs_the
 }
 
 #[tokio::test]
+async fn creating_a_member_with_a_password_stores_its_hash() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let with_password = users::Model {
+            password: Some("a long password".to_string()),
+            ..invitee()
+        };
+
+        let created = inviting
+            .create(&composing(), with_password, None)
+            .await
+            .expect("the create succeeds");
+
+        assert!(stored_password_is(&inviting.db, created.id, "a long password").await);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_refused_create_writes_no_email_and_no_link() {
     within_time_limit(async {
         let inviting = inviting().await;
@@ -393,6 +416,84 @@ async fn resending_an_invite_on_a_stack_that_cannot_send_it_fails_and_writes_not
                 before
             );
         }
+    })
+    .await;
+}
+
+/// A user whose password is the fixture's [`PASSWORD`], and their id.
+async fn with_current_password() -> (DatabaseConnection, Id) {
+    let db = sqlite::database().await;
+    let hash = password_hash().await;
+    let id = Id::new_v4();
+    seed_user_as(
+        &db,
+        id,
+        format!("{id}@example.com"),
+        ("Test", "User"),
+        Some(hash),
+    )
+    .await;
+    (db, id)
+}
+
+/// A confirmed change from the fixture's [`PASSWORD`] to the password it holds.
+struct PasswordChange(&'static str);
+
+impl IntoUpdateMap for PasswordChange {
+    fn into_update_map(self) -> UpdateMap {
+        let mut map = UpdateMap::new();
+        for (key, value) in [
+            ("current_password", PASSWORD),
+            ("password", self.0),
+            ("confirm_password", self.0),
+        ] {
+            map.insert(
+                key.to_string(),
+                Some(Value::String(Some(value.to_string()))),
+            );
+        }
+        map
+    }
+}
+
+/// Whether `password` is the one stored for `user_id`.
+async fn stored_password_is(db: &DatabaseConnection, user_id: Id, password: &str) -> bool {
+    let stored = entity_api::user::find_by_id(db, user_id)
+        .await
+        .expect("the user reads")
+        .password;
+    verify_password(password, stored.as_deref()).await.is_ok()
+}
+
+#[tokio::test]
+async fn changing_to_a_password_below_the_policy_is_refused_and_keeps_the_old_one() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+
+        let refused = update_password(&db, user_id, PasswordChange("short"))
+            .await
+            .expect_err("a 5-character password is below the policy");
+
+        assert!(
+            matches!(refused.error_kind, DomainErrorKind::Validation(_)),
+            "{refused:?}"
+        );
+        assert!(stored_password_is(&db, user_id, PASSWORD).await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_to_a_password_within_the_policy_stores_its_hash() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+
+        update_password(&db, user_id, PasswordChange("a new long password"))
+            .await
+            .expect("the change succeeds");
+
+        assert!(stored_password_is(&db, user_id, "a new long password").await);
+        assert!(!stored_password_is(&db, user_id, PASSWORD).await);
     })
     .await;
 }

@@ -13,7 +13,7 @@ use service::config::Config;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
-use super::{define_routes, magic_link_routes, password_reset_routes, ApiDoc};
+use super::{define_routes, magic_link_routes, password_reset_routes, user_session_routes, ApiDoc};
 use crate::middleware::throttle::ThrottlePolicy;
 use crate::test_utils::sqlite::TestApp;
 use crate::AppState;
@@ -512,11 +512,17 @@ fn test_state() -> AppState {
     )
 }
 
-/// The statuses of `burst + 1` requests to `method uri` from one address, over a fresh `routes`.
-async fn statuses_past_the_burst(routes: Routes, method: &str, uri: &str) -> Vec<StatusCode> {
+/// The statuses of `policy.burst + 1` requests to `method uri` from one address, over a
+/// fresh `routes`.
+async fn statuses_past_the_burst(
+    routes: Routes,
+    policy: ThrottlePolicy,
+    method: &str,
+    uri: &str,
+) -> Vec<StatusCode> {
     let app = routes(test_state());
     let mut statuses = Vec::new();
-    for _ in 0..=ThrottlePolicy::AUTH_ENDPOINT.burst {
+    for _ in 0..=policy.burst {
         let request = Request::builder()
             .method(method)
             .uri(uri)
@@ -545,15 +551,37 @@ fn throttled_past_the_burst(statuses: &[StatusCode]) -> bool {
 
 #[tokio::test]
 async fn the_unauthenticated_token_routes_are_throttled_per_address() {
-    let groups: [(Routes, &str, &str); 4] = [
-        (magic_link_routes, "GET", "/magic-link/validate"),
-        (magic_link_routes, "POST", "/magic-link/complete-setup"),
-        (password_reset_routes, "POST", "/password-reset/request"),
-        (password_reset_routes, "POST", "/password-reset/validate"),
+    let auth = ThrottlePolicy::AUTH_ENDPOINT;
+    let groups: [(Routes, ThrottlePolicy, &str, &str); 5] = [
+        (magic_link_routes, auth, "GET", "/magic-link/validate"),
+        (
+            magic_link_routes,
+            auth,
+            "POST",
+            "/magic-link/complete-setup",
+        ),
+        (
+            password_reset_routes,
+            auth,
+            "POST",
+            "/password-reset/request",
+        ),
+        (
+            password_reset_routes,
+            auth,
+            "POST",
+            "/password-reset/validate",
+        ),
+        (
+            user_session_routes,
+            ThrottlePolicy::LOGIN_ENDPOINT,
+            "POST",
+            "/login",
+        ),
     ];
 
-    for (routes, method, uri) in groups {
-        let statuses = statuses_past_the_burst(routes, method, uri).await;
+    for (routes, policy, method, uri) in groups {
+        let statuses = statuses_past_the_burst(routes, policy, method, uri).await;
         assert!(
             throttled_past_the_burst(&statuses),
             "{method} {uri}: {statuses:?}"
