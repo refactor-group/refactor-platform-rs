@@ -1,6 +1,5 @@
 use crate::extractors::RejectionType;
 use axum::{
-    async_trait,
     extract::FromRequestParts,
     http::{request::Parts, StatusCode},
 };
@@ -8,7 +7,6 @@ use axum_login::AuthSession;
 use domain::users;
 pub(crate) struct AuthenticatedUser(pub users::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for AuthenticatedUser
 where
     S: Send + Sync,
@@ -23,7 +21,7 @@ where
             .await
             .map_err(|(status, msg)| (status, msg.to_string()))?;
 
-        match session.user {
+        match session.user().await {
             Some(user) => Ok(AuthenticatedUser(user)),
             None => Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()).into()),
         }

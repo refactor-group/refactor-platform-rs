@@ -234,7 +234,7 @@ mod tests {
             .merge(
                 Router::new()
                     .route(
-                        "/coaching_sessions/:coaching_session_id/meeting_recording",
+                        "/coaching_sessions/{coaching_session_id}/meeting_recording",
                         post(create),
                     )
                     .route_layer(from_fn(crate::middleware::auth::require_auth)),

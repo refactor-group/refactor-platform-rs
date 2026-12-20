@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -14,7 +13,7 @@ use crate::{
     AppState,
 };
 
-/// Verifies the authenticated user is a participant of the relationship that owns the `:id`
+/// Verifies the authenticated user is a participant of the relationship that owns the `{id}`
 /// goal.
 ///
 /// An unknown goal is a 404 and a non-participant a 403, as for [`authorize_relationship`].
@@ -23,7 +22,6 @@ pub(crate) struct GoalAccess {
     pub goal: goals::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for GoalAccess
 where
     AppState: FromRef<S>,

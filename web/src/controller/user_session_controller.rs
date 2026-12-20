@@ -32,7 +32,7 @@ use serde_json::json;
 )]
 pub async fn login(
     State(app_state): State<AppState>,
-    mut auth_session: AuthSession,
+    auth_session: AuthSession,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
     let user = match auth_session.authenticate(creds.clone()).await {
@@ -98,11 +98,11 @@ pub async fn login(
 }
 
 /// Logs the user out of the platform by destroying their session.
-/// Test this with curl: curl -v \
-/// --header "Cookie: id=07bbbe54-bd35-425f-8e63-618a8d8612df" \
-/// --request DELETE http://localhost:4000/user_sessions/:id
+///
+/// Served at `DELETE /delete`. Test this with curl:
+/// `curl -v --header "Cookie: id=<session id>" --request DELETE http://localhost:4000/delete`
 #[utoipa::path(
-get,
+delete,
 path = "/delete",
 responses(
     (status = 200, description = "Successfully logged out"),
@@ -115,7 +115,7 @@ security(
     ("cookie_auth" = [])
 )
 )]
-pub async fn delete(mut auth_session: AuthSession) -> impl IntoResponse {
+pub async fn delete(auth_session: AuthSession) -> impl IntoResponse {
     trace!("UserSessionController::delete()");
     match auth_session.logout().await {
         Ok(_) => StatusCode::OK.into_response(),

@@ -111,7 +111,7 @@ fn build_app(db: &Arc<sea_orm::DatabaseConnection>) -> Router {
         )
         .merge(
             Router::new()
-                .route("/users/:user_id/coaching_sessions/nearest", get(nearest))
+                .route("/users/{user_id}/coaching_sessions/nearest", get(nearest))
                 .route_layer(from_fn(require_auth)),
         )
         .layer(auth_layer)

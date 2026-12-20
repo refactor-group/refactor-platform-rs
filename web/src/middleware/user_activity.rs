@@ -19,7 +19,7 @@ pub async fn record_activity(
     request: Request,
     next: Next,
 ) -> Response {
-    if let Some(user) = auth_session.user {
+    if let Some(user) = auth_session.user().await {
         app_state.user_activity.saw(user.id, Utc::now().into());
     }
     next.run(request).await

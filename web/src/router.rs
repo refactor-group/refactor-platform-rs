@@ -350,11 +350,14 @@ fn activity_routes(app_state: AppState) -> Router {
 fn action_routes(app_state: AppState) -> Router {
     Router::new()
         .route("/actions", post(action_controller::create))
-        .route("/actions/:id", put(action_controller::update))
-        .route("/actions/:id", get(action_controller::read))
-        .route("/actions/:id/status", put(action_controller::update_status))
-        .route("/actions/:id/review", post(action_controller::review))
-        .route("/actions/:id", delete(action_controller::delete))
+        .route("/actions/{id}", put(action_controller::update))
+        .route("/actions/{id}", get(action_controller::read))
+        .route(
+            "/actions/{id}/status",
+            put(action_controller::update_status),
+        )
+        .route("/actions/{id}/review", post(action_controller::review))
+        .route("/actions/{id}", delete(action_controller::delete))
         .route("/actions", get(action_controller::index))
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
@@ -363,10 +366,10 @@ fn action_routes(app_state: AppState) -> Router {
 fn agreement_routes(app_state: AppState) -> Router {
     Router::new()
         .route("/agreements", post(agreement_controller::create))
-        .route("/agreements/:id", put(agreement_controller::update))
+        .route("/agreements/{id}", put(agreement_controller::update))
         .route("/agreements", get(agreement_controller::index))
-        .route("/agreements/:id", get(agreement_controller::read))
-        .route("/agreements/:id", delete(agreement_controller::delete))
+        .route("/agreements/{id}", get(agreement_controller::read))
+        .route("/agreements/{id}", delete(agreement_controller::delete))
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
 }
@@ -382,28 +385,28 @@ pub fn coaching_sessions_routes(app_state: AppState) -> Router {
             get(coaching_session_controller::index),
         )
         .route(
-            "/coaching_sessions/:id",
+            "/coaching_sessions/{id}",
             get(coaching_session_controller::read),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/view",
+            "/coaching_sessions/{coaching_session_id}/view",
             post(coaching_session_controller::view),
         )
         .route(
-            "/coaching_sessions/:id",
+            "/coaching_sessions/{id}",
             put(coaching_session_controller::update),
         )
         // Either participant; the PUT that needs a scheduling permit keeps the scheduling fields.
         .route(
-            "/coaching_sessions/:id/title",
+            "/coaching_sessions/{id}/title",
             patch(coaching_session_controller::update_title),
         )
         .route(
-            "/coaching_sessions/:id",
+            "/coaching_sessions/{id}",
             delete(coaching_session_controller::delete),
         )
         .route(
-            "/coaching_sessions/:id/resend_invite",
+            "/coaching_sessions/{id}/resend_invite",
             post(coaching_session_controller::resend_invite),
         )
         .route_layer(from_fn(require_auth))
@@ -422,19 +425,19 @@ pub fn coaching_session_series_routes(app_state: AppState) -> Router {
             get(coaching_session_series_controller::index),
         )
         .route(
-            "/coaching_session_series/:id",
+            "/coaching_session_series/{id}",
             get(coaching_session_series_controller::read),
         )
         .route(
-            "/coaching_session_series/:id",
+            "/coaching_session_series/{id}",
             delete(coaching_session_series_controller::delete),
         )
         .route(
-            "/coaching_session_series/:id/resend_invite",
+            "/coaching_session_series/{id}/resend_invite",
             post(coaching_session_series_controller::resend_invite),
         )
         .route(
-            "/coaching_session_series/:id/reschedule",
+            "/coaching_session_series/{id}/reschedule",
             post(coaching_session_series_controller::reschedule_following),
         )
         .route_layer(from_fn(require_auth))
@@ -477,44 +480,44 @@ fn health_routes(app_state: AppState) -> Router {
 
 fn organization_coaching_relationship_routes(app_state: AppState) -> Router {
     Router::new()
-        // POST /organizations/:organization_id/coaching_relationships
+        // POST /organizations/{organization_id}/coaching_relationships
         // Authorized by the OrganizationAdminAccess extractor, not a route layer.
         .route(
-            "/organizations/:organization_id/coaching_relationships",
+            "/organizations/{organization_id}/coaching_relationships",
             post(organization::coaching_relationship_controller::create),
         )
         .merge(
-            // GET /organizations/:organization_id/coaching_relationships
+            // GET /organizations/{organization_id}/coaching_relationships
             Router::new().route(
-                "/organizations/:organization_id/coaching_relationships",
+                "/organizations/{organization_id}/coaching_relationships",
                 get(organization::coaching_relationship_controller::index),
             ),
         )
         .route(
-            "/organizations/:organization_id/coaching_relationships/:relationship_id",
+            "/organizations/{organization_id}/coaching_relationships/{relationship_id}",
             get(organization::coaching_relationship_controller::read),
         )
         .route(
-            "/organizations/:organization_id/coaching_relationships/:relationship_id/goal_progress",
+            "/organizations/{organization_id}/coaching_relationships/{relationship_id}/goal_progress",
             get(organization::coaching_relationship_controller::goal_progress),
         )
-        // PUT /organizations/:organization_id/coaching_relationships/:relationship_id/kind
+        // PUT /organizations/{organization_id}/coaching_relationships/{relationship_id}/kind
         // Authorized by the OrganizationAdminAccess extractor, not a route layer.
         .route(
-            "/organizations/:organization_id/coaching_relationships/:relationship_id/kind",
+            "/organizations/{organization_id}/coaching_relationships/{relationship_id}/kind",
             put(organization::coaching_relationship_controller::switch_kind),
         )
-        // GET /organizations/:organization_id/coaching_relationships/actions
+        // GET /organizations/{organization_id}/coaching_relationships/actions
         // Batch endpoint — returns actions across all coaching relationships
         // where the authenticated user is the coach, with optional assignee filter
         .route(
-            "/organizations/:organization_id/coaching_relationships/actions",
+            "/organizations/{organization_id}/coaching_relationships/actions",
             get(organization::coaching_relationship::actions_controller::index),
         )
-        // GET /organizations/:organization_id/coaching_relationships/:relationship_id/actions
+        // GET /organizations/{organization_id}/coaching_relationships/{relationship_id}/actions
         // Single relationship — CoachingRelationshipAccess extractor handles participant auth
         .route(
-            "/organizations/:organization_id/coaching_relationships/:relationship_id/actions",
+            "/organizations/{organization_id}/coaching_relationships/{relationship_id}/actions",
             get(organization::coaching_relationship::actions_controller::read),
         )
         .route_layer(from_fn(require_auth))
@@ -524,35 +527,35 @@ fn organization_coaching_relationship_routes(app_state: AppState) -> Router {
 fn organization_user_routes(app_state: AppState) -> Router {
     Router::new()
         .merge(
-            // GET /organizations/:organization_id/users
+            // GET /organizations/{organization_id}/users
             Router::new().route(
-                "/organizations/:organization_id/users",
+                "/organizations/{organization_id}/users",
                 get(organization::user_controller::index),
             ),
         )
         // The routes below are authorized by the OrganizationAdminAccess extractor,
         // not a route layer.
         .route(
-            "/organizations/:organization_id/users",
+            "/organizations/{organization_id}/users",
             post(organization::user_controller::create),
         )
         .route(
-            "/organizations/:organization_id/users/:user_id/resend-invite",
+            "/organizations/{organization_id}/users/{user_id}/resend-invite",
             post(organization::user_controller::resend_invite),
         )
         .route(
-            "/organizations/:organization_id/users/:user_id",
+            "/organizations/{organization_id}/users/{user_id}",
             delete(organization::user_controller::delete),
         )
         .route(
-            "/organizations/:organization_id/users/:user_id/role",
+            "/organizations/{organization_id}/users/{user_id}/role",
             get(organization::user::role_controller::read_role)
                 .post(organization::user::role_controller::attach_role)
                 .put(organization::user::role_controller::update_role)
                 .delete(organization::user::role_controller::remove_role),
         )
         .route(
-            "/organizations/:organization_id/user_activity",
+            "/organizations/{organization_id}/user_activity",
             get(organization::user_activity_controller::index),
         )
         .route_layer(from_fn(require_auth))
@@ -567,17 +570,17 @@ pub fn organization_routes(app_state: AppState) -> Router {
         .route("/organizations", get(organization_controller::index))
         .route("/organizations", post(organization_controller::create))
         .route(
-            "/organizations/:organization_id",
+            "/organizations/{organization_id}",
             get(organization_controller::read)
                 .put(organization_controller::update)
                 .delete(organization_controller::delete),
         )
         .route(
-            "/organizations/:organization_id/archive",
+            "/organizations/{organization_id}/archive",
             post(organization_controller::archive),
         )
         .route(
-            "/organizations/:organization_id/unarchive",
+            "/organizations/{organization_id}/unarchive",
             post(organization_controller::unarchive),
         )
         .route_layer(from_fn(require_auth))
@@ -588,15 +591,15 @@ pub fn goal_routes(app_state: AppState) -> Router {
     Router::new()
         .route("/goals", post(goal_controller::create))
         .route("/goals", get(goal_controller::index))
-        .route("/goals/:id", put(goal_controller::update))
-        .route("/goals/:id", delete(goal_controller::delete))
-        .route("/goals/:id", get(goal_controller::read))
-        .route("/goals/:id/status", put(goal_controller::update_status))
+        .route("/goals/{id}", put(goal_controller::update))
+        .route("/goals/{id}", delete(goal_controller::delete))
+        .route("/goals/{id}", get(goal_controller::read))
+        .route("/goals/{id}/status", put(goal_controller::update_status))
         .route(
-            "/goals/:id/sessions",
+            "/goals/{id}/sessions",
             get(goal_controller::coaching_sessions_by_goal),
         )
-        .route("/goals/:id/progress", get(goal_controller::progress))
+        .route("/goals/{id}/progress", get(goal_controller::progress))
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
 }
@@ -604,15 +607,15 @@ pub fn goal_routes(app_state: AppState) -> Router {
 fn coaching_session_goal_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/goals",
+            "/coaching_sessions/{coaching_session_id}/goals",
             post(coaching_session::goal_controller::create),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/goals/:id",
+            "/coaching_sessions/{coaching_session_id}/goals/{id}",
             delete(coaching_session::goal_controller::delete),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/goals",
+            "/coaching_sessions/{coaching_session_id}/goals",
             get(coaching_session::goal_controller::index),
         )
         .route(
@@ -628,11 +631,11 @@ pub fn user_routes(app_state: AppState) -> Router {
         // GET /users?email= — authorized in the handler against the target user.
         .route("/users", get(user_controller::index))
         .route(
-            "/users/:user_id",
+            "/users/{user_id}",
             get(user_controller::read).put(user_controller::update),
         )
         .route(
-            "/users/:user_id/notification_settings",
+            "/users/{user_id}/notification_settings",
             get(user::notification_settings_controller::read)
                 .put(user::notification_settings_controller::update),
         )
@@ -643,7 +646,7 @@ pub fn user_routes(app_state: AppState) -> Router {
 pub fn user_password_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/users/:user_id/password",
+            "/users/{user_id}/password",
             put(user::password_controller::update_password),
         )
         .route_layer(from_fn(require_auth))
@@ -725,7 +728,7 @@ fn jwt_routes(app_state: AppState) -> Router {
 fn user_organizations_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/users/:user_id/organizations",
+            "/users/{user_id}/organizations",
             get(user::organization_controller::index),
         )
         .route_layer(from_fn(require_auth))
@@ -735,7 +738,7 @@ fn user_organizations_routes(app_state: AppState) -> Router {
 fn user_actions_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/users/:user_id/actions",
+            "/users/{user_id}/actions",
             get(user::action_controller::index),
         )
         .route_layer(from_fn(require_auth))
@@ -745,15 +748,15 @@ fn user_actions_routes(app_state: AppState) -> Router {
 fn user_coaching_sessions_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/users/:user_id/coaching_sessions",
+            "/users/{user_id}/coaching_sessions",
             get(user::coaching_session_controller::index),
         )
         .route(
-            "/users/:user_id/coaching_sessions/counts",
+            "/users/{user_id}/coaching_sessions/counts",
             get(user::coaching_session_controller::counts),
         )
         .route(
-            "/users/:user_id/coaching_sessions/nearest",
+            "/users/{user_id}/coaching_sessions/nearest",
             get(user::coaching_session_controller::nearest),
         )
         .route_layer(from_fn(require_auth))
@@ -762,7 +765,7 @@ fn user_coaching_sessions_routes(app_state: AppState) -> Router {
 
 fn user_goals_routes(app_state: AppState) -> Router {
     Router::new()
-        .route("/users/:user_id/goals", get(user::goal_controller::index))
+        .route("/users/{user_id}/goals", get(user::goal_controller::index))
         .route_layer(from_fn(require_auth))
         .with_state(app_state)
 }
@@ -770,7 +773,7 @@ fn user_goals_routes(app_state: AppState) -> Router {
 fn user_coaching_relationships_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/users/:user_id/coaching-relationships",
+            "/users/{user_id}/coaching-relationships",
             get(user::coaching_relationships_controller::index),
         )
         .route_layer(from_fn(require_auth))
@@ -788,19 +791,19 @@ fn sse_routes(app_state: AppState) -> Router {
 fn oauth_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/oauth/:provider/authorize",
+            "/oauth/{provider}/authorize",
             get(oauth_controller::authorize),
         )
         .route("/oauth/connections", get(oauth_controller::index))
         .route(
-            "/oauth/connections/:provider",
+            "/oauth/connections/{provider}",
             get(oauth_controller::read).delete(oauth_controller::delete),
         )
         .route_layer(from_fn(require_auth))
         .merge(
             // Callback doesn't require auth (user is redirected back from Google, or Zoom)
             Router::new().route(
-                "/oauth/:provider/callback",
+                "/oauth/{provider}/callback",
                 get(oauth_callback_controller::callback),
             ),
         )
@@ -810,7 +813,7 @@ fn oauth_routes(app_state: AppState) -> Router {
 fn coaching_session_meeting_recording_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/meeting_recording",
+            "/coaching_sessions/{coaching_session_id}/meeting_recording",
             get(coaching_session::meeting_recording_controller::read)
                 .post(coaching_session::meeting_recording_controller::create)
                 .delete(coaching_session::meeting_recording_controller::delete),
@@ -822,25 +825,25 @@ fn coaching_session_meeting_recording_routes(app_state: AppState) -> Router {
 fn coaching_session_topic_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/topics",
+            "/coaching_sessions/{coaching_session_id}/topics",
             get(coaching_session::topic_controller::index)
                 .post(coaching_session::topic_controller::create),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/topics/reorder",
+            "/coaching_sessions/{coaching_session_id}/topics/reorder",
             patch(coaching_session::topic_controller::reorder),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/topics/:topic_id",
+            "/coaching_sessions/{coaching_session_id}/topics/{topic_id}",
             put(coaching_session::topic_controller::update)
                 .delete(coaching_session::topic_controller::delete),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/topics/:topic_id/status",
+            "/coaching_sessions/{coaching_session_id}/topics/{topic_id}/status",
             patch(coaching_session::topic_controller::set_status),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/topics/:topic_id/undo",
+            "/coaching_sessions/{coaching_session_id}/topics/{topic_id}/undo",
             post(coaching_session::topic_controller::undo),
         )
         .route_layer(from_fn(require_auth))
@@ -850,24 +853,24 @@ fn coaching_session_topic_routes(app_state: AppState) -> Router {
 fn coaching_session_transcript_suggestion_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions",
             get(coaching_session::transcript_suggestion_controller::index),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions/scan",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions/scan",
             get(coaching_session::transcript_suggestion_controller::scan)
                 .post(coaching_session::transcript_suggestion_controller::start_scan),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions/:suggestion_id/accept",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions/{suggestion_id}/accept",
             post(coaching_session::transcript_suggestion_controller::accept),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions/:suggestion_id/dismiss",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions/{suggestion_id}/dismiss",
             post(coaching_session::transcript_suggestion_controller::dismiss),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions/:suggestion_id/restore",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions/{suggestion_id}/restore",
             post(coaching_session::transcript_suggestion_controller::restore),
         )
         .route_layer(from_fn(require_auth))
@@ -891,17 +894,17 @@ fn coaching_session_image_routes(app_state: AppState) -> Router {
 
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/images",
+            "/coaching_sessions/{coaching_session_id}/images",
             post(coaching_session::image_controller::create)
                 .layer(DefaultBodyLimit::max(body_limit)),
         )
         .route(
-            "/coaching_session_images/:image_id",
+            "/coaching_session_images/{image_id}",
             get(coaching_session::image_controller::read)
                 .delete(coaching_session::image_controller::delete),
         )
         .route(
-            "/coaching_session_images/:image_id/restore",
+            "/coaching_session_images/{image_id}/restore",
             post(coaching_session::image_controller::restore),
         )
         .route_layer(from_fn(require_auth))
@@ -911,11 +914,11 @@ fn coaching_session_image_routes(app_state: AppState) -> Router {
 fn coaching_session_transcription_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/transcriptions",
+            "/coaching_sessions/{coaching_session_id}/transcriptions",
             get(coaching_session::transcription_controller::read_latest),
         )
         .route(
-            "/coaching_sessions/:coaching_session_id/transcriptions/:transcription_id",
+            "/coaching_sessions/{coaching_session_id}/transcriptions/{transcription_id}",
             get(coaching_session::transcription_controller::read),
         )
         .route_layer(from_fn(require_auth))
@@ -925,7 +928,7 @@ fn coaching_session_transcription_routes(app_state: AppState) -> Router {
 fn coaching_session_transcription_segment_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
-            "/coaching_sessions/:coaching_session_id/transcriptions/:transcription_id/transcription_segments",
+            "/coaching_sessions/{coaching_session_id}/transcriptions/{transcription_id}/transcription_segments",
             get(coaching_session::transcription_segment_controller::index),
         )
         .route_layer(from_fn(require_auth))

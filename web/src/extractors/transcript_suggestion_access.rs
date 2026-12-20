@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::{request::Parts, StatusCode},
 };
@@ -14,7 +13,7 @@ use crate::{
 };
 
 /// Verifies the authenticated user is a participant of the path session AND that the
-/// `:suggestion_id` suggestion belongs to that session.
+/// `{suggestion_id}` suggestion belongs to that session.
 ///
 /// Composes `CoachingSessionAccess`, then loads the suggestion and confirms it belongs to the
 /// path session. A refusal or missing record is 404 so a suggestion in an inaccessible session
@@ -24,7 +23,6 @@ pub(crate) struct TranscriptSuggestionAccess {
     pub suggestion: transcript_suggestion::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for TranscriptSuggestionAccess
 where
     AppState: FromRef<S>,
@@ -84,7 +82,7 @@ mod tests {
     async fn coach_reads_a_suggestion(db: MockDatabase, w: &support::Fixture) -> Response {
         let db = Arc::new(db.into_connection());
         let routes = Router::new().route(
-            "/coaching_sessions/:coaching_session_id/transcript_suggestions/:suggestion_id",
+            "/coaching_sessions/{coaching_session_id}/transcript_suggestions/{suggestion_id}",
             get(protected_route),
         );
         support::send(

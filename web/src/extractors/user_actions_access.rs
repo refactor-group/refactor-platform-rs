@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -15,11 +14,10 @@ use crate::{
     AppState,
 };
 
-/// Admits the `:user_id` user themselves, or a coach of theirs who is still a member of that
+/// Admits the `{user_id}` user themselves, or a coach of theirs who is still a member of that
 /// relationship's organization. On success, yields the target user id.
 pub(crate) struct UserActionsAccess(pub Id);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for UserActionsAccess
 where
     AppState: FromRef<S>,
@@ -82,7 +80,7 @@ mod tests {
                 .append_query_errors([DbErr::Custom("statement failed".to_string())])
                 .into_connection(),
         );
-        let routes = Router::new().route("/users/:user_id/actions", get(protected_route));
+        let routes = Router::new().route("/users/{user_id}/actions", get(protected_route));
 
         let response = support::send(
             routes,

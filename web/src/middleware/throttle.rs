@@ -18,11 +18,29 @@
 //! See `docs/architecture/throttling.md` for the design, trust assumption,
 //! and horizontal-scaling notes.
 
-use governor::middleware::NoOpMiddleware;
-use std::sync::Arc;
-use tower_governor::{
-    governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+use axum::body::Body;
+use axum::http::{header::RETRY_AFTER, HeaderMap, HeaderName, Response};
+use governor::{
+    clock::{DefaultClock, QuantaInstant},
+    middleware::NoOpMiddleware,
+    state::keyed::DefaultKeyedStateStore,
+    RateLimiter,
 };
+use std::net::IpAddr;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use tower_governor::{
+    governor::{GovernorConfig, GovernorConfigBuilder},
+    key_extractor::SmartIpKeyExtractor,
+    GovernorError, GovernorLayer,
+};
+
+/// How often each throttle drops per-IP state that has fully replenished.
+const EVICTION_INTERVAL: Duration = Duration::from_secs(60);
+
+type Middleware = NoOpMiddleware<QuantaInstant>;
+type Config = GovernorConfig<SmartIpKeyExtractor, Middleware>;
+type Limiter = RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock, Middleware>;
 
 /// A request throttle that can produce a tower layer to attach to a Router.
 ///
@@ -131,7 +149,7 @@ const _AUTH_ENDPOINT_BOUNDS_CHECK: () = {
 };
 
 impl Throttle for PerIpThrottle {
-    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<governor::clock::QuantaInstant>>;
+    type Layer = GovernorLayer<SmartIpKeyExtractor, Middleware, Body>;
 
     fn into_layer(self) -> Self::Layer {
         let config = Arc::new(
@@ -142,7 +160,50 @@ impl Throttle for PerIpThrottle {
                 .finish()
                 .expect("invalid throttle config (period_secs and burst must be > 0)"),
         );
-        GovernorLayer { config }
+        layer_with_eviction(config, EVICTION_INTERVAL)
+    }
+}
+
+/// Builds the layer and starts evicting its idle per-IP state every `interval`.
+fn layer_with_eviction(
+    config: Arc<Config>,
+    interval: Duration,
+) -> GovernorLayer<SmartIpKeyExtractor, Middleware, Body> {
+    tokio::spawn(evict_idle_keys(Arc::downgrade(config.limiter()), interval));
+    GovernorLayer::new(config).error_handler(round_wait_up)
+}
+
+/// Rounds the wait up, so a throttled client never sees `retry-after: 0`.
+fn round_wait_up(error: GovernorError) -> Response<Body> {
+    match error {
+        GovernorError::TooManyRequests { wait_time, .. } => {
+            let wait_time = wait_time + 1;
+            let headers = HeaderMap::from_iter([
+                (RETRY_AFTER, wait_time.into()),
+                (
+                    HeaderName::from_static("x-ratelimit-after"),
+                    wait_time.into(),
+                ),
+            ]);
+            GovernorError::TooManyRequests {
+                wait_time,
+                headers: Some(headers),
+            }
+            .into()
+        }
+        other => other.into(),
+    }
+}
+
+/// Drops replenished keys every `interval` until the limiter itself is dropped.
+async fn evict_idle_keys(limiter: Weak<Limiter>, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        let Some(limiter) = limiter.upgrade() else {
+            return;
+        };
+        limiter.retain_recent();
+        limiter.shrink_to_fit();
     }
 }
 
@@ -186,6 +247,26 @@ mod tests {
             .layer(PerIpThrottle::new(ThrottlePolicy::AUTH_ENDPOINT).into_layer())
     }
 
+    /// A sub-second wait is sent as 1, not 0, in both headers.
+    #[tokio::test]
+    async fn a_sub_second_wait_is_rounded_up_to_one_second() {
+        let app = Router::new()
+            .route("/test", get(ok_handler))
+            .layer(PerIpThrottle::new(ThrottlePolicy::SEARCH_ENDPOINT).into_layer());
+        for _ in 0..ThrottlePolicy::SEARCH_ENDPOINT.burst {
+            app.clone()
+                .oneshot(req_from_ip("203.0.113.9"))
+                .await
+                .unwrap();
+        }
+
+        let res = app.oneshot(req_from_ip("203.0.113.9")).await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()["retry-after"], "1");
+        assert_eq!(res.headers()["x-ratelimit-after"], "1");
+    }
+
     /// Build a request with a specific simulated client IP via
     /// `X-Forwarded-For` (which `SmartIpKeyExtractor` picks up).
     fn req_from_ip(ip: &str) -> Request<Body> {
@@ -207,6 +288,7 @@ mod tests {
         let total = burst + 3;
 
         let mut statuses = Vec::with_capacity(total);
+        let mut throttled_headers = Vec::new();
         for _ in 0..total {
             let res = app
                 .clone()
@@ -214,6 +296,9 @@ mod tests {
                 .await
                 .unwrap();
             statuses.push(res.status());
+            if res.status() == StatusCode::TOO_MANY_REQUESTS {
+                throttled_headers.push(res.headers().clone());
+            }
         }
 
         let ok_count = statuses.iter().filter(|s| s.is_success()).count();
@@ -243,6 +328,14 @@ mod tests {
                     "request {i} should be 429"
                 );
             }
+        }
+        // Every 429 tells the client when to retry.
+        for headers in &throttled_headers {
+            assert!(headers.contains_key("retry-after"), "429 lacks retry-after");
+            assert!(
+                headers.contains_key("x-ratelimit-after"),
+                "429 lacks x-ratelimit-after"
+            );
         }
     }
 
@@ -293,6 +386,37 @@ mod tests {
             StatusCode::OK,
             "IP-B must have its own bucket — exhausting IP-A must not throttle IP-B"
         );
+    }
+
+    /// Eviction: once each IP's bucket has fully replenished, its state is dropped,
+    /// so the limiter does not grow with every client it has ever seen.
+    #[tokio::test]
+    async fn per_ip_throttle_evicts_replenished_ips() {
+        let config = Arc::new(
+            GovernorConfigBuilder::default()
+                .per_second(1)
+                .burst_size(1)
+                .key_extractor(SmartIpKeyExtractor)
+                .finish()
+                .expect("valid test throttle config"),
+        );
+        let app = Router::new()
+            .route("/test", get(ok_handler))
+            .layer(layer_with_eviction(
+                config.clone(),
+                Duration::from_millis(100),
+            ));
+
+        for ip in ["203.0.113.31", "203.0.113.32", "203.0.113.33"] {
+            let res = app.clone().oneshot(req_from_ip(ip)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(config.limiter().len(), 3);
+
+        // A key drops once two periods pass: one to replenish, one past that.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+
+        assert_eq!(config.limiter().len(), 0, "replenished IPs must be evicted");
     }
 
     // Sanity check on AUTH_ENDPOINT policy bounds is now a compile-time

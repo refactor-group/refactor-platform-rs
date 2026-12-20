@@ -16,7 +16,7 @@ use crate::extractors::relationship_access_test_support::{
 use crate::AppState;
 
 fn status_routes() -> Router<AppState> {
-    Router::new().route("/goals/:id/status", put(update_status))
+    Router::new().route("/goals/{id}/status", put(update_status))
 }
 
 /// An in-progress goal in the shared relationship.

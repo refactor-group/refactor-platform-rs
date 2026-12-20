@@ -7,7 +7,7 @@
 //! `Visibility` — the same way resource handlers receive their access proofs.
 //! Compilation is pure (preloaded roles, zero queries).
 
-use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
+use axum::{extract::FromRequestParts, http::request::Parts};
 use domain::coaching_relationships::Visibility;
 use domain::search::visibility_for;
 
@@ -15,7 +15,6 @@ use crate::extractors::{authenticated_user::AuthenticatedUser, RejectionType};
 
 pub(crate) struct SearchAccess(pub Visibility);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for SearchAccess
 where
     S: Send + Sync,

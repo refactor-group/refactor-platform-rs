@@ -117,7 +117,7 @@ fn build_app(db: &Arc<sea_orm::DatabaseConnection>) -> Router {
         .merge(
             Router::new()
                 .route(
-                    "/organizations/:organization_id/users/:user_id/role",
+                    "/organizations/{organization_id}/users/{user_id}/role",
                     get(read_role)
                         .post(attach_role)
                         .put(update_role)

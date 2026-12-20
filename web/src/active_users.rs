@@ -19,7 +19,7 @@
 //!
 //! The signed-in users come from the session store's rows. Their format belongs to
 //! `tower-sessions-sqlx-store` (a `Record` encoded with `rmp_serde::to_vec`, in
-//! `postgres_store.rs` as of 0.14.2) and `axum-login` (its data under `axum-login.data`).
+//! `postgres_store.rs` as of 0.16.0) and `axum-login` (its data under `axum-login.data`).
 //! `decodes_the_user_a_login_stores` pins the `Record` and axum-login layouts through a real
 //! login, but its store encodes the way the Postgres store does by copying it, so a store
 //! upgrade that changes the encoding passes the tests: recheck `postgres_store.rs` then. A
@@ -230,6 +230,31 @@ mod tests {
     #[test]
     fn a_blob_that_is_not_a_record_is_an_error() {
         assert!(signed_in_user(b"not a record").is_err());
+    }
+
+    /// The user id inside `GOLDEN_SESSION_V0_13`.
+    const GOLDEN_USER_ID: &str = "adccd6ab-b22c-43e8-af8a-37192da3497e";
+
+    /// A login's stored session, written by tower-sessions 0.13 / axum-login 0.16 / store 0.14.
+    const GOLDEN_SESSION_V0_13: [u8; 211] = [
+        147, 196, 16, 206, 175, 39, 122, 36, 19, 206, 45, 251, 230, 112, 175, 87, 254, 157, 40,
+        129, 175, 97, 120, 117, 109, 45, 108, 111, 103, 105, 110, 46, 100, 97, 116, 97, 130, 169,
+        97, 117, 116, 104, 95, 104, 97, 115, 104, 220, 0, 97, 36, 97, 114, 103, 111, 110, 50, 105,
+        100, 36, 118, 61, 49, 57, 36, 109, 61, 49, 57, 52, 53, 54, 44, 116, 61, 50, 44, 112, 61,
+        49, 36, 90, 66, 117, 89, 50, 119, 84, 119, 82, 90, 108, 55, 104, 43, 121, 67, 115, 73, 67,
+        117, 53, 65, 36, 109, 90, 57, 98, 106, 120, 107, 47, 43, 106, 116, 116, 99, 47, 55, 110,
+        111, 114, 122, 53, 73, 86, 70, 98, 101, 83, 79, 122, 75, 99, 97, 69, 101, 118, 86, 53, 75,
+        102, 84, 84, 80, 90, 103, 167, 117, 115, 101, 114, 95, 105, 100, 217, 36, 97, 100, 99, 99,
+        100, 54, 97, 98, 45, 98, 50, 50, 99, 45, 52, 51, 101, 56, 45, 97, 102, 56, 97, 45, 51, 55,
+        49, 57, 50, 100, 97, 51, 52, 57, 55, 101, 153, 205, 7, 234, 205, 1, 99, 4, 47, 18, 206, 42,
+        7, 28, 8, 0, 0, 0,
+    ];
+
+    #[test]
+    fn decodes_the_user_of_a_session_stored_before_the_upgrade() {
+        let expected: Id = GOLDEN_USER_ID.parse().unwrap();
+
+        assert_eq!(signed_in_user(&GOLDEN_SESSION_V0_13), Ok(Some(expected)));
     }
 }
 

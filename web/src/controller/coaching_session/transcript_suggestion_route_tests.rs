@@ -31,7 +31,7 @@ use super::{accept, dismiss, index, restore, scan, start_scan};
 use crate::middleware::auth::require_auth;
 use crate::AppState;
 
-const BASE: &str = "/coaching_sessions/:coaching_session_id/transcript_suggestions";
+const BASE: &str = "/coaching_sessions/{coaching_session_id}/transcript_suggestions";
 
 fn user(email: &str) -> users::Model {
     let now = Utc::now();
@@ -156,9 +156,9 @@ fn build_app(db: &Arc<DatabaseConnection>) -> Router {
             Router::new()
                 .route(BASE, get(index))
                 .route(&format!("{BASE}/scan"), get(scan).post(start_scan))
-                .route(&format!("{BASE}/:suggestion_id/accept"), post(accept))
-                .route(&format!("{BASE}/:suggestion_id/dismiss"), post(dismiss))
-                .route(&format!("{BASE}/:suggestion_id/restore"), post(restore))
+                .route(&format!("{BASE}/{{suggestion_id}}/accept"), post(accept))
+                .route(&format!("{BASE}/{{suggestion_id}}/dismiss"), post(dismiss))
+                .route(&format!("{BASE}/{{suggestion_id}}/restore"), post(restore))
                 .route_layer(from_fn(require_auth)),
         )
         .layer(auth_layer)

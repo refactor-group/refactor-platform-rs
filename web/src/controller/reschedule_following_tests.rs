@@ -1,4 +1,4 @@
-//! `POST /coaching_session_series/:id/reschedule`, driven through the real router with a
+//! `POST /coaching_session_series/{id}/reschedule`, driven through the real router with a
 //! logged-in session and a mock database. Which rows move is covered in `domain`.
 
 use std::collections::BTreeMap;

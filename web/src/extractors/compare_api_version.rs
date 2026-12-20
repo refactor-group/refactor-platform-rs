@@ -1,7 +1,6 @@
 use crate::extractors::RejectionType;
 use crate::AppState;
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::{header::HeaderValue, request::Parts, StatusCode},
 };
@@ -10,7 +9,6 @@ use service::config::ApiVersion;
 
 pub struct CompareApiVersion(pub HeaderValue);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CompareApiVersion
 where
     AppState: FromRef<S>,
@@ -32,7 +30,7 @@ where
             .ok()
             .unwrap_or_else(|| HeaderValue::from_static(ApiVersion::default_version()));
 
-        Ok(is_current_api_version(version, &api_version)?)
+        is_current_api_version(version, &api_version)
     }
 }
 

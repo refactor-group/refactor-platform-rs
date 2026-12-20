@@ -106,7 +106,7 @@ fn build_app(db: &Arc<sea_orm::DatabaseConnection>) -> Router {
         )
         .merge(
             Router::new()
-                .route("/coaching_sessions/:coaching_session_id/view", post(view))
+                .route("/coaching_sessions/{coaching_session_id}/view", post(view))
                 .route_layer(from_fn(require_auth)),
         )
         .layer(auth_layer)

@@ -1,4 +1,4 @@
-use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
+use axum::{extract::FromRequestParts, http::request::Parts};
 use domain::users;
 use log::*;
 
@@ -6,10 +6,9 @@ use crate::extractors::{
     authenticated_user::AuthenticatedUser, forbidden, parse_path_id_from_parts, RejectionType,
 };
 
-/// Admits only the `:user_id` user themselves, yielding that user.
+/// Admits only the `{user_id}` user themselves, yielding that user.
 pub(crate) struct UserSelfAccess(pub users::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for UserSelfAccess
 where
     S: Send + Sync,

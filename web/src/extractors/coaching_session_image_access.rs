@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -14,7 +13,7 @@ use crate::{
 };
 
 /// Verifies the authenticated user participates in the coaching session that owns the
-/// `:image_id` note image.
+/// `{image_id}` note image.
 ///
 /// The image id travels inside permanent CRDT note bytes and is therefore never a bearer
 /// token: access is re-evaluated on every request against the session's current
@@ -23,7 +22,6 @@ use crate::{
 /// the image model so the handler needs no second query.
 pub(crate) struct CoachingSessionImageAccess(pub coaching_session_images::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionImageAccess
 where
     AppState: FromRef<S>,
@@ -84,7 +82,7 @@ mod tests {
                 .append_query_errors([DbErr::Custom("statement failed".to_string())])
                 .into_connection(),
         );
-        let routes = Router::new().route("/images/:image_id", get(protected_route));
+        let routes = Router::new().route("/images/{image_id}", get(protected_route));
 
         let response = support::send(
             routes,

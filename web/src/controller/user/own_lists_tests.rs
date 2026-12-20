@@ -20,7 +20,7 @@ const NO_ORG: &str = " AND $";
 
 fn routes() -> Router<AppState> {
     Router::new().route(
-        "/users/:user_id/coaching_sessions/counts",
+        "/users/{user_id}/coaching_sessions/counts",
         get(coaching_session_controller::counts),
     )
 }

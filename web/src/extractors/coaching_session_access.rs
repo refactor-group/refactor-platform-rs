@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode},
 };
@@ -25,7 +24,7 @@ use log::*;
 /// Extractor that verifies the authenticated user is a participant (coach or coachee)
 /// in the coaching session identified by `coaching_session_id` in the URL path.
 ///
-/// Works for any route containing `:coaching_session_id` regardless of other path params.
+/// Works for any route containing `{coaching_session_id}` regardless of other path params.
 /// On success, yields the coaching session model so the handler can use it without an
 /// additional database query.
 pub(crate) struct CoachingSessionAccess(pub coaching_sessions::Model);
@@ -56,7 +55,6 @@ struct SessionQueryParams {
     coaching_session_id: Id,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionAccess
 where
     AppState: FromRef<S>,
@@ -70,7 +68,6 @@ where
     }
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionContextAccess
 where
     AppState: FromRef<S>,
@@ -84,7 +81,6 @@ where
     }
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionSchedulingAccess
 where
     AppState: FromRef<S>,
@@ -115,7 +111,6 @@ where
     }
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionQueryAccess
 where
     AppState: FromRef<S>,
@@ -352,7 +347,7 @@ mod tests {
             .merge(
                 Router::new()
                     .route(
-                        "/coaching_sessions/:coaching_session_id",
+                        "/coaching_sessions/{coaching_session_id}",
                         get(protected_route),
                     )
                     .route_layer(from_fn(require_auth)),
@@ -396,7 +391,7 @@ mod tests {
                 .into_connection(),
         );
         let routes = Router::new().route(
-            "/coaching_sessions/:coaching_session_id",
+            "/coaching_sessions/{coaching_session_id}",
             get(protected_route),
         );
 

@@ -1,5 +1,5 @@
-//! `POST /coaching_session_series/:id/resend_invite` and
-//! `POST /coaching_sessions/:id/resend_invite`, driven through the real routers with a
+//! `POST /coaching_session_series/{id}/resend_invite` and
+//! `POST /coaching_sessions/{id}/resend_invite`, driven through the real routers with a
 //! logged-in session and a mock database.
 
 use std::collections::BTreeMap;

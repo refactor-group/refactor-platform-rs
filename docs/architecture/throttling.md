@@ -99,7 +99,7 @@ impl PerIpThrottle {
 }
 
 impl Throttle for PerIpThrottle {
-    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<QuantaInstant>>;
+    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<QuantaInstant>, Body>;
     fn into_layer(self) -> Self::Layer { ... }
 }
 ```
@@ -108,7 +108,7 @@ Each call to `into_layer()` builds a fresh in-process governor — state is per-
 
 ## Trust assumption (critical)
 
-`SmartIpKeyExtractor` (tower_governor 0.4) resolves the client IP from the first of these that holds one:
+`SmartIpKeyExtractor` (tower_governor 0.8) resolves the client IP from the first of these that holds one:
 
 1. `X-Forwarded-For` header, first entry
 2. `X-Real-IP` header
@@ -184,7 +184,7 @@ None of these are in v1 — they belong at the edge (CDN / WAF) rather than the 
 
 ### 429 response shape
 
-`tower_governor`'s default 429 response is plain-text `"Too Many Requests"` plus a `Retry-After` header. We accept this for the throttle layer rather than customizing — it sits at the outer ring of defense and the FE handles 429 generically. Note that the *inner* per-resource rate limits (e.g. password-reset's per-email 429) use the project's structured `{ status_code, error, message }` JSON shape via the error mapper in [`web::error`](../../web/src/error.rs). The two 429 shapes coexist.
+`tower_governor`'s default 429 response is plain text plus `Retry-After` and `X-RateLimit-After` headers. We keep it, except that `round_wait_up` rounds the wait up so a throttled client never sees `0`. We don't customize it further — it sits at the outer ring of defense and the FE handles 429 generically. Note that the *inner* per-resource rate limits (e.g. password-reset's per-email 429) use the project's structured `{ status_code, error, message }` JSON shape via the error mapper in [`web::error`](../../web/src/error.rs). The two 429 shapes coexist.
 
 ## Cross-References
 

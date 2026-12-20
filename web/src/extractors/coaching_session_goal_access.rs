@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts, Query},
     http::request::Parts,
 };
@@ -23,7 +22,6 @@ use crate::{
 /// filter passes here so the handler answers it with a 400. Yields nothing.
 pub(crate) struct CoachingSessionGoalBatchAccess;
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionGoalBatchAccess
 where
     AppState: FromRef<S>,

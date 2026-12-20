@@ -15,7 +15,7 @@ pub async fn require_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    match auth_session.user {
+    match auth_session.user().await {
         Some(_user) => {
             // User is authenticated, continue to the handler
             next.run(request).await

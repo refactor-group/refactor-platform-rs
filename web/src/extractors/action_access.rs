@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -13,7 +12,7 @@ use crate::{
     AppState,
 };
 
-/// Verifies the authenticated user is a participant of the relationship that owns the `:id`
+/// Verifies the authenticated user is a participant of the relationship that owns the `{id}`
 /// action, by way of the action's coaching session.
 ///
 /// An unknown action is a 404; an unknown session is a 404 and a non-participant a 403, as
@@ -23,7 +22,6 @@ pub(crate) struct ActionAccess {
     pub relationship: coaching_relationships::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for ActionAccess
 where
     AppState: FromRef<S>,
