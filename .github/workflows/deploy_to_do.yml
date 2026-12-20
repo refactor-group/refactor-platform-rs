@@ -136,7 +136,7 @@ jobs:
           # ceiling to leave headroom for the migrator, admin sessions, and
           # platform agents. Clap defaults in service/src/config.rs
           # apply if any of these are left unset in the GitHub environment.
-          # DB_MAX_CONNECTIONS is the app's total, split between the main pool and the session store pool.
+          # DB_MAX_CONNECTIONS is the app's one pool, shared by SeaORM and the session store.
           # With DATABASE_POOL_URL set it counts client connections to PgBouncer, and the pool's
           # size in DigitalOcean caps server connections. Queries beyond the pool size wait in
           # PgBouncer's queue; keeping this near twice the pool size bounds that queue, and

@@ -5782,7 +5782,6 @@ dependencies = [
  "serde_json",
  "service",
  "sha2 0.10.9",
- "sqlx",
  "sse",
  "time",
  "tokio",
