@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Verifies the authenticated user is a participant of the path session AND that the
-/// `:suggestion_id` suggestion belongs to that session.
+/// `{suggestion_id}` suggestion belongs to that session.
 ///
 /// Composes `CoachingSessionAccess`, then loads the suggestion and confirms it belongs to the
 /// path session. A refusal or missing record is 404 so a suggestion in an inaccessible session

@@ -20,7 +20,7 @@ use log::*;
 /// Extracts a coaching session series and verifies the authenticated user is
 /// a participant (coach OR coachee) of its parent relationship.
 ///
-/// Used by read-only routes: `GET /coaching_session_series/:id`.
+/// Used by read-only routes: `GET /coaching_session_series/{id}`.
 pub(crate) struct CoachingSessionSeriesAccess(pub CoachingSessionSeriesApi::Model);
 
 impl<S> FromRequestParts<S> for CoachingSessionSeriesAccess
@@ -40,7 +40,7 @@ where
 }
 
 /// For routes that change a series (`PUT`, reschedule-following, `DELETE` and resend invite on
-/// `/coaching_session_series/:id`): loads the series and issues the caller a scheduling permit
+/// `/coaching_session_series/{id}`): loads the series and issues the caller a scheduling permit
 /// for its relationship. 404 when the series doesn't exist, 403 when the caller may not schedule
 /// it.
 pub(crate) struct CoachingSessionSeriesSchedulingAccess(
@@ -62,7 +62,7 @@ where
     }
 }
 
-/// Shared lookup: pull the authenticated user, extract `:id` from the path, and load the
+/// Shared lookup: pull the authenticated user, extract `{id}` from the path, and load the
 /// series with its relationship. The caller decides what membership rule to enforce on it.
 async fn resolve<S>(
     parts: &mut Parts,

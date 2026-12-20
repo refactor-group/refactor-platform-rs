@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Verifies the authenticated user participates in the coaching session that owns the
-/// `:image_id` note image.
+/// `{image_id}` note image.
 ///
 /// The image id travels inside permanent CRDT note bytes and is therefore never a bearer
 /// token: access is re-evaluated on every request against the session's current

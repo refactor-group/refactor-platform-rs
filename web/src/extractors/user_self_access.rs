@@ -6,7 +6,7 @@ use crate::extractors::{
     authenticated_user::AuthenticatedUser, forbidden, parse_path_id_from_parts, RejectionType,
 };
 
-/// Admits only the `:user_id` user themselves, yielding that user.
+/// Admits only the `{user_id}` user themselves, yielding that user.
 pub(crate) struct UserSelfAccess(pub users::Model);
 
 impl<S> FromRequestParts<S> for UserSelfAccess

@@ -12,7 +12,7 @@ use crate::{
     AppState,
 };
 
-/// Verifies the authenticated user is a participant of the relationship that owns the `:id`
+/// Verifies the authenticated user is a participant of the relationship that owns the `{id}`
 /// agreement, by way of the agreement's coaching session.
 ///
 /// An unknown agreement is a 404; an unknown session is a 404 and a non-participant a 403, as

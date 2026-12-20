@@ -13,7 +13,7 @@ use crate::{
     AppState,
 };
 
-/// Verifies the authenticated user is a participant of the relationship that owns the `:id`
+/// Verifies the authenticated user is a participant of the relationship that owns the `{id}`
 /// goal.
 ///
 /// An unknown goal is a 404 and a non-participant a 403, as for [`authorize_relationship`].

@@ -23,7 +23,7 @@ pub struct OAuthCallback {
     pub state: Option<String>,
 }
 
-/// GET /oauth/:provider/callback
+/// GET /oauth/{provider}/callback
 ///
 /// Handles the OAuth callback from a provider after user authorization.
 /// Note: This endpoint doesn't require x-version header as it's called via the provider's redirect.

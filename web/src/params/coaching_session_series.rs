@@ -21,7 +21,7 @@ pub(crate) struct CreateParams {
     pub(crate) duration_minutes: Option<i16>,
 }
 
-/// Request body for `POST /coaching_session_series/:id/reschedule`. Moves one session and
+/// Request body for `POST /coaching_session_series/{id}/reschedule`. Moves one session and
 /// every session after it onto a new schedule, in place.
 #[derive(Debug, Deserialize, ToSchema)]
 pub(crate) struct RescheduleFollowingParams {

@@ -48,7 +48,7 @@ impl From<oauth_connections::Model> for ConnectionResponse {
     }
 }
 
-/// GET /oauth/:provider/authorize
+/// GET /oauth/{provider}/authorize
 ///
 /// Initiates a Provider's OAuth flow by redirecting to their authorization endpoint.
 /// Note: This endpoint doesn't require x-version header as it's called via browser redirect.
@@ -115,7 +115,7 @@ pub async fn index(
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), connections)))
 }
 
-/// GET /oauth/connections/:provider
+/// GET /oauth/connections/{provider}
 ///
 /// Returns the OAuth connection for the authenticated user and given provider, or 404 if not connected.
 #[utoipa::path(
@@ -149,7 +149,7 @@ pub async fn read(
     )))
 }
 
-/// DELETE /oauth/connections/:provider
+/// DELETE /oauth/connections/{provider}
 ///
 /// Disconnects (deletes) the OAuth connection for the authenticated user and given provider.
 ///

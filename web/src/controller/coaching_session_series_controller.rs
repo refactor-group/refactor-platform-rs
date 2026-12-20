@@ -87,7 +87,7 @@ pub async fn create(
     .into_response())
 }
 
-/// `GET /coaching_session_series/:id` — read one series with its sessions.
+/// `GET /coaching_session_series/{id}`: read one series with its sessions.
 #[utoipa::path(
     get,
     path = "/coaching_session_series/{id}",
@@ -148,7 +148,7 @@ pub async fn index(
 
 /// Reschedule one session of a series and every session after it.
 ///
-/// `POST /coaching_session_series/:id/reschedule`. The sessions move in place and keep their
+/// `POST /coaching_session_series/{id}/reschedule`. The sessions move in place and keep their
 /// ids and content. A session moved or resized on its own keeps that date or length; the
 /// chosen session always takes the request's. When earlier sessions stay behind, the series
 /// splits and `series` in the response is the new one holding the moved sessions.
@@ -208,7 +208,7 @@ pub async fn reschedule_following(
     )))
 }
 
-/// `DELETE /coaching_session_series/:id` — delete series + future sessions.
+/// `DELETE /coaching_session_series/{id}`: delete series + future sessions.
 /// Past sessions survive as orphan one-offs (FK SET NULL).
 #[utoipa::path(
     delete,
@@ -242,7 +242,7 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /coaching_session_series/:id/resend_invite` — resend the series invite to both
+/// `POST /coaching_session_series/{id}/resend_invite`: resend the series invite to both
 /// participants as it stands today.
 ///
 /// The invite is queued for delivery, after any email about the series sent before it.

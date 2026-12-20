@@ -24,7 +24,7 @@ use log::*;
 /// Extractor that verifies the authenticated user is a participant (coach or coachee)
 /// in the coaching session identified by `coaching_session_id` in the URL path.
 ///
-/// Works for any route containing `:coaching_session_id` regardless of other path params.
+/// Works for any route containing `{coaching_session_id}` regardless of other path params.
 /// On success, yields the coaching session model so the handler can use it without an
 /// additional database query.
 pub(crate) struct CoachingSessionAccess(pub coaching_sessions::Model);

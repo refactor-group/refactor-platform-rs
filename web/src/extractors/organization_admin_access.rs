@@ -13,7 +13,7 @@ use crate::{
     AppState,
 };
 
-/// Authorizes an administrator of the organization named by `:organization_id`.
+/// Authorizes an administrator of the organization named by `{organization_id}`.
 ///
 /// Passes for a global SuperAdmin (`SuperAdmin` with no organization), or for a
 /// user holding `Admin` in that specific organization. Carries the organization

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Verifies the authenticated user is a participant of the path session AND that the
-/// `:topic_id` topic belongs to that session.
+/// `{topic_id}` topic belongs to that session.
 ///
 /// Composes `CoachingSessionAccess` (participant + session check), then loads the topic
 /// and confirms it belongs to the path session. A non-participant gets 403; a topic missing
