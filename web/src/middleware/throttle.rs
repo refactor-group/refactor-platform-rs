@@ -19,6 +19,7 @@
 //! and horizontal-scaling notes.
 
 use axum::body::Body;
+use axum::http::{header::RETRY_AFTER, HeaderMap, HeaderName, Response};
 use governor::{
     clock::{DefaultClock, QuantaInstant},
     middleware::NoOpMiddleware,
@@ -31,7 +32,7 @@ use std::time::Duration;
 use tower_governor::{
     governor::{GovernorConfig, GovernorConfigBuilder},
     key_extractor::SmartIpKeyExtractor,
-    GovernorLayer,
+    GovernorError, GovernorLayer,
 };
 
 /// How often each throttle drops per-IP state that has fully replenished.
@@ -169,7 +170,29 @@ fn layer_with_eviction(
     interval: Duration,
 ) -> GovernorLayer<SmartIpKeyExtractor, Middleware, Body> {
     tokio::spawn(evict_idle_keys(Arc::downgrade(config.limiter()), interval));
-    GovernorLayer::new(config)
+    GovernorLayer::new(config).error_handler(round_wait_up)
+}
+
+/// Rounds the wait up, so a throttled client never sees `retry-after: 0`.
+fn round_wait_up(error: GovernorError) -> Response<Body> {
+    match error {
+        GovernorError::TooManyRequests { wait_time, .. } => {
+            let wait_time = wait_time + 1;
+            let headers = HeaderMap::from_iter([
+                (RETRY_AFTER, wait_time.into()),
+                (
+                    HeaderName::from_static("x-ratelimit-after"),
+                    wait_time.into(),
+                ),
+            ]);
+            GovernorError::TooManyRequests {
+                wait_time,
+                headers: Some(headers),
+            }
+            .into()
+        }
+        other => other.into(),
+    }
 }
 
 /// Drops replenished keys every `interval` until the limiter itself is dropped.
@@ -222,6 +245,26 @@ mod tests {
         Router::new()
             .route("/test", get(ok_handler))
             .layer(PerIpThrottle::new(ThrottlePolicy::AUTH_ENDPOINT).into_layer())
+    }
+
+    /// A sub-second wait is sent as 1, not 0, in both headers.
+    #[tokio::test]
+    async fn a_sub_second_wait_is_rounded_up_to_one_second() {
+        let app = Router::new()
+            .route("/test", get(ok_handler))
+            .layer(PerIpThrottle::new(ThrottlePolicy::SEARCH_ENDPOINT).into_layer());
+        for _ in 0..ThrottlePolicy::SEARCH_ENDPOINT.burst {
+            app.clone()
+                .oneshot(req_from_ip("203.0.113.9"))
+                .await
+                .unwrap();
+        }
+
+        let res = app.oneshot(req_from_ip("203.0.113.9")).await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()["retry-after"], "1");
+        assert_eq!(res.headers()["x-ratelimit-after"], "1");
     }
 
     /// Build a request with a specific simulated client IP via

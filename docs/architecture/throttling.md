@@ -184,7 +184,7 @@ None of these are in v1 — they belong at the edge (CDN / WAF) rather than the 
 
 ### 429 response shape
 
-`tower_governor`'s default 429 response is plain-text `"Too Many Requests"` plus a `Retry-After` header. We accept this for the throttle layer rather than customizing — it sits at the outer ring of defense and the FE handles 429 generically. Note that the *inner* per-resource rate limits (e.g. password-reset's per-email 429) use the project's structured `{ status_code, error, message }` JSON shape via the error mapper in [`web::error`](../../web/src/error.rs). The two 429 shapes coexist.
+`tower_governor`'s default 429 response is plain text plus `Retry-After` and `X-RateLimit-After` headers. We keep it, except that `round_wait_up` rounds the wait up so a throttled client never sees `0`. We don't customize it further — it sits at the outer ring of defense and the FE handles 429 generically. Note that the *inner* per-resource rate limits (e.g. password-reset's per-email 429) use the project's structured `{ status_code, error, message }` JSON shape via the error mapper in [`web::error`](../../web/src/error.rs). The two 429 shapes coexist.
 
 ## Cross-References
 
