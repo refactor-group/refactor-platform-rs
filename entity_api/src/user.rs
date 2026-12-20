@@ -17,7 +17,10 @@ use sea_orm::{
     IntoActiveModel, QuerySelect, RuntimeErr, Set, SqlErr, TransactionTrait,
 };
 use serde::Deserialize;
-use std::sync::{Arc, OnceLock};
+use std::num::NonZero;
+use std::sync::{Arc, LazyLock};
+use std::thread;
+use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 
 pub use entity::users::Role;
@@ -379,44 +382,43 @@ pub async fn delete(db: &impl ConnectionTrait, user_id: Id) -> Result<(), Error>
     Ok(())
 }
 
-pub async fn verify_password(
-    password_to_verify: &str,
-    password_hash: Option<&str>,
-) -> Result<(), Error> {
-    check_password(
-        password_to_verify.to_owned(),
-        password_hash.map(str::to_owned),
-    )
-    .await
+/// A hash of "decoy" with `generate_hash`'s argon2 cost, checked when there is no real hash.
+const DECOY_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$vjyHz1tyRng/mjFS0UKqsQ$DHJDSX0QarfTCmxLkHaXK9ZfJSxQK3r1MS9a47nEcKw";
+
+/// One argon2 check per core at a time; each holds about 19 MiB while it runs.
+static PASSWORD_CHECKS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(password_check_slots())));
+
+/// How many password checks may run at once: one per core.
+fn password_check_slots() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
 }
 
-/// Checks `password` against `hash` on a blocking thread. With no hash it checks a decoy and
-/// fails, so the time taken does not reveal whether an account or password exists.
-async fn check_password(password: String, hash: Option<String>) -> Result<(), Error> {
-    let matched = match hash {
-        Some(hash) => password_matches(password, hash).await,
-        None => {
-            password_matches(password, decoy_hash().to_owned()).await;
-            false
-        }
-    };
+/// Checks `password` against `hash`. With no hash it checks the decoy and refuses, so the
+/// time taken does not reveal whether an account or password exists.
+pub async fn verify_password(password: &str, hash: Option<&str>) -> Result<(), Error> {
+    let matched = password_matches(password.to_owned(), hash.unwrap_or(DECOY_HASH).to_owned())
+        .await
+        && hash.is_some();
     matched.then_some(()).ok_or(Error {
         source: None,
         error_kind: EntityApiErrorKind::RecordUnauthenticated,
     })
 }
 
-/// Whether `password` matches `hash`. argon2 runs off the async workers.
+/// Whether `password` matches `hash`, checked on a blocking thread once a slot is free.
 async fn password_matches(password: String, hash: String) -> bool {
-    tokio::task::spawn_blocking(move || password_auth::verify_password(password, &hash).is_ok())
-        .await
-        .unwrap_or(false)
-}
-
-/// A hash with the same argon2 cost as a real one, checked when there is no real one.
-fn decoy_hash() -> &'static str {
-    static HASH: OnceLock<String> = OnceLock::new();
-    HASH.get_or_init(|| password_auth::generate_hash("decoy"))
+    let Ok(slot) = Arc::clone(&PASSWORD_CHECKS).acquire_owned().await else {
+        return false;
+    };
+    // The task owns the slot, so a dropped request cannot free it while argon2 still runs.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        password_auth::verify_password(password, &hash).is_ok()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub fn generate_hash(password: String) -> String {
@@ -457,8 +459,9 @@ impl AuthnBackend for Backend {
     ) -> Result<Option<Self::User>, Self::Error> {
         // An unknown email still costs a password check.
         let user = find_by_email(self.db.as_ref(), &creds.email).await?;
-        let hash = user.as_ref().and_then(|user| user.password.clone());
-        check_password(creds.password, hash).await.map(|()| user)
+        let hash = user.as_ref().and_then(|user| user.password.as_deref());
+        verify_password(&creds.password, hash).await?;
+        Ok(user)
     }
 
     async fn get_user(&self, user_id: &UserId<Self>) -> Result<Option<Self::User>, Self::Error> {
