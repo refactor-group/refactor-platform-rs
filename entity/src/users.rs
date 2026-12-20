@@ -8,6 +8,7 @@ use chrono::NaiveTime;
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::fmt;
 use utoipa::ToSchema;
 
 fn default_timezone() -> String {
@@ -16,7 +17,7 @@ fn default_timezone() -> String {
 
 // TODO: We should find a way to centralize the users/coaches/coachees types
 #[sea_orm::model]
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, ToSchema, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, DeriveEntityModel, Eq, ToSchema, Serialize, Deserialize)]
 #[schema(as = domain::users::Model)] // OpenAPI schema
 #[sea_orm(schema_name = "refactor_platform", table_name = "users")]
 pub struct Model {
@@ -82,6 +83,52 @@ pub struct Model {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+
+/// The password hash as Debug shows it: whether one is set, never its value.
+fn redacted(password: &Option<String>) -> Option<&'static str> {
+    password.as_ref().map(|_| "<redacted>")
+}
+
+/// Every column field of a user in declaration order, with the password redacted.
+macro_rules! debug_user_fields {
+    ($builder:expr, $user:expr) => {
+        $builder
+            .field("id", &$user.id)
+            .field("email", &$user.email)
+            .field("first_name", &$user.first_name)
+            .field("last_name", &$user.last_name)
+            .field("display_name", &$user.display_name)
+            .field("password", &redacted(&$user.password))
+            .field("github_username", &$user.github_username)
+            .field("github_profile_url", &$user.github_profile_url)
+            .field("timezone", &$user.timezone)
+            .field(
+                "default_coaching_session_duration_minutes",
+                &$user.default_coaching_session_duration_minutes,
+            )
+            .field("working_hours_start", &$user.working_hours_start)
+            .field("working_hours_end", &$user.working_hours_end)
+            .field("roles", &$user.roles)
+            .field("invite_status", &$user.invite_status)
+            .field("created_at", &$user.created_at)
+            .field("updated_at", &$user.updated_at)
+    };
+}
+
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_user_fields!(f.debug_struct("Model"), self).finish()
+    }
+}
+
+impl fmt::Debug for ModelEx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_user_fields!(f.debug_struct("ModelEx"), self)
+            .field("user_roles", &self.user_roles)
+            .field("organizations", &self.organizations)
+            .finish()
+    }
+}
 
 impl Model {
     /// Whether this user holds the global SuperAdmin role: a `SuperAdmin` row with
@@ -306,6 +353,30 @@ mod tests {
         let user_a = test_user(Uuid::new_v4(), None);
         let user_b = test_user(Uuid::new_v4(), None);
         assert_ne!(user_a.session_auth_hash(), user_b.session_auth_hash());
+    }
+
+    #[test]
+    fn debug_redacts_the_password_hash() {
+        let model = test_user(Uuid::new_v4(), Some("$argon2id$v=19$secret"));
+        let printed = format!("{model:?}");
+        assert!(
+            printed.contains(r#"password: Some("<redacted>")"#),
+            "{printed}"
+        );
+        assert!(!printed.contains("argon2id"), "{printed}");
+        assert!(printed.contains("test@example.com"), "{printed}");
+    }
+
+    #[test]
+    fn debug_redacts_the_password_hash_on_model_ex() {
+        let model_ex = ModelEx::from(test_user(Uuid::new_v4(), Some("$argon2id$v=19$secret")));
+        let printed = format!("{model_ex:?}");
+        assert!(
+            printed.contains(r#"password: Some("<redacted>")"#),
+            "{printed}"
+        );
+        assert!(!printed.contains("argon2id"), "{printed}");
+        assert!(printed.contains("test@example.com"), "{printed}");
     }
 
     /// Magic-link invite path: payload omits duration AND timezone.
