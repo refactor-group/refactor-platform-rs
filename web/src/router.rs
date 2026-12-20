@@ -661,8 +661,10 @@ pub fn user_session_protected_routes(app_state: AppState) -> Router {
 }
 
 pub fn user_session_routes(app_state: AppState) -> Router {
+    // Per-IP rate limit: every sign-in costs an argon2 run, known email or not.
     Router::new()
         .route("/login", post(user_session_controller::login))
+        .layer(PerIpThrottle::new(ThrottlePolicy::LOGIN_ENDPOINT).into_layer())
         .with_state(app_state)
 }
 

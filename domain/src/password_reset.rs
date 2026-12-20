@@ -9,7 +9,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
-use sea_orm::{DatabaseConnection, IntoActiveModel, TransactionTrait, Value};
+use sea_orm::{DatabaseConnection, IntoActiveModel, TransactionTrait};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,9 +18,9 @@ use tokio::time::sleep;
 use crate::emails::MagicLinkEmail;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::gateway::mailer;
+use crate::password_policy;
 use crate::token_purpose::TokenPurpose;
 use crate::users;
-use entity_api::user::generate_hash;
 use service::config::Config;
 
 // Compile-time policy bounds check on HANDLER_TARGET_DURATION_MS.
@@ -296,28 +296,8 @@ pub async fn complete_password_reset(
 ) -> Result<users::Model, Error> {
     let mut params = params.into_update_map();
 
-    let password = params.remove("password")?;
-    let confirm_password = params.remove("confirm_password")?;
     let raw_token = params.remove("token")?;
-
-    if password != confirm_password {
-        warn!("[password-reset] password confirmation mismatch on /complete");
-        return Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Validation(
-                "Password confirmation does not match".to_string(),
-            ),
-        });
-    }
-
-    // Server-side policy enforcement — independent of any FE validation.
-    // See `domain::password_policy` for the rules.
-    crate::password_policy::validate_password(&password)?;
-
-    params.insert(
-        "password".to_string(),
-        Some(Value::String(Some(generate_hash(password)))),
-    );
+    password_policy::replace_with_hash(&mut params).await?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
@@ -488,6 +468,7 @@ mod tests {
     use crate::magic_link_tokens;
     use crate::users;
     use chrono::Duration as ChronoDuration;
+    use sea_orm::Value;
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     /// Enumeration safety: when the email maps to no user, `request_password_reset`

@@ -19,6 +19,7 @@ hex = "0.4"
 password-auth = "1.0.0"
 slugify = "0.1.0"
 sha2 = "0.10"
+tokio = { version = "1.44", features = ["rt", "sync"] }
 utoipa = { version = "5.5.0", features = ["axum_extras", "uuid", "chrono", "config"] }
 
 [dependencies.sea-orm]
@@ -27,7 +28,7 @@ features = ["debug-print", "runtime-tokio-native-tls", "sqlx-postgres"]
 
 [dev-dependencies]
 insta = "1"
-tokio = { version = "1.44", features = ["full"] }
+tokio = { version = "1.44", features = ["full", "test-util"] }
 
 [features]
 mock = ["sea-orm/mock"]

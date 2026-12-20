@@ -17,7 +17,11 @@ use sea_orm::{
     IntoActiveModel, QuerySelect, RuntimeErr, Set, SqlErr, TransactionTrait,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::num::NonZero;
+use std::sync::{Arc, LazyLock};
+use std::thread;
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 
 pub use entity::users::Role;
@@ -35,7 +39,13 @@ const WORKING_HOURS_ORDER_CHECK: &str = "users_working_hours_order";
 const WORKING_HOURS_START_STEP_CHECK: &str = "users_working_hours_start_step";
 const WORKING_HOURS_END_STEP_CHECK: &str = "users_working_hours_end_step";
 
-pub async fn create(db: &impl ConnectionTrait, user_model: Model) -> Result<Model, Error> {
+/// Inserts `user_model` with `password_hash`, made by [`generate_hash`], as its password;
+/// `user_model.password` is ignored.
+pub async fn create(
+    db: &impl ConnectionTrait,
+    user_model: Model,
+    password_hash: Option<String>,
+) -> Result<Model, Error> {
     debug!("New User Relationship Model to be inserted: {user_model:?}");
 
     let now = Utc::now();
@@ -44,7 +54,7 @@ pub async fn create(db: &impl ConnectionTrait, user_model: Model) -> Result<Mode
         first_name: Set(user_model.first_name),
         last_name: Set(user_model.last_name),
         display_name: Set(user_model.display_name),
-        password: Set(user_model.password.map(generate_hash)),
+        password: Set(password_hash),
         github_username: Set(user_model.github_username),
         github_profile_url: Set(user_model.github_profile_url),
         timezone: Set(user_model.timezone),
@@ -87,6 +97,7 @@ pub async fn create_by_organization(
     actor: Actor,
     organization_id: Id,
     user_model: Model,
+    password_hash: Option<String>,
 ) -> Result<Model, Error> {
     let txn = db.begin().await?;
 
@@ -98,7 +109,7 @@ pub async fn create_by_organization(
         });
     }
 
-    let mut user = create(&txn, user_model).await?;
+    let mut user = create(&txn, user_model, password_hash).await?;
 
     // Audits the grant as a side effect, so no separate record call is needed.
     let role =
@@ -379,41 +390,64 @@ pub async fn delete(db: &impl ConnectionTrait, user_id: Id) -> Result<(), Error>
     Ok(())
 }
 
-pub async fn verify_password(
-    password_to_verify: &str,
-    password_hash: Option<&str>,
-) -> Result<(), Error> {
-    let hash = password_hash.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordUnauthenticated,
-    })?;
+/// A hash of "decoy" with `generate_hash`'s argon2 cost, checked when there is no real hash.
+const DECOY_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$vjyHz1tyRng/mjFS0UKqsQ$DHJDSX0QarfTCmxLkHaXK9ZfJSxQK3r1MS9a47nEcKw";
 
-    match password_auth::verify_password(password_to_verify, hash) {
-        Ok(_) => Ok(()),
-        Err(_) => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordUnauthenticated,
-        }),
-    }
+/// One argon2 run (check or hash) per core at a time; each holds about 19 MiB while it runs.
+static ARGON2_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(argon2_slot_count())));
+
+/// How many argon2 runs may go at once: one per core.
+fn argon2_slot_count() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
 }
 
-pub fn generate_hash(password: String) -> String {
-    password_auth::generate_hash(password)
+/// The longest a request waits for an argon2 slot before it is refused as busy.
+const ARGON2_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+/// Runs `argon2` on a blocking thread once a slot is free. `Transient` (a 503) when no slot
+/// frees within [`ARGON2_SLOT_WAIT`], so a flood cannot queue requests without end.
+async fn in_argon2_slot<T: Send + 'static>(
+    argon2: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let slot = tokio::time::timeout(ARGON2_SLOT_WAIT, Arc::clone(&ARGON2_SLOTS).acquire_owned())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::Transient,
+        })?;
+    // The task owns the slot, so a dropped request cannot free it while argon2 still runs.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        argon2()
+    })
+    .await
+    .map_err(|_| Error {
+        source: None,
+        error_kind: EntityApiErrorKind::SystemError,
+    })
 }
 
-async fn authenticate_user(creds: Credentials, user: Model) -> Result<Option<Model>, Error> {
-    let hash = user.password.as_deref().ok_or(Error {
+/// Checks `password` against `hash`. With no hash it checks the decoy and refuses, so the
+/// time taken does not reveal whether an account or password exists. Refused as busy when
+/// no argon2 slot frees in time.
+pub async fn verify_password(password: &str, hash: Option<&str>) -> Result<(), Error> {
+    let (password, checked) = (password.to_owned(), hash.unwrap_or(DECOY_HASH).to_owned());
+    let matched =
+        in_argon2_slot(move || password_auth::verify_password(password, &checked).is_ok()).await?
+            && hash.is_some();
+    matched.then_some(()).ok_or(Error {
         source: None,
         error_kind: EntityApiErrorKind::RecordUnauthenticated,
-    })?;
+    })
+}
 
-    match password_auth::verify_password(creds.password, hash) {
-        Ok(_) => Ok(Some(user)),
-        Err(_) => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordUnauthenticated,
-        }),
-    }
+/// Hashes `password` for storage. Refused as busy when no argon2 slot frees in time.
+pub async fn generate_hash(password: String) -> Result<String, Error> {
+    in_argon2_slot(move || password_auth::generate_hash(password)).await
 }
 
 #[derive(Debug, Clone)]
@@ -448,13 +482,11 @@ impl AuthnBackend for Backend {
         &self,
         creds: Self::Credentials,
     ) -> Result<Option<Self::User>, Self::Error> {
-        match find_by_email(self.db.as_ref(), &creds.email).await? {
-            Some(user) => authenticate_user(creds, user).await,
-            None => Err(Error {
-                source: None,
-                error_kind: EntityApiErrorKind::RecordUnauthenticated,
-            }),
-        }
+        // An unknown email still costs a password check.
+        let user = find_by_email(self.db.as_ref(), &creds.email).await?;
+        let hash = user.as_ref().and_then(|user| user.password.as_deref());
+        verify_password(&creds.password, hash).await?;
+        Ok(user)
     }
 
     async fn get_user(&self, user_id: &UserId<Self>) -> Result<Option<Self::User>, Self::Error> {
@@ -591,6 +623,7 @@ mod test {
             Actor::new(actor_user_id),
             organization_id,
             user_model.clone(),
+            None,
         )
         .await?;
 
@@ -635,9 +668,14 @@ mod test {
             .append_query_errors([sea_orm::DbErr::Custom("Duplicate email".to_string())])
             .into_connection();
 
-        let result =
-            create_by_organization(&db, Actor::new(Id::new_v4()), organization_id, user_model)
-                .await;
+        let result = create_by_organization(
+            &db,
+            Actor::new(Id::new_v4()),
+            organization_id,
+            user_model,
+            None,
+        )
+        .await;
         assert!(result.is_err());
 
         Ok(())
@@ -705,9 +743,14 @@ mod test {
             .append_query_results([[test_org(organization_id, true)]])
             .into_connection();
 
-        let result =
-            create_by_organization(&db, Actor::new(Id::new_v4()), organization_id, user_model)
-                .await;
+        let result = create_by_organization(
+            &db,
+            Actor::new(Id::new_v4()),
+            organization_id,
+            user_model,
+            None,
+        )
+        .await;
 
         let err = result.expect_err("expected archived-org rejection");
         assert!(matches!(
@@ -941,3 +984,7 @@ mod test {
 #[cfg(test)]
 #[path = "user_working_hours_tests.rs"]
 mod working_hours_tests;
+
+#[cfg(test)]
+#[path = "user_password_tests.rs"]
+mod password_tests;
