@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -23,7 +22,6 @@ pub(crate) struct ActionAccess {
     pub relationship: coaching_relationships::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for ActionAccess
 where
     AppState: FromRef<S>,

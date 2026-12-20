@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts, Path},
     http::{request::Parts, StatusCode},
 };
@@ -20,7 +19,6 @@ use crate::{
 /// of other organizations is not disclosed.
 pub(crate) struct OrganizationUserAccess(pub users::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for OrganizationUserAccess
 where
     AppState: FromRef<S>,

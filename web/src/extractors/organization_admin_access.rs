@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::{request::Parts, StatusCode},
 };
@@ -24,7 +23,6 @@ pub(crate) struct OrganizationAdminAccess {
     pub authenticated_user: users::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for OrganizationAdminAccess
 where
     AppState: FromRef<S>,
@@ -101,7 +99,7 @@ mod tests {
                 .append_query_errors([DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)])
                 .into_connection(),
         );
-        let routes = Router::new().route("/organizations/:organization_id", get(administer));
+        let routes = Router::new().route("/organizations/{organization_id}", get(administer));
         let uri = format!("/organizations/{}", w.organization_id);
 
         let response = support::send(routes, &db, &w.super_admin.email, "GET", &uri, None).await;

@@ -32,7 +32,7 @@ use serde_json::json;
 )]
 pub async fn login(
     State(app_state): State<AppState>,
-    mut auth_session: AuthSession,
+    auth_session: AuthSession,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
     let user = match auth_session.authenticate(creds.clone()).await {
@@ -115,7 +115,7 @@ security(
     ("cookie_auth" = [])
 )
 )]
-pub async fn delete(mut auth_session: AuthSession) -> impl IntoResponse {
+pub async fn delete(auth_session: AuthSession) -> impl IntoResponse {
     trace!("UserSessionController::delete()");
     match auth_session.logout().await {
         Ok(_) => StatusCode::OK.into_response(),

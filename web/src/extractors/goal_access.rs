@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -23,7 +22,6 @@ pub(crate) struct GoalAccess {
     pub goal: goals::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for GoalAccess
 where
     AppState: FromRef<S>,

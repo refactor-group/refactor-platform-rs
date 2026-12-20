@@ -35,7 +35,7 @@ const CAPABILITY_KEYS: [&str; 3] = ["viewer", "suggests_actions", "scheduling_bl
 
 fn routes() -> Router<AppState> {
     Router::new().route(
-        "/users/:user_id/coaching_sessions",
+        "/users/{user_id}/coaching_sessions",
         get(user_coaching_session_controller::index),
     )
 }

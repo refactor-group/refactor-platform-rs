@@ -33,9 +33,9 @@ use super::{create, delete, read, restore};
 use crate::middleware::auth::require_auth;
 use crate::AppState;
 
-const UPLOAD_ROUTE: &str = "/coaching_sessions/:coaching_session_id/images";
-const FETCH_ROUTE: &str = "/coaching_session_images/:image_id";
-const RESTORE_ROUTE: &str = "/coaching_session_images/:image_id/restore";
+const UPLOAD_ROUTE: &str = "/coaching_sessions/{coaching_session_id}/images";
+const FETCH_ROUTE: &str = "/coaching_session_images/{image_id}";
+const RESTORE_ROUTE: &str = "/coaching_session_images/{image_id}/restore";
 const BOUNDARY: &str = "note-image-test-boundary";
 const PRESIGNED_URL: &str = "https://example.digitaloceanspaces.com/key?X-Amz-Signature=abc";
 

@@ -77,7 +77,7 @@ impl std::fmt::Debug for Rejection {
 }
 
 /// Parses a UUID path segment, mapping a missing or malformed value to a 400.
-/// Shared across extractors so `:topic_id`/`:user_id`/etc. parsing stays uniform.
+/// Shared across extractors so `{topic_id}`/`{user_id}`/etc. parsing stays uniform.
 pub(crate) fn parse_path_id(
     params: &HashMap<String, String>,
     key: &str,

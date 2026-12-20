@@ -64,8 +64,8 @@ impl Fixture {
 fn routes() -> Router<AppState> {
     Router::new()
         .route("/actions", post(create))
-        .route("/actions/:id", get(read).put(update).delete(delete))
-        .route("/actions/:id/status", put(update_status))
+        .route("/actions/{id}", get(read).put(update).delete(delete))
+        .route("/actions/{id}/status", put(update_status))
 }
 
 /// Signs `email` in, then sends `method uri` with `body` as JSON.

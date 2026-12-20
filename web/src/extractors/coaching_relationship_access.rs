@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts, Path, Query},
     http::{request::Parts, StatusCode},
 };
@@ -32,7 +31,6 @@ use log::*;
 /// without an additional database query.
 pub(crate) struct CoachingRelationshipAccess(pub coaching_relationships::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingRelationshipAccess
 where
     AppState: FromRef<S>,
@@ -103,7 +101,6 @@ struct RelationshipIdQuery {
     coaching_relationship_id: Id,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingRelationshipQueryAccess
 where
     AppState: FromRef<S>,
@@ -199,11 +196,11 @@ mod tests {
     fn routes() -> Router<AppState> {
         Router::new()
             .route(
-                "/organizations/:organization_id/coaching_relationships/:relationship_id",
+                "/organizations/{organization_id}/coaching_relationships/{relationship_id}",
                 get(read_relationship),
             )
             .route(
-                "/coaching_relationships/:relationship_id",
+                "/coaching_relationships/{relationship_id}",
                 get(authorize_path_relationship),
             )
     }

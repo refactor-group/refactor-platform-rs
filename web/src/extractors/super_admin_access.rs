@@ -1,6 +1,5 @@
 use crate::extractors::{authenticated_user::AuthenticatedUser, RejectionType};
 use axum::{
-    async_trait,
     extract::FromRequestParts,
     http::{request::Parts, StatusCode},
 };
@@ -13,7 +12,6 @@ pub(crate) struct SuperAdminAccess {
     pub authenticated_user: users::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for SuperAdminAccess
 where
     S: Send + Sync,

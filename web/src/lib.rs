@@ -95,13 +95,8 @@ impl AppState {
 ///
 /// Its connections come out of `db_max_connections`; see `service::init_database`.
 ///
-/// SeaORM 2 runs on SQLx 0.9, but the newest published `tower-sessions-sqlx-store`
-/// (0.15.0) takes a SQLx 0.8 `PgPool`, so the two cannot share a pool.
-///
-/// Replace with `db.get_postgres_connection_pool()` once a published
-/// `tower-sessions-sqlx-store` depends on SQLx 0.9 AND a published `axum-login`
-/// accepts its `tower-sessions` version (both already true on their `main`
-/// branches). Then delete this function and web's direct `sqlx` 0.8 dependency.
+/// The store and SeaORM use the same SQLx version, so `db.get_postgres_connection_pool()`
+/// could replace this pool; it stays separate to keep its own connection budget.
 async fn session_pool(config: &Config) -> Result<PgPool> {
     PgPoolOptions::new()
         .max_connections(SESSION_POOL_MAX_CONNECTIONS)

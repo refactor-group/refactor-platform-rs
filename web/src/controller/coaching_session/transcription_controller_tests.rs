@@ -26,9 +26,9 @@ use crate::controller::coaching_session::transcription_segment_controller;
 use crate::middleware::auth::require_auth;
 use crate::AppState;
 
-const ROUTE: &str = "/coaching_sessions/:coaching_session_id/transcriptions/:transcription_id";
-const LATEST_ROUTE: &str = "/coaching_sessions/:coaching_session_id/transcriptions";
-const SEGMENTS_ROUTE: &str = "/coaching_sessions/:coaching_session_id/transcriptions/:transcription_id/transcription_segments";
+const ROUTE: &str = "/coaching_sessions/{coaching_session_id}/transcriptions/{transcription_id}";
+const LATEST_ROUTE: &str = "/coaching_sessions/{coaching_session_id}/transcriptions";
+const SEGMENTS_ROUTE: &str = "/coaching_sessions/{coaching_session_id}/transcriptions/{transcription_id}/transcription_segments";
 
 fn coach() -> users::Model {
     let now = Utc::now();

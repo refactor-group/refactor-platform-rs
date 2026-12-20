@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -22,7 +21,6 @@ pub(crate) struct AgreementAccess {
     pub agreement: agreements::Model,
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for AgreementAccess
 where
     AppState: FromRef<S>,
@@ -70,7 +68,7 @@ mod tests {
                 .append_query_errors([DbErr::Custom("statement failed".to_string())])
                 .into_connection(),
         );
-        let routes = Router::new().route("/agreements/:id", get(protected_route));
+        let routes = Router::new().route("/agreements/{id}", get(protected_route));
 
         let response = support::send(
             routes,

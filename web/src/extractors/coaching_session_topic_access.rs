@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
@@ -25,7 +24,6 @@ use crate::{
 /// success, yields the topic model.
 pub(crate) struct CoachingSessionTopicAccess(pub coaching_session_topics::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionTopicAccess
 where
     AppState: FromRef<S>,
@@ -61,7 +59,6 @@ where
 /// exists.
 pub(crate) struct CoachingSessionTopicDeleteAccess(pub coaching_session_topics::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionTopicDeleteAccess
 where
     AppState: FromRef<S>,
@@ -107,7 +104,6 @@ where
 /// URL; calling it under the origin's (where the topic no longer appears) yields 404.
 pub(crate) struct CoachingSessionTopicUndoAccess(pub coaching_session_topics::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionTopicUndoAccess
 where
     AppState: FromRef<S>,
@@ -170,7 +166,7 @@ mod tests {
                 .into_connection(),
         );
         let routes = Router::new().route(
-            "/coaching_sessions/:coaching_session_id/topics/:topic_id",
+            "/coaching_sessions/{coaching_session_id}/topics/{topic_id}",
             get(protected_route),
         );
 

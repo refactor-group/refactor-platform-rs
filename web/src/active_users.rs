@@ -19,7 +19,7 @@
 //!
 //! The signed-in users come from the session store's rows. Their format belongs to
 //! `tower-sessions-sqlx-store` (a `Record` encoded with `rmp_serde::to_vec`, in
-//! `postgres_store.rs` as of 0.14.2) and `axum-login` (its data under `axum-login.data`).
+//! `postgres_store.rs` as of 0.16.0) and `axum-login` (its data under `axum-login.data`).
 //! `decodes_the_user_a_login_stores` pins the `Record` and axum-login layouts through a real
 //! login, but its store encodes the way the Postgres store does by copying it, so a store
 //! upgrade that changes the encoding passes the tests: recheck `postgres_store.rs` then. A

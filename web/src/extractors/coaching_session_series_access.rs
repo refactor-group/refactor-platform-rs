@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use axum::{
-    async_trait,
     extract::{FromRef, FromRequestParts, Path},
     http::{request::Parts, StatusCode},
 };
@@ -24,7 +23,6 @@ use log::*;
 /// Used by read-only routes: `GET /coaching_session_series/:id`.
 pub(crate) struct CoachingSessionSeriesAccess(pub CoachingSessionSeriesApi::Model);
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionSeriesAccess
 where
     AppState: FromRef<S>,
@@ -50,7 +48,6 @@ pub(crate) struct CoachingSessionSeriesSchedulingAccess(
     pub SchedulingPermit,
 );
 
-#[async_trait]
 impl<S> FromRequestParts<S> for CoachingSessionSeriesSchedulingAccess
 where
     AppState: FromRef<S>,
@@ -157,7 +154,7 @@ mod tests {
     ) -> Response {
         let db = Arc::new(db.into_connection());
         let routes = Router::new().route(
-            "/coaching_session_series/:id",
+            "/coaching_session_series/{id}",
             get(read_series).delete(change_series),
         );
         support::send(

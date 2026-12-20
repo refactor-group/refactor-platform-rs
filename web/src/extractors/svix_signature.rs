@@ -2,7 +2,6 @@
 
 use crate::AppState;
 use axum::{
-    async_trait,
     body::Bytes,
     extract::{FromRequest, Request},
     http::StatusCode,
@@ -18,7 +17,6 @@ use std::collections::HashMap;
 /// On success, yields the raw request body bytes for downstream JSON parsing.
 pub(crate) struct SvixSignature(pub Bytes);
 
-#[async_trait]
 impl FromRequest<AppState> for SvixSignature {
     type Rejection = (StatusCode, String);
 

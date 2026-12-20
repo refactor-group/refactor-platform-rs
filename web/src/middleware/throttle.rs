@@ -18,6 +18,7 @@
 //! See `docs/architecture/throttling.md` for the design, trust assumption,
 //! and horizontal-scaling notes.
 
+use axum::body::Body;
 use governor::middleware::NoOpMiddleware;
 use std::sync::Arc;
 use tower_governor::{
@@ -131,7 +132,8 @@ const _AUTH_ENDPOINT_BOUNDS_CHECK: () = {
 };
 
 impl Throttle for PerIpThrottle {
-    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<governor::clock::QuantaInstant>>;
+    type Layer =
+        GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<governor::clock::QuantaInstant>, Body>;
 
     fn into_layer(self) -> Self::Layer {
         let config = Arc::new(
@@ -142,7 +144,7 @@ impl Throttle for PerIpThrottle {
                 .finish()
                 .expect("invalid throttle config (period_secs and burst must be > 0)"),
         );
-        GovernorLayer { config }
+        GovernorLayer::new(config)
     }
 }
 
@@ -207,6 +209,7 @@ mod tests {
         let total = burst + 3;
 
         let mut statuses = Vec::with_capacity(total);
+        let mut throttled_headers = Vec::new();
         for _ in 0..total {
             let res = app
                 .clone()
@@ -214,6 +217,9 @@ mod tests {
                 .await
                 .unwrap();
             statuses.push(res.status());
+            if res.status() == StatusCode::TOO_MANY_REQUESTS {
+                throttled_headers.push(res.headers().clone());
+            }
         }
 
         let ok_count = statuses.iter().filter(|s| s.is_success()).count();
@@ -243,6 +249,14 @@ mod tests {
                     "request {i} should be 429"
                 );
             }
+        }
+        // Every 429 tells the client when to retry.
+        for headers in &throttled_headers {
+            assert!(headers.contains_key("retry-after"), "429 lacks retry-after");
+            assert!(
+                headers.contains_key("x-ratelimit-after"),
+                "429 lacks x-ratelimit-after"
+            );
         }
     }
 

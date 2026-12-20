@@ -99,7 +99,7 @@ impl PerIpThrottle {
 }
 
 impl Throttle for PerIpThrottle {
-    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<QuantaInstant>>;
+    type Layer = GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<QuantaInstant>, Body>;
     fn into_layer(self) -> Self::Layer { ... }
 }
 ```
@@ -108,7 +108,7 @@ Each call to `into_layer()` builds a fresh in-process governor — state is per-
 
 ## Trust assumption (critical)
 
-`SmartIpKeyExtractor` (tower_governor 0.4) resolves the client IP from the first of these that holds one:
+`SmartIpKeyExtractor` (tower_governor 0.8) resolves the client IP from the first of these that holds one:
 
 1. `X-Forwarded-For` header, first entry
 2. `X-Real-IP` header
