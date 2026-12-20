@@ -5,12 +5,18 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use super::{
-    generate_hash, password_check_slots, verify_password, EntityApiErrorKind, DECOY_HASH,
-    PASSWORD_CHECKS,
+    argon2_slot_count, generate_hash, verify_password, EntityApiErrorKind, ARGON2_SLOTS, DECOY_HASH,
 };
 
 /// Held by tests that time checks or take every slot, so neither skews the other.
 static SLOTS: Mutex<()> = Mutex::const_new(());
+
+/// A stored hash of `password`.
+async fn hash_of(password: &str) -> String {
+    generate_hash(password.to_owned())
+        .await
+        .expect("argon2 hashes it")
+}
 
 /// How long `password` against `hash` takes to refuse.
 async fn time_to_refuse(password: &str, hash: Option<&str>) -> Duration {
@@ -30,7 +36,7 @@ fn cost(hash: &str) -> String {
 
 #[tokio::test]
 async fn only_the_matching_password_passes() {
-    let hash = generate_hash("right".to_owned());
+    let hash = hash_of("right").await;
 
     assert!(verify_password("right", Some(&hash)).await.is_ok());
     time_to_refuse("wrong", Some(&hash)).await;
@@ -40,13 +46,13 @@ async fn only_the_matching_password_passes() {
 
 #[tokio::test]
 async fn the_decoy_costs_what_a_real_hash_costs() {
-    assert_eq!(cost(DECOY_HASH), cost(&generate_hash("any".to_owned())));
+    assert_eq!(cost(DECOY_HASH), cost(&hash_of("any").await));
 }
 
 #[tokio::test]
 async fn a_missing_hash_takes_as_long_to_refuse_as_a_wrong_password() {
     let _slots = SLOTS.lock().await;
-    let hash = generate_hash("right".to_owned());
+    let hash = hash_of("right").await;
 
     let wrong = time_to_refuse("wrong", Some(&hash)).await;
     let missing = time_to_refuse("wrong", None).await;
@@ -58,23 +64,22 @@ async fn a_missing_hash_takes_as_long_to_refuse_as_a_wrong_password() {
 }
 
 #[tokio::test]
-async fn a_check_waits_while_every_slot_is_taken() {
+async fn checks_and_hashes_wait_while_every_slot_is_taken() {
     let _slots = SLOTS.lock().await;
-    let hash = generate_hash("right".to_owned());
-    let slots = u32::try_from(password_check_slots()).expect("a small count");
-    let taken = PASSWORD_CHECKS
+    let hash = hash_of("right").await;
+    let slots = u32::try_from(argon2_slot_count()).expect("a small count");
+    let taken = ARGON2_SLOTS
         .clone()
         .acquire_many_owned(slots)
         .await
         .expect("the semaphore is open");
 
-    let waiting = tokio::time::timeout(
-        Duration::from_millis(200),
-        verify_password("right", Some(&hash)),
-    )
-    .await;
+    let wait = Duration::from_millis(200);
+    let check = tokio::time::timeout(wait, verify_password("right", Some(&hash))).await;
+    let new_hash = tokio::time::timeout(wait, generate_hash("new".to_owned())).await;
     drop(taken);
 
-    assert!(waiting.is_err(), "a check ran with no free slot");
+    assert!(check.is_err(), "a check ran with no free slot");
+    assert!(new_hash.is_err(), "a hash ran with no free slot");
     assert!(verify_password("right", Some(&hash)).await.is_ok());
 }

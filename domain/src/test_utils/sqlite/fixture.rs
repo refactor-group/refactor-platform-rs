@@ -5,7 +5,7 @@
 //! [`seed_content_free_session`], so no list row includes them.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_relationship_kind::Kind;
@@ -491,10 +491,15 @@ pub async fn seed_google_connection(db: &DatabaseConnection, user_id: Id, email:
 }
 
 /// Argon2 is slow by design; one hash serves every person in every test.
-fn password_hash() -> String {
-    static HASH: OnceLock<String> = OnceLock::new();
-    HASH.get_or_init(|| generate_hash(PASSWORD.to_string()))
-        .clone()
+async fn password_hash() -> String {
+    static HASH: OnceCell<String> = OnceCell::const_new();
+    HASH.get_or_init(|| async {
+        generate_hash(PASSWORD.to_string())
+            .await
+            .expect("argon2 hashes the test password")
+    })
+    .await
+    .clone()
 }
 
 fn whole_seconds(at: chrono::DateTime<Utc>) -> NaiveDateTime {
@@ -507,7 +512,7 @@ async fn seed_person(db: &DatabaseConnection, caller: Caller) -> Id {
         Id::new_v4(),
         caller.email(),
         (&format!("{caller:?}"), "Access"),
-        Some(password_hash()),
+        Some(password_hash().await),
     )
     .await
 }

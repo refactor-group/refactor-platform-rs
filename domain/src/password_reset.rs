@@ -316,7 +316,7 @@ pub async fn complete_password_reset(
 
     params.insert(
         "password".to_string(),
-        Some(Value::String(Some(generate_hash(password)))),
+        Some(Value::String(Some(generate_hash(password).await?))),
     );
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;

@@ -4,6 +4,7 @@ use super::mutate::{self, UpdateMap};
 use axum_login::{AuthnBackend, UserId};
 use chrono::{NaiveTime, Utc};
 use chrono_tz::Tz;
+use futures::future::OptionFuture;
 
 use entity::users::{ActiveModel, Column, Entity, Model};
 use entity::working_hours::{self, Field, Invalid};
@@ -41,13 +42,16 @@ const WORKING_HOURS_END_STEP_CHECK: &str = "users_working_hours_end_step";
 pub async fn create(db: &impl ConnectionTrait, user_model: Model) -> Result<Model, Error> {
     debug!("New User Relationship Model to be inserted: {user_model:?}");
 
+    let password = OptionFuture::from(user_model.password.map(generate_hash))
+        .await
+        .transpose()?;
     let now = Utc::now();
     let user_active_model: ActiveModel = ActiveModel {
         email: Set(user_model.email),
         first_name: Set(user_model.first_name),
         last_name: Set(user_model.last_name),
         display_name: Set(user_model.display_name),
-        password: Set(user_model.password.map(generate_hash)),
+        password: Set(password),
         github_username: Set(user_model.github_username),
         github_profile_url: Set(user_model.github_profile_url),
         timezone: Set(user_model.timezone),
@@ -386,43 +390,52 @@ pub async fn delete(db: &impl ConnectionTrait, user_id: Id) -> Result<(), Error>
 const DECOY_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$vjyHz1tyRng/mjFS0UKqsQ$DHJDSX0QarfTCmxLkHaXK9ZfJSxQK3r1MS9a47nEcKw";
 
-/// One argon2 check per core at a time; each holds about 19 MiB while it runs.
-static PASSWORD_CHECKS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(password_check_slots())));
+/// One argon2 run (check or hash) per core at a time; each holds about 19 MiB while it runs.
+static ARGON2_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(argon2_slot_count())));
 
-/// How many password checks may run at once: one per core.
-fn password_check_slots() -> usize {
+/// How many argon2 runs may go at once: one per core.
+fn argon2_slot_count() -> usize {
     thread::available_parallelism().map_or(1, NonZero::get)
+}
+
+/// Runs `argon2` on a blocking thread once a slot is free; `None` when it could not run.
+async fn in_argon2_slot<T: Send + 'static>(
+    argon2: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let slot = Arc::clone(&ARGON2_SLOTS).acquire_owned().await.ok()?;
+    // The task owns the slot, so a dropped request cannot free it while argon2 still runs.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        argon2()
+    })
+    .await
+    .ok()
 }
 
 /// Checks `password` against `hash`. With no hash it checks the decoy and refuses, so the
 /// time taken does not reveal whether an account or password exists.
 pub async fn verify_password(password: &str, hash: Option<&str>) -> Result<(), Error> {
-    let matched = password_matches(password.to_owned(), hash.unwrap_or(DECOY_HASH).to_owned())
-        .await
-        && hash.is_some();
+    let (password, checked) = (password.to_owned(), hash.unwrap_or(DECOY_HASH).to_owned());
+    let matched =
+        in_argon2_slot(move || password_auth::verify_password(password, &checked).is_ok())
+            .await
+            .unwrap_or(false)
+            && hash.is_some();
     matched.then_some(()).ok_or(Error {
         source: None,
         error_kind: EntityApiErrorKind::RecordUnauthenticated,
     })
 }
 
-/// Whether `password` matches `hash`, checked on a blocking thread once a slot is free.
-async fn password_matches(password: String, hash: String) -> bool {
-    let Ok(slot) = Arc::clone(&PASSWORD_CHECKS).acquire_owned().await else {
-        return false;
-    };
-    // The task owns the slot, so a dropped request cannot free it while argon2 still runs.
-    tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        password_auth::verify_password(password, &hash).is_ok()
-    })
-    .await
-    .unwrap_or(false)
-}
-
-pub fn generate_hash(password: String) -> String {
-    password_auth::generate_hash(password)
+/// Hashes `password` for storage.
+pub async fn generate_hash(password: String) -> Result<String, Error> {
+    in_argon2_slot(move || password_auth::generate_hash(password))
+        .await
+        .ok_or(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::SystemError,
+        })
 }
 
 #[derive(Debug, Clone)]
