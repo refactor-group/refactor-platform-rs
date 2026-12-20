@@ -4,8 +4,10 @@ use crate::AppState;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Form, Json};
 use chrono::Utc;
 use domain::user::{AuthSession, Credentials};
+use domain::users;
 use log::*;
 use serde_json::json;
+use tower_sessions::Session;
 
 /// Logs the user into the platform and returns a new session cookie.
 ///
@@ -33,6 +35,7 @@ use serde_json::json;
 pub async fn login(
     State(app_state): State<AppState>,
     auth_session: AuthSession,
+    session: Session,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
     let user = match auth_session.authenticate(creds.clone()).await {
@@ -66,15 +69,7 @@ pub async fn login(
         }
     };
 
-    if let Err(login_error) = auth_session.login(&user).await {
-        warn!("Session login failed: {login_error:?}");
-        return Err(WebError::from(domain::error::Error {
-            source: Some(Box::new(login_error)),
-            error_kind: domain::error::DomainErrorKind::Internal(
-                domain::error::InternalErrorKind::Other("Session login failed".to_string()),
-            ),
-        }));
-    }
+    sign_in(&session, &auth_session, &user).await?;
     app_state
         .user_activity
         .logged_in(user.id, Utc::now().into());
@@ -95,6 +90,27 @@ pub async fn login(
         StatusCode::OK.into(),
         user_session_json,
     )))
+}
+
+/// Signs `user` in on a new session id, so an id planted before sign-in is useless after.
+async fn sign_in(
+    session: &Session,
+    auth_session: &AuthSession,
+    user: &users::Model,
+) -> WebResult<()> {
+    session.cycle_id().await.map_err(session_login_failed)?;
+    auth_session.login(user).await.map_err(session_login_failed)
+}
+
+/// A session store failure during sign-in, as a 500.
+fn session_login_failed(error: impl std::error::Error + Send + Sync + 'static) -> WebError {
+    warn!("Session login failed: {error:?}");
+    WebError::from(domain::error::Error {
+        source: Some(Box::new(error)),
+        error_kind: domain::error::DomainErrorKind::Internal(
+            domain::error::InternalErrorKind::Other("Session login failed".to_string()),
+        ),
+    })
 }
 
 /// Logs the user out of the platform by destroying their session.
