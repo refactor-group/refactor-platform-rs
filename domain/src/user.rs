@@ -13,22 +13,23 @@ use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
     emails::MagicLinkEmail,
+    error::reason,
     error::Error,
-    error::{reason, DomainErrorKind},
     gateway::mailer,
-    magic_link_token, magic_link_tokens, organizations, users, Actor, Id,
+    magic_link_token, magic_link_tokens, organizations, password_policy, users, Actor, Id,
 };
 pub use entity_api::{
     user::{
         create, find_by_email, find_by_id, find_by_id_without_roles, find_by_ids,
-        find_by_organization, generate_hash, parse_working_hours, verify_password, AuthSession,
-        Backend, Credentials, Role, WorkingHoursPatch,
+        find_by_organization, parse_working_hours, verify_password, AuthSession, Backend,
+        Credentials, Role, WorkingHoursPatch,
     },
     user_roles,
 };
+use futures::future::OptionFuture;
 use log::*;
 use sea_orm::IntoActiveModel;
-use sea_orm::{DatabaseConnection, TransactionTrait, Value};
+use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
 /// The last day of the week for anyone who has not chosen their own.
@@ -115,27 +116,7 @@ pub async fn update_password(
     let password_to_verify = params.remove("current_password")?;
     verify_password(&password_to_verify, existing_user.password.as_deref()).await?;
 
-    // remove confirm_password
-    let confirm_password = params.remove("confirm_password")?;
-
-    // remove password
-    let password = params.remove("password")?;
-    // check password confirmation
-    if confirm_password != password {
-        warn!("Password confirmation does not match");
-        return Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Validation(
-                "Password confirmation does not match".to_string(),
-            ),
-        });
-    }
-
-    // generate new password hash and insert it back into params overwriting the raw password
-    params.insert(
-        "password".to_string(),
-        Some(Value::String(Some(generate_hash(password).await?))),
-    );
+    password_policy::replace_with_hash(&mut params).await?;
 
     let active_model = existing_user.into_active_model();
     Ok(mutate::update::<users::ActiveModel, users::Column>(db, active_model, params).await?)
@@ -160,7 +141,7 @@ pub async fn create_in_organization(
     recorder: &dyn Recorder,
     inviter: &users::Model,
     organization: &organizations::Model,
-    user_model: users::Model,
+    mut user_model: users::Model,
     relationship: Option<InviteeRelationship>,
 ) -> Result<users::Model, Error> {
     let actor = Actor::new(inviter.id);
@@ -168,9 +149,16 @@ pub async fn create_in_organization(
     let kind = relationship.map(|relationship| relationship.kind);
     let relationship = relationship.map(InviteeRelationship::seated).transpose()?;
 
+    // Hashed before the transaction opens, so no connection sits idle waiting on argon2.
+    let password_hash = OptionFuture::from(user_model.password.take().map(password_policy::hash))
+        .await
+        .transpose()?;
+
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
-    let new_user = user::create_by_organization(&txn, actor, organization_id, user_model).await?;
+    let new_user =
+        user::create_by_organization(&txn, actor, organization_id, user_model, password_hash)
+            .await?;
     let relationship_event =
         create_for_invitee(&txn, actor, organization_id, new_user.id, relationship).await?;
 

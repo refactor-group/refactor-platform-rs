@@ -28,7 +28,7 @@ features = ["debug-print", "runtime-tokio-native-tls", "sqlx-postgres"]
 
 [dev-dependencies]
 insta = "1"
-tokio = { version = "1.44", features = ["full"] }
+tokio = { version = "1.44", features = ["full", "test-util"] }
 
 [features]
 mock = ["sea-orm/mock"]

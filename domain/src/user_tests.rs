@@ -1,11 +1,12 @@
 use super::*;
 use crate::audit_event::DatabaseRecorder;
+use crate::error::DomainErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::mock::Mailbox;
 use crate::working_hours::{Field, Invalid};
 use crate::{coaching_relationships, organizations, user_roles, IntoUpdateMap, UpdateMap};
 use chrono::NaiveTime;
-use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult};
+use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult, Value};
 
 fn organization(id: Id) -> organizations::Model {
     let now = chrono::Utc::now();

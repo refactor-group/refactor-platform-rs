@@ -38,36 +38,25 @@ pub async fn login(
     session: Session,
     Form(creds): Form<Credentials>,
 ) -> WebResult<impl IntoResponse> {
-    let user = match auth_session.authenticate(creds.clone()).await {
-        Ok(Some(user)) => user,
-        Ok(None) => {
-            // No user found - this should also be treated as an authentication error
-            warn!("Authentication failed, invalid user: {:?}", creds.email);
-            // TODO: replace this with a more idiomatic Rust 1-liner using from/into
-            return Err(WebError::from(domain::error::Error {
+    // A wrong password or unknown email is a 401 and no free argon2 slot a 503, as the domain
+    // maps them; `authenticate` refuses an unknown email, so it never succeeds with no user.
+    let user = auth_session
+        .authenticate(creds)
+        .await
+        .map_err(|error| match error {
+            axum_login::Error::Backend(error) => WebError::from(error),
+            axum_login::Error::Session(error) => session_login_failed(error),
+        })?
+        .ok_or_else(|| {
+            WebError::from(domain::error::Error {
                 source: None,
                 error_kind: domain::error::DomainErrorKind::Internal(
                     domain::error::InternalErrorKind::Entity(
                         domain::error::EntityErrorKind::Unauthenticated,
                     ),
                 ),
-            }));
-        }
-        Err(auth_error) => {
-            // Convert axum_login error to WebError by creating domain error manually.
-            // This maps EntityApiErrorKind::RecordUnauthenticated to a 401 through the web layer.
-            error!("Authentication failed with error: {auth_error:?}");
-            // TODO: replace this with a more idiomatic Rust 1-liner using from/into
-            return Err(WebError::from(domain::error::Error {
-                source: Some(Box::new(auth_error)),
-                error_kind: domain::error::DomainErrorKind::Internal(
-                    domain::error::InternalErrorKind::Entity(
-                        domain::error::EntityErrorKind::Unauthenticated,
-                    ),
-                ),
-            }));
-        }
-    };
+            })
+        })?;
 
     sign_in(&session, &auth_session, &user).await?;
     app_state
@@ -93,6 +82,8 @@ pub async fn login(
 }
 
 /// Signs `user` in on a new session id, so an id planted before sign-in is useless after.
+/// axum-login cycles the id only on a session with no one signed in; this also cycles one
+/// already signed in as someone else, which an attacker can plant.
 async fn sign_in(
     session: &Session,
     auth_session: &AuthSession,

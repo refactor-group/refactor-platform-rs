@@ -74,8 +74,8 @@ pub struct ThrottlePolicy {
 }
 
 impl ThrottlePolicy {
-    /// Strict policy for authentication / credential-recovery endpoints
-    /// — password reset, magic-link, future login / signup. Approximately
+    /// Strict policy for credential-recovery endpoints
+    /// — password reset, magic-link, future signup. Approximately
     /// **10 req/min sustained per IP with a burst of 10**.
     ///
     /// Designed to defeat mass-scanning attacks (an attacker varying
@@ -89,6 +89,14 @@ impl ThrottlePolicy {
     pub const AUTH_ENDPOINT: Self = Self {
         period_secs: 6,
         burst: 10,
+    };
+
+    /// Policy for `POST /login`: roughly **20 req/min sustained per IP with a burst of
+    /// 20**. Looser than [`Self::AUTH_ENDPOINT`] because several coaches can sign in from
+    /// one office address, while still stopping one address from flooding argon2.
+    pub const LOGIN_ENDPOINT: Self = Self {
+        period_secs: 3,
+        burst: 20,
     };
 
     /// Policy for `GET /search` — authenticated, read-only, but sized for
@@ -131,11 +139,11 @@ impl PerIpThrottle {
     }
 }
 
-// Compile-time policy bounds check. If someone "tunes" AUTH_ENDPOINT
+// Compile-time policy bounds check. If someone "tunes" AUTH_ENDPOINT or LOGIN_ENDPOINT
 // to looser values without thinking about the threat model, the BUILD
 // fails — strictly stronger than a runtime test, which only fires if
 // tests are actually run. The error messages show up at compile time.
-const _AUTH_ENDPOINT_BOUNDS_CHECK: () = {
+const _AUTH_POLICY_BOUNDS_CHECK: () = {
     assert!(
         ThrottlePolicy::AUTH_ENDPOINT.period_secs >= 6,
         "AUTH_ENDPOINT must replenish no faster than 10/min (period_secs >= 6) — \
@@ -145,6 +153,11 @@ const _AUTH_ENDPOINT_BOUNDS_CHECK: () = {
         ThrottlePolicy::AUTH_ENDPOINT.burst <= 20,
         "AUTH_ENDPOINT burst > 20 lets attackers spray a large initial volume \
          before throttling kicks in"
+    );
+    assert!(
+        ThrottlePolicy::LOGIN_ENDPOINT.period_secs >= 3
+            && ThrottlePolicy::LOGIN_ENDPOINT.burst <= 20,
+        "LOGIN_ENDPOINT looser than 20/min with a burst of 20 lets one address flood argon2"
     );
 };
 

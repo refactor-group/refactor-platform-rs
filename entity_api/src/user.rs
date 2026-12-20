@@ -4,7 +4,6 @@ use super::mutate::{self, UpdateMap};
 use axum_login::{AuthnBackend, UserId};
 use chrono::{NaiveTime, Utc};
 use chrono_tz::Tz;
-use futures::future::OptionFuture;
 
 use entity::users::{ActiveModel, Column, Entity, Model};
 use entity::working_hours::{self, Field, Invalid};
@@ -21,6 +20,7 @@ use serde::Deserialize;
 use std::num::NonZero;
 use std::sync::{Arc, LazyLock};
 use std::thread;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 
@@ -39,19 +39,22 @@ const WORKING_HOURS_ORDER_CHECK: &str = "users_working_hours_order";
 const WORKING_HOURS_START_STEP_CHECK: &str = "users_working_hours_start_step";
 const WORKING_HOURS_END_STEP_CHECK: &str = "users_working_hours_end_step";
 
-pub async fn create(db: &impl ConnectionTrait, user_model: Model) -> Result<Model, Error> {
+/// Inserts `user_model` with `password_hash`, made by [`generate_hash`], as its password;
+/// `user_model.password` is ignored.
+pub async fn create(
+    db: &impl ConnectionTrait,
+    user_model: Model,
+    password_hash: Option<String>,
+) -> Result<Model, Error> {
     debug!("New User Relationship Model to be inserted: {user_model:?}");
 
-    let password = OptionFuture::from(user_model.password.map(generate_hash))
-        .await
-        .transpose()?;
     let now = Utc::now();
     let user_active_model: ActiveModel = ActiveModel {
         email: Set(user_model.email),
         first_name: Set(user_model.first_name),
         last_name: Set(user_model.last_name),
         display_name: Set(user_model.display_name),
-        password: Set(password),
+        password: Set(password_hash),
         github_username: Set(user_model.github_username),
         github_profile_url: Set(user_model.github_profile_url),
         timezone: Set(user_model.timezone),
@@ -94,6 +97,7 @@ pub async fn create_by_organization(
     actor: Actor,
     organization_id: Id,
     user_model: Model,
+    password_hash: Option<String>,
 ) -> Result<Model, Error> {
     let txn = db.begin().await?;
 
@@ -105,7 +109,7 @@ pub async fn create_by_organization(
         });
     }
 
-    let mut user = create(&txn, user_model).await?;
+    let mut user = create(&txn, user_model, password_hash).await?;
 
     // Audits the grant as a side effect, so no separate record call is needed.
     let role =
@@ -399,28 +403,41 @@ fn argon2_slot_count() -> usize {
     thread::available_parallelism().map_or(1, NonZero::get)
 }
 
-/// Runs `argon2` on a blocking thread once a slot is free; `None` when it could not run.
+/// The longest a request waits for an argon2 slot before it is refused as busy.
+const ARGON2_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+/// Runs `argon2` on a blocking thread once a slot is free. `Transient` (a 503) when no slot
+/// frees within [`ARGON2_SLOT_WAIT`], so a flood cannot queue requests without end.
 async fn in_argon2_slot<T: Send + 'static>(
     argon2: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let slot = Arc::clone(&ARGON2_SLOTS).acquire_owned().await.ok()?;
+) -> Result<T, Error> {
+    let slot = tokio::time::timeout(ARGON2_SLOT_WAIT, Arc::clone(&ARGON2_SLOTS).acquire_owned())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::Transient,
+        })?;
     // The task owns the slot, so a dropped request cannot free it while argon2 still runs.
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
         argon2()
     })
     .await
-    .ok()
+    .map_err(|_| Error {
+        source: None,
+        error_kind: EntityApiErrorKind::SystemError,
+    })
 }
 
 /// Checks `password` against `hash`. With no hash it checks the decoy and refuses, so the
-/// time taken does not reveal whether an account or password exists.
+/// time taken does not reveal whether an account or password exists. Refused as busy when
+/// no argon2 slot frees in time.
 pub async fn verify_password(password: &str, hash: Option<&str>) -> Result<(), Error> {
     let (password, checked) = (password.to_owned(), hash.unwrap_or(DECOY_HASH).to_owned());
     let matched =
-        in_argon2_slot(move || password_auth::verify_password(password, &checked).is_ok())
-            .await
-            .unwrap_or(false)
+        in_argon2_slot(move || password_auth::verify_password(password, &checked).is_ok()).await?
             && hash.is_some();
     matched.then_some(()).ok_or(Error {
         source: None,
@@ -428,14 +445,9 @@ pub async fn verify_password(password: &str, hash: Option<&str>) -> Result<(), E
     })
 }
 
-/// Hashes `password` for storage.
+/// Hashes `password` for storage. Refused as busy when no argon2 slot frees in time.
 pub async fn generate_hash(password: String) -> Result<String, Error> {
-    in_argon2_slot(move || password_auth::generate_hash(password))
-        .await
-        .ok_or(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::SystemError,
-        })
+    in_argon2_slot(move || password_auth::generate_hash(password)).await
 }
 
 #[derive(Debug, Clone)]
@@ -611,6 +623,7 @@ mod test {
             Actor::new(actor_user_id),
             organization_id,
             user_model.clone(),
+            None,
         )
         .await?;
 
@@ -655,9 +668,14 @@ mod test {
             .append_query_errors([sea_orm::DbErr::Custom("Duplicate email".to_string())])
             .into_connection();
 
-        let result =
-            create_by_organization(&db, Actor::new(Id::new_v4()), organization_id, user_model)
-                .await;
+        let result = create_by_organization(
+            &db,
+            Actor::new(Id::new_v4()),
+            organization_id,
+            user_model,
+            None,
+        )
+        .await;
         assert!(result.is_err());
 
         Ok(())
@@ -725,9 +743,14 @@ mod test {
             .append_query_results([[test_org(organization_id, true)]])
             .into_connection();
 
-        let result =
-            create_by_organization(&db, Actor::new(Id::new_v4()), organization_id, user_model)
-                .await;
+        let result = create_by_organization(
+            &db,
+            Actor::new(Id::new_v4()),
+            organization_id,
+            user_model,
+            None,
+        )
+        .await;
 
         let err = result.expect_err("expected archived-org rejection");
         assert!(matches!(

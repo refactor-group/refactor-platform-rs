@@ -491,7 +491,7 @@ pub async fn seed_google_connection(db: &DatabaseConnection, user_id: Id, email:
 }
 
 /// Argon2 is slow by design; one hash serves every person in every test.
-async fn password_hash() -> String {
+pub async fn password_hash() -> String {
     static HASH: OnceCell<String> = OnceCell::const_new();
     HASH.get_or_init(|| async {
         generate_hash(PASSWORD.to_string())

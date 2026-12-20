@@ -9,9 +9,13 @@
 //! See `docs/architecture/password_reset.md` for the policy decision and
 //! the rationale (NIST 800-63B recommendations, no complexity rules).
 //!
-//! Applied at:
-//! - [`crate::password_reset::complete_password_reset`]
-//! - [`crate::magic_link_token::complete_setup`]
+//! Every new password is hashed through [`hash`] or [`replace_with_hash`], so no flow that sets
+//! one can skip the policy: password change, reset, setup, and a user created with one.
+
+use entity_api::mutate::UpdateMap;
+use entity_api::user::generate_hash;
+use log::warn;
+use sea_orm::Value;
 
 use crate::error::{DomainErrorKind, Error};
 
@@ -68,6 +72,33 @@ pub fn validate_password(password: &str) -> Result<(), Error> {
         });
     }
 
+    Ok(())
+}
+
+/// Hashes `password` for storage once it meets the policy.
+pub async fn hash(password: String) -> Result<String, Error> {
+    validate_password(&password)?;
+    Ok(generate_hash(password).await?)
+}
+
+/// Replaces `params`' `password` and `confirm_password` with the password's hash, once the two
+/// match and the password meets the policy.
+pub async fn replace_with_hash(params: &mut UpdateMap) -> Result<(), Error> {
+    let password = params.remove("password")?;
+    if password != params.remove("confirm_password")? {
+        warn!("Password confirmation does not match");
+        return Err(Error {
+            source: None,
+            error_kind: DomainErrorKind::Validation(
+                "Password confirmation does not match".to_string(),
+            ),
+        });
+    }
+    let password_hash = hash(password).await?;
+    params.insert(
+        "password".to_string(),
+        Some(Value::String(Some(password_hash))),
+    );
     Ok(())
 }
 
