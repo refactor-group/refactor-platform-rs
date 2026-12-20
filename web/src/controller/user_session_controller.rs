@@ -25,8 +25,9 @@ use tower_sessions::Session;
         (status = 200, description = "Logs in and returns session authentication cookie"),
         (status = 401, description = "Unauthorized"),
         (status = 405, description = "Method not allowed"),
+        (status = 429, description = "Too many requests (per-IP throttle)"),
         (status = 500, description = "Internal Server Error"),
-        (status = 503, description = "Service temporarily unavailable")
+        (status = 503, description = "Service temporarily unavailable: no password-check slot freed in time")
     ),
     security(
         ("cookie_auth" = [])
