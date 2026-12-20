@@ -29,7 +29,8 @@ do not approve the pull request.
    A diff that touches none of them needs no finders. Each reads whatever code it needs
    under `pr-head`, and follows the same command rules as the caller.
    a. Authorization and access control on every changed route and query.
-   b. Injection, secrets, and data exposure in logs and error responses.
+   b. Injection, secrets, and data exposure in logs, error responses, and files served
+      from disk.
    c. Authentication flows, SSE connections and event recipients, collab tokens, webhooks,
       and throttling.
    d. Workflow, deploy, and dependency changes, and the review and agent configuration that
