@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use domain::test_utils::sqlite::Caller;
 use regex::Regex;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
@@ -14,6 +15,7 @@ use utoipa::OpenApi;
 
 use super::{define_routes, magic_link_routes, password_reset_routes, ApiDoc};
 use crate::middleware::throttle::ThrottlePolicy;
+use crate::test_utils::sqlite::TestApp;
 use crate::AppState;
 
 const ROLE_PATH: &str = "/organizations/{organization_id}/users/{user_id}/role";
@@ -583,4 +585,54 @@ async fn an_unknown_path_is_not_found_for_any_method_and_serves_no_files() {
             .expect("the router answers");
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
     }
+}
+
+#[tokio::test]
+async fn a_malformed_path_id_is_a_bad_request() {
+    let mut app = TestApp::new().await;
+
+    let parsed_by_an_access_check = app
+        .send(
+            Caller::Coach,
+            Method::GET,
+            "/coaching_sessions/not-a-uuid",
+            None,
+        )
+        .await;
+    let parsed_by_the_handler = app
+        .send(
+            Caller::Super,
+            Method::DELETE,
+            "/organizations/not-a-uuid",
+            None,
+        )
+        .await;
+
+    assert_eq!(parsed_by_an_access_check.status, StatusCode::BAD_REQUEST);
+    assert_eq!(parsed_by_the_handler.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_malformed_query_value_is_a_bad_request() {
+    let mut app = TestApp::new().await;
+    let path = format!(
+        "/coaching_sessions?coaching_relationship_id={}&from_date=not-a-date&to_date=2026-12-31",
+        app.fixture.r1
+    );
+
+    let reply = app.send(Caller::Coach, Method::GET, &path, None).await;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_json_body_without_a_content_type_is_unsupported() {
+    let mut app = TestApp::new().await;
+    let path = format!("/coaching_sessions/{}", app.fixture.s1);
+
+    let reply = app
+        .send_with(Caller::Coach, Method::PUT, &path, &[], Body::from("{}"))
+        .await;
+
+    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
