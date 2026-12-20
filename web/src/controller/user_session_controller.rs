@@ -98,11 +98,11 @@ pub async fn login(
 }
 
 /// Logs the user out of the platform by destroying their session.
-/// Test this with curl: curl -v \
-/// --header "Cookie: id=07bbbe54-bd35-425f-8e63-618a8d8612df" \
-/// --request DELETE http://localhost:4000/user_sessions/:id
+///
+/// Served at `DELETE /delete`. Test this with curl:
+/// `curl -v --header "Cookie: id=<session id>" --request DELETE http://localhost:4000/delete`
 #[utoipa::path(
-get,
+delete,
 path = "/delete",
 responses(
     (status = 200, description = "Successfully logged out"),

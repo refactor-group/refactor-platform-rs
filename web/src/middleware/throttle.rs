@@ -19,11 +19,27 @@
 //! and horizontal-scaling notes.
 
 use axum::body::Body;
-use governor::middleware::NoOpMiddleware;
-use std::sync::Arc;
-use tower_governor::{
-    governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+use governor::{
+    clock::{DefaultClock, QuantaInstant},
+    middleware::NoOpMiddleware,
+    state::keyed::DefaultKeyedStateStore,
+    RateLimiter,
 };
+use std::net::IpAddr;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use tower_governor::{
+    governor::{GovernorConfig, GovernorConfigBuilder},
+    key_extractor::SmartIpKeyExtractor,
+    GovernorLayer,
+};
+
+/// How often each throttle drops per-IP state that has fully replenished.
+const EVICTION_INTERVAL: Duration = Duration::from_secs(60);
+
+type Middleware = NoOpMiddleware<QuantaInstant>;
+type Config = GovernorConfig<SmartIpKeyExtractor, Middleware>;
+type Limiter = RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock, Middleware>;
 
 /// A request throttle that can produce a tower layer to attach to a Router.
 ///
@@ -132,8 +148,7 @@ const _AUTH_ENDPOINT_BOUNDS_CHECK: () = {
 };
 
 impl Throttle for PerIpThrottle {
-    type Layer =
-        GovernorLayer<SmartIpKeyExtractor, NoOpMiddleware<governor::clock::QuantaInstant>, Body>;
+    type Layer = GovernorLayer<SmartIpKeyExtractor, Middleware, Body>;
 
     fn into_layer(self) -> Self::Layer {
         let config = Arc::new(
@@ -144,7 +159,28 @@ impl Throttle for PerIpThrottle {
                 .finish()
                 .expect("invalid throttle config (period_secs and burst must be > 0)"),
         );
-        GovernorLayer::new(config)
+        layer_with_eviction(config, EVICTION_INTERVAL)
+    }
+}
+
+/// Builds the layer and starts evicting its idle per-IP state every `interval`.
+fn layer_with_eviction(
+    config: Arc<Config>,
+    interval: Duration,
+) -> GovernorLayer<SmartIpKeyExtractor, Middleware, Body> {
+    tokio::spawn(evict_idle_keys(Arc::downgrade(config.limiter()), interval));
+    GovernorLayer::new(config)
+}
+
+/// Drops replenished keys every `interval` until the limiter itself is dropped.
+async fn evict_idle_keys(limiter: Weak<Limiter>, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        let Some(limiter) = limiter.upgrade() else {
+            return;
+        };
+        limiter.retain_recent();
+        limiter.shrink_to_fit();
     }
 }
 
@@ -307,6 +343,37 @@ mod tests {
             StatusCode::OK,
             "IP-B must have its own bucket — exhausting IP-A must not throttle IP-B"
         );
+    }
+
+    /// Eviction: once each IP's bucket has fully replenished, its state is dropped,
+    /// so the limiter does not grow with every client it has ever seen.
+    #[tokio::test]
+    async fn per_ip_throttle_evicts_replenished_ips() {
+        let config = Arc::new(
+            GovernorConfigBuilder::default()
+                .per_second(1)
+                .burst_size(1)
+                .key_extractor(SmartIpKeyExtractor)
+                .finish()
+                .expect("valid test throttle config"),
+        );
+        let app = Router::new()
+            .route("/test", get(ok_handler))
+            .layer(layer_with_eviction(
+                config.clone(),
+                Duration::from_millis(100),
+            ));
+
+        for ip in ["203.0.113.31", "203.0.113.32", "203.0.113.33"] {
+            let res = app.clone().oneshot(req_from_ip(ip)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(config.limiter().len(), 3);
+
+        // A key drops once two periods pass: one to replenish, one past that.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+
+        assert_eq!(config.limiter().len(), 0, "replenished IPs must be evicted");
     }
 
     // Sanity check on AUTH_ENDPOINT policy bounds is now a compile-time
