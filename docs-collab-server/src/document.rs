@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use bytes::Bytes;
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
@@ -89,7 +90,7 @@ impl PersistState {
 pub struct Document {
     name: String,
     awareness: Arc<Mutex<Awareness>>,
-    conns: Mutex<HashMap<ConnectionId, broadcast::Sender<Vec<u8>>>>,
+    conns: Mutex<HashMap<ConnectionId, broadcast::Sender<Bytes>>>,
     next_id: AtomicU64,
     storage: Arc<dyn Storage>,
     persist: Arc<PersistState>,
@@ -180,7 +181,7 @@ impl Document {
     /// `Frame`s from peer connections only; the sender's own frames are not
     /// delivered to its own receiver (echo-skip is per-connection by design,
     /// not a wire tag).
-    pub fn join(self: &Arc<Self>) -> (ConnectionId, broadcast::Receiver<Vec<u8>>) {
+    pub fn join(self: &Arc<Self>) -> (ConnectionId, broadcast::Receiver<Bytes>) {
         let id = ConnectionId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = broadcast::channel(BROADCAST_CAPACITY);
         self.conns.lock().insert(id, tx);

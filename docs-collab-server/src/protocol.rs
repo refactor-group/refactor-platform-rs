@@ -4,6 +4,7 @@
 //! Payloads for sync/awareness/awareness-query reuse `yrs` types verbatim; the
 //! remaining tags (auth, stateless, close, sync-status) are modeled here.
 
+use bytes::Bytes;
 use thiserror::Error;
 use yrs::encoding::read::{Cursor, Read};
 use yrs::encoding::write::Write;
@@ -120,7 +121,8 @@ impl Frame {
         Ok(Frame { name, body })
     }
 
-    pub fn encode(&self) -> Vec<u8> {
+    /// The frame on the wire. `Bytes`, so fanning it out to every peer copies no buffer.
+    pub fn encode(&self) -> Bytes {
         let mut enc = EncoderV1::new();
         enc.write_string(&self.name);
         match &self.body {
@@ -173,7 +175,7 @@ impl Frame {
                 enc.write_var(TAG_CLOSE);
             }
         }
-        enc.to_vec()
+        enc.to_vec().into()
     }
 }
 
