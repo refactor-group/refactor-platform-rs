@@ -1,20 +1,10 @@
 use crate::config::Config;
 use log::LevelFilter;
-use simplelog::{self, ConfigBuilder};
+use simplelog::{self, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger};
 
-/// Modules to filter out from logging when not in Trace mode.
-/// These are typically verbose dependencies that clutter normal log output.
-const FILTERED_MODULES: &[&str] = &[
-    "sqlx",
-    "sea_orm",
-    "tower",
-    "tower_sessions",
-    "tower_sessions_core",
-    "tower_sessions_sqlx_store",
-    "tracing",
-    "hyper",
-    "axum",
-];
+/// Log targets to filter out when not in Trace mode, except their errors. Each entry is a
+/// prefix: "tower" also covers tower_sessions and tower_governor, "axum" covers axum_login.
+const FILTERED_MODULES: &[&str] = &["sqlx", "sea_orm", "tower", "tracing", "hyper", "axum"];
 
 pub struct Logger {}
 
@@ -22,31 +12,41 @@ impl Logger {
     /// Initializes the global logger with configuration based on the provided Config.
     ///
     /// When the log level is set to Trace, all logs including dependency logs are shown.
-    /// For all other log levels, verbose dependency logs are filtered out.
+    /// For all other log levels, verbose dependency logs are filtered out, but their errors
+    /// (a failed session save, a pool timeout) are still logged. Every line names its module.
     pub fn init_logger(config: &Config) {
-        let log_level_filter = Self::convert_level_filter(config.log_level_filter);
-        let apply_filters = Self::should_filter_dependencies(config.log_level_filter);
-        let log_config = Self::build_log_config(apply_filters);
+        let log_level_filter = config.log_level_filter;
+        let apply_filters = Self::should_filter_dependencies(log_level_filter);
 
-        simplelog::TermLogger::init(
+        let dependency_errors = apply_filters.then(|| {
+            Self::terminal(
+                LevelFilter::Error.min(log_level_filter),
+                Self::dependency_errors_config(),
+            )
+        });
+        let loggers = std::iter::once(Self::terminal(
             log_level_filter,
-            log_config,
+            Self::build_log_config(apply_filters),
+        ))
+        .chain(dependency_errors)
+        .collect();
+
+        CombinedLogger::init(loggers).expect("Failed to start simplelog");
+    }
+
+    /// A logger writing to the terminal at `level` under `config`.
+    fn terminal(level: LevelFilter, config: simplelog::Config) -> Box<dyn SharedLogger> {
+        TermLogger::new(
+            level,
+            config,
             simplelog::TerminalMode::Mixed,
             simplelog::ColorChoice::Auto,
         )
-        .expect("Failed to start simplelog");
     }
 
-    /// Converts log::LevelFilter to simplelog::LevelFilter.
-    fn convert_level_filter(level: LevelFilter) -> simplelog::LevelFilter {
-        match level {
-            LevelFilter::Off => simplelog::LevelFilter::Off,
-            LevelFilter::Error => simplelog::LevelFilter::Error,
-            LevelFilter::Warn => simplelog::LevelFilter::Warn,
-            LevelFilter::Info => simplelog::LevelFilter::Info,
-            LevelFilter::Debug => simplelog::LevelFilter::Debug,
-            LevelFilter::Trace => simplelog::LevelFilter::Trace,
-        }
+    /// The config for [`FILTERED_MODULES`]' own lines, which are logged at Error only.
+    fn dependency_errors_config() -> simplelog::Config {
+        Self::with_each_filtered_module(ConfigBuilder::add_filter_allow_str)
     }
 
     /// Determines whether dependency logging should be filtered.
@@ -60,16 +60,31 @@ impl Logger {
     ///
     /// When `apply_filters` is true, logs from noisy dependencies are suppressed.
     fn build_log_config(apply_filters: bool) -> simplelog::Config {
-        let mut builder = ConfigBuilder::new();
-        builder.set_time_format_rfc3339();
-
         if apply_filters {
-            for module in FILTERED_MODULES {
-                builder.add_filter_ignore_str(module);
-            }
+            Self::with_each_filtered_module(ConfigBuilder::add_filter_ignore_str)
+        } else {
+            Self::base_config().build()
         }
+    }
 
+    /// The base config with `add` applied to each of [`FILTERED_MODULES`].
+    fn with_each_filtered_module(
+        add: for<'a> fn(&'a mut ConfigBuilder, &'static str) -> &'a mut ConfigBuilder,
+    ) -> simplelog::Config {
+        let mut builder = Self::base_config();
+        for module in FILTERED_MODULES {
+            add(&mut builder, module);
+        }
         builder.build()
+    }
+
+    /// RFC 3339 times, and the module on every line, so an error says where it came from.
+    fn base_config() -> ConfigBuilder {
+        let mut builder = ConfigBuilder::new();
+        builder
+            .set_time_format_rfc3339()
+            .set_target_level(LevelFilter::Error);
+        builder
     }
 }
 
@@ -150,34 +165,5 @@ mod tests {
     fn test_build_log_config_without_filters_does_not_panic() {
         // Verify building config without filters doesn't panic
         let _config = Logger::build_log_config(false);
-    }
-
-    #[test]
-    fn test_convert_level_filter_all_variants() {
-        // Verify all level filter conversions work correctly
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Off) as u8,
-            simplelog::LevelFilter::Off as u8
-        );
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Error) as u8,
-            simplelog::LevelFilter::Error as u8
-        );
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Warn) as u8,
-            simplelog::LevelFilter::Warn as u8
-        );
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Info) as u8,
-            simplelog::LevelFilter::Info as u8
-        );
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Debug) as u8,
-            simplelog::LevelFilter::Debug as u8
-        );
-        assert_eq!(
-            Logger::convert_level_filter(LevelFilter::Trace) as u8,
-            simplelog::LevelFilter::Trace as u8
-        );
     }
 }
