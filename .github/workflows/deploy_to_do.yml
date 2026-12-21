@@ -15,6 +15,11 @@ on:
         required: false
         default: false
         type: boolean
+      deploy_observability:
+        description: "Also update the logging and uptime stack (refactor-platform-observability main) after a successful deploy. A failure here is reported but doesn't fail the deploy."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read # Minimal permissions required for this workflow
@@ -679,3 +684,84 @@ jobs:
             exit 1
           DEPLOY_SCRIPT_EOF
           } | ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=30 -i ~/.ssh/id_ed25519 ${{ secrets.DO_USERNAME }}@${{ secrets.DO_TAILSCALE_NAME }} 'bash -s'
+
+      # Runs after the app is live and healthy. continue-on-error marks a failure
+      # here on the run without failing the deploy, so a broken dashboard or
+      # alert never stands in for a broken app.
+      - name: Update Observability Stack
+        if: ${{ inputs.deploy_observability }}
+        continue-on-error: true
+        run: |
+          cat << 'OBSERVABILITY_SCRIPT_EOF' | ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=30 -i ~/.ssh/id_ed25519 ${{ secrets.DO_USERNAME }}@${{ secrets.DO_TAILSCALE_NAME }} 'bash -s'
+            set -euo pipefail
+
+            # The clone the stack was started from: its directory name is the compose
+            # project, which owns the Loki, Prometheus and Grafana volumes.
+            DIR='${{ vars.OBSERVABILITY_DIR }}'
+            [ -n "$DIR" ] || { echo "ERROR: set the OBSERVABILITY_DIR variable in the production environment"; exit 1; }
+            cd "$DIR"
+            COMPOSE=(docker compose -f docker-compose.logging.yml)
+
+            # Restarts each container has had, keyed by container id and read while compose
+            # can still parse this commit's file. A container compose keeps carries its old
+            # count; a recreated one starts again at 0.
+            declare -A RESTARTS=()
+            for id in $("${COMPOSE[@]}" ps -aq); do
+              RESTARTS[$id]=$(docker inspect -f '{{.RestartCount}}' "$id")
+            done
+
+            BEFORE=$(git rev-parse HEAD)
+            git fetch origin main
+            echo "INFO: commits to apply:"
+            git log --oneline "$BEFORE..FETCH_HEAD"
+            git merge --ff-only FETCH_HEAD
+            AFTER=$(git rev-parse HEAD)
+            echo "INFO: observability $BEFORE -> $AFTER"
+
+            # These are mounted as single files or provisioned only at start, so
+            # compose's own change check misses them.
+            RECREATE=()
+            CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
+            grep -qx 'config.alloy' <<< "$CHANGED" && RECREATE+=(alloy)
+            grep -qx 'loki-config.yml' <<< "$CHANGED" && RECREATE+=(loki)
+            grep -qx 'prometheus.yml' <<< "$CHANGED" && RECREATE+=(prometheus)
+            grep -q '^grafana/' <<< "$CHANGED" && RECREATE+=(grafana)
+
+            # Called only in conditions, where set -e is off, so each step returns its failure.
+            # --remove-orphans takes away a service the applied file no longer has, so a
+            # rollback also removes one the failed commit added.
+            apply() {
+              "${COMPOSE[@]}" up -d --remove-orphans || return 1
+              if [ ${#RECREATE[@]} -gt 0 ]; then
+                echo "INFO: recreating ${RECREATE[*]} for changed config"
+                "${COMPOSE[@]}" up -d --force-recreate "${RECREATE[@]}" || return 1
+              fi
+            }
+
+            # A config a service can't load shows up as a restart loop, not a failed up.
+            stack_healthy() {
+              local svc id running restarts ok=true
+              sleep 20
+              for svc in $("${COMPOSE[@]}" config --services); do
+                id=$("${COMPOSE[@]}" ps -q "$svc")
+                read -r running restarts < <(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$id" 2>/dev/null || echo "false ?")
+                echo "INFO: $svc running=$running restarts=$restarts"
+                if [ "$running" != true ] || [ "$restarts" != "${RESTARTS[$id]:-0}" ]; then
+                  ok=false
+                  "${COMPOSE[@]}" logs --no-color --tail 30 "$svc" 2>&1 | cut -c1-300
+                fi
+              done
+              $ok
+            }
+
+            if apply && stack_healthy; then
+              echo "INFO: observability stack updated."
+              exit 0
+            fi
+
+            # Back to the commit that ran, so logs keep reaching Loki and alerts keep working.
+            echo "ERROR: the observability stack is not healthy; returning to $BEFORE"
+            git reset --keep "$BEFORE"
+            { apply && stack_healthy; } || echo "ERROR: still unhealthy at $BEFORE"
+            exit 1
+          OBSERVABILITY_SCRIPT_EOF
