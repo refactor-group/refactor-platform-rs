@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(feature = "mock")]
 use crate::test_utils::audit_event::MemoryRecorder;
+#[cfg(feature = "mock")]
+use crate::test_utils::config::composing_with;
 use crate::test_utils::email_composition::brand;
 use crate::{coaching_sessions, organizations, users, Id};
 use base64::engine::general_purpose::STANDARD;
@@ -91,10 +93,8 @@ fn create_test_organization() -> organizations::Model {
 
 #[cfg(feature = "mock")]
 fn create_config_with_mock(server_url: &str) -> Config {
-    Config::from_args([
-        "test",
+    composing_with(&[
         "--resend-api-key=test_api_key_123",
-        "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={server_url}"),
     ])
 }

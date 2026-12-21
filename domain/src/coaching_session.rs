@@ -1411,7 +1411,7 @@ mod tests {
     use super::*;
     use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
-    use crate::test_utils::config::composing;
+    use crate::test_utils::config::{composing, composing_with};
     use crate::test_utils::mock::{
         both_participants_are_members, members, membership_statements, recording_publisher,
         user_with_email, Mailbox,
@@ -2019,11 +2019,9 @@ mod tests {
             .with_status(200)
             .create_async()
             .await;
-        let config = Config::from_args([
-            "test",
+        let config = composing_with(&[
             "--tiptap-auth-key=test-auth-key",
             &format!("--tiptap-url={}", server.url()),
-            "--frontend-base-url=https://app.example.com",
         ]);
         let org = test_organization();
         let (coach, coachee) = (

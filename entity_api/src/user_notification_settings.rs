@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use entity::user_notification_settings::{ActiveModel, Column, Entity};
 use sea_orm::sea_query::{Expr, OnConflict, SimpleExpr};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, ExprTrait, QueryFilter,
-    QuerySelect, QueryTrait,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, ExprTrait, ModelTrait,
+    QueryFilter, QuerySelect, QueryTrait, Value,
 };
 
 use crate::error::Error;
@@ -37,17 +37,24 @@ impl Changes {
     }
 }
 
-/// Whether `user` has turned `setting` off. A user with no row has it at its default, on
-/// (see `Model::defaults`), so only a stored `false` counts.
+/// Whether `user` has turned `setting` off. A user with no row has it at its default
+/// from `Model::defaults`.
 pub(crate) fn turned_off(user: impl Into<SimpleExpr>, setting: Column) -> SimpleExpr {
-    Expr::exists(
-        Entity::find()
-            .select_only()
-            .expr(Expr::cust("1"))
-            .filter(Expr::col(Column::UserId.as_column_ref()).eq(user))
-            .filter(setting.eq(false))
-            .into_query(),
-    )
+    let stored = |enabled: bool| {
+        Expr::exists(
+            Entity::find()
+                .select_only()
+                .expr(Expr::cust("1"))
+                .filter(Expr::col(Column::UserId.as_column_ref()).eq(user))
+                .filter(setting.eq(enabled))
+                .into_query(),
+        )
+    };
+    if Model::defaults(Id::nil()).get(setting) == Value::from(true) {
+        stored(false)
+    } else {
+        stored(true).not()
+    }
 }
 
 /// The user's settings: the stored row, or the defaults when the user never chose.

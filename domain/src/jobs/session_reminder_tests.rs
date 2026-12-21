@@ -7,6 +7,7 @@ use chrono::{NaiveDateTime, TimeDelta, Utc};
 use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Value};
 
 use super::*;
+use crate::test_utils::config::composing_with;
 use crate::test_utils::mock::both_participants_are_members;
 use crate::{coaching_relationships, coaching_sessions, organizations, users, Id};
 use entity::coaching_session_reminders;
@@ -150,10 +151,8 @@ async fn a_reminder_locks_the_session_then_its_claim_then_the_conversation_in_on
     );
     let ctx = Context {
         db: db.clone(),
-        config: Config::from_args([
-            "test",
+        config: composing_with(&[
             "--resend-api-key=test_key",
-            "--frontend-base-url=https://app.example.com",
             &format!("--resend-base-url={}", server.url()),
         ]),
     };

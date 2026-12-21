@@ -1,7 +1,6 @@
 //! Reviewing action suggestions against a real SQL engine: what each operation leaves in
 //! `actions`, `actions_users` and `transcript_suggestions`, and what it announces.
 
-use crate::test_utils::config::composing;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -22,6 +21,7 @@ use super::*;
 use crate::email_composition::Person;
 use crate::email_outbox::Subject;
 use crate::events::{DomainEvent, EventHandler};
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails as outbox;
 use crate::test_utils::sqlite::fixture::{make_colleagues, proposal};
 use crate::test_utils::sqlite::{

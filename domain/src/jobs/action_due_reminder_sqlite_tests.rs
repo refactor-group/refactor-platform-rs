@@ -1,12 +1,12 @@
 //! Which reminders a tick writes, against a real SQL engine.
 
-use crate::test_utils::config::composing;
 use chrono::{DateTime, TimeDelta, Utc};
 use entity::{action_due_reminders, email_outbox};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 use super::*;
 use crate::status::Status;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::jobs::job_context_with;
 use crate::test_utils::sqlite::fixture::{assign, seed_relationship, seed_session, set_timezone};

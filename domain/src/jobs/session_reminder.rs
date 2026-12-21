@@ -132,12 +132,7 @@ impl Job for Sweep {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn config(args: &[&str]) -> Config {
-        let mut argv = vec!["test", "--frontend-base-url=https://app.example.com"];
-        argv.extend_from_slice(args);
-        Config::from_args(argv)
-    }
+    use crate::test_utils::config::composing_with;
 
     /// Without a frontend URL no reminder can be composed, so the sweep is not scheduled
     /// rather than waking every few minutes to log the same config error.
@@ -148,7 +143,7 @@ mod tests {
 
     #[test]
     fn from_config_reads_lead_and_interval() {
-        let sweep = Sweep::from_config(&config(&[
+        let sweep = Sweep::from_config(&composing_with(&[
             "--session-reminder-lead-hours=48",
             "--session-reminder-poll-minutes=5",
         ]))
@@ -160,8 +155,8 @@ mod tests {
 
     #[test]
     fn from_config_defaults_to_a_24_hour_lead() {
-        let sweep =
-            Sweep::from_config(&config(&[])).expect("a frontend URL should produce a sweep");
+        let sweep = Sweep::from_config(&composing_with(&[]))
+            .expect("a frontend URL should produce a sweep");
 
         assert_eq!(sweep.lead, chrono::Duration::hours(24));
     }
@@ -171,7 +166,7 @@ mod tests {
     /// both; assert the clamp survives the trip through `from_config`.
     #[test]
     fn from_config_clamps_zeroes_to_something_survivable() {
-        let sweep = Sweep::from_config(&config(&[
+        let sweep = Sweep::from_config(&composing_with(&[
             "--session-reminder-lead-hours=0",
             "--session-reminder-poll-minutes=0",
         ]))

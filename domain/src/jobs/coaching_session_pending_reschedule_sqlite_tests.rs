@@ -1,6 +1,5 @@
 //! What the pending reschedule sweep writes and leaves behind, against a real SQL engine.
 
-use crate::test_utils::config::composing;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
@@ -12,6 +11,7 @@ use sea_orm::{
 
 use super::*;
 use crate::email_outbox::OutgoingEmail;
+use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, emails};
 use crate::test_utils::jobs::job_context_with;
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_session_starting_in};
@@ -528,10 +528,8 @@ async fn a_change_that_is_not_due_is_left_alone() {
 
 /// Composes invites, with Resend at `server` as the provider the sweep must not call.
 fn inviting(server: &ServerGuard) -> Config {
-    Config::from_args([
-        "test",
+    composing_with(&[
         "--resend-api-key=test_api_key",
-        "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={}", server.url()),
     ])
 }

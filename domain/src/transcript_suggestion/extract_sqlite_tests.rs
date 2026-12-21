@@ -1,7 +1,6 @@
 //! One extraction run against a real SQL engine with a fake model: what it stores, what it
 //! completes, and what it announces.
 
-use crate::test_utils::config::composing;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -26,6 +25,7 @@ use super::*;
 use crate::coaching_relationship_kind::Kind;
 use crate::events::EventHandler;
 use crate::status::Status as ActionStatus;
+use crate::test_utils::config::composing;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_organization, within_time_limit, ActionSeed,
 };

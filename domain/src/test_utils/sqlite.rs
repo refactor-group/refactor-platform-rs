@@ -764,17 +764,7 @@ pub async fn seed_lapsed_membership(
         .await
         .expect("the session is seeded");
 
-        let action_id = seed_action(db, session_id, coach_id, "Lapsed action").await;
-        actions_users::ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(action_id),
-            user_id: Set(user),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(db)
-        .await
-        .expect("the assignment is seeded");
+        let action_id = fixture::seed_assigned_action(db, session_id, coach_id, Some(user)).await;
 
         let goal_id = Id::new_v4();
         goals::ActiveModel {

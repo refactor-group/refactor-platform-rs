@@ -2,7 +2,6 @@
 //! sessions it treats as holding content, and who series writes record as each session's
 //! scheduler, against a real SQL engine.
 
-use crate::test_utils::config::composing;
 use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, TimeDelta, Utc};
@@ -18,6 +17,7 @@ use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
