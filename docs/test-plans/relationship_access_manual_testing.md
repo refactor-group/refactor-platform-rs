@@ -205,6 +205,15 @@ How to read the tables:
 | REL-22 | GET /users/{SUPER_ID}/coaching-relationships | SUPER, once they also coach OUTSIDER in a new O2 relationship R5 | 200, R5 | `web/src/extractors/user_self_access.rs:28`; `web/src/controller/user/coaching_relationships_controller.rs:53`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in. SUPER holds no O2 role |
 | REL-23 | POST /organizations/O1/coaching_relationships `{coach_id: COACH, coachee_id: MEMBER, kind: "colleague"}` | ADMIN | 200 (201); O1's audit trail ends with `relationship_created` by ADMIN, subject the new relationship, `details` its `kind`, `coach_id`, `coachee_id` | `domain/src/coaching_relationship.rs:137` | Audit checks below the `ORG` table |
 | REL-24 | REL-15's create of a colleague pair, then again with the two swapped | ADMIN | both 200 (201), the same relationship; O1's audit trail holds one `relationship_created` | `domain/src/coaching_relationship.rs:133` | A returned relationship is not recorded again |
+| REL-25 | GET /organizations/O1/coaching_relationships/R1/activity; R2 | COACH, COACHEE on R1; COACHEE on R2 | 200; `user_id` the other participant (COACHEE, COACH, OTHER_COACH), `last_active_at` their stored time; `data` has exactly `user_id` and `last_active_at` | `web/src/extractors/coaching_relationship_access.rs:87`; `domain/src/user_activity.rs:69`; `domain/src/user_activity.rs:70` | Never `last_login_at` |
+| REL-26 | GET /organizations/O1/coaching_relationships/R1/activity, R1 made a colleague relationship | COACH, COACHEE | 200; each gets the other's id and time | `entity/src/coaching_relationships.rs:108`; `domain/src/user_activity.rs:69` | Seats, not roles, decide who is "other" |
+| REL-27 | GET /organizations/O1/coaching_relationships/R1/activity, COACHEE never seen | COACH | 200; `user_id` COACHEE, `last_active_at: null` | `entity_api/src/user_activity.rs:235` | No row reads as null |
+| REL-28 | GET /organizations/O1/coaching_relationships/R1/activity | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | No admin bypass |
+| REL-29 | GET /organizations/O1/coaching_relationships/R3/activity | REMOVED | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | Participant, no longer a member |
+| REL-30 | GET /organizations/O1/coaching_relationships/R3/activity, REMOVED's activity stored | COACH | 200; `user_id` REMOVED, `last_active_at: null` | `entity_api/src/user_activity.rs:235` | [membership] A participant who left the organization is hidden though their row exists |
+| REL-31 | GET /organizations/O2/coaching_relationships/R1/activity; GET /organizations/O1/coaching_relationships/{unknown}/activity | COACH | 404 | `web/src/extractors/coaching_relationship_access.rs:83`, `:75` | As REL-10 |
+| REL-32 | GET /organizations/O1/coaching_relationships/{RS}/activity, RS a new relationship where COACH coaches themself | COACH | 200; `user_id` COACH, `last_active_at` COACH's own | `entity/src/coaching_relationships.rs:108` | Self-coaching returns the caller's own time |
+| REL-33 | GET /organizations/O2/coaching_relationships/{R5}/activity, R5 SUPER coaching OUTSIDER (REL-22) | SUPER | 200; `user_id` OUTSIDER, `last_active_at` OUTSIDER's | `entity/src/coaching_relationships.rs:188`; `domain/src/user_activity.rs:69` | [membership] SUPER holds no O2 role |
 
 ### 4.2 Sessions (`SES`)
 
@@ -865,6 +874,15 @@ a frozen `domain` test, or by hand with the reason.
 | REL-20 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::an_admin_of_another_org_cannot_create_a_relationship` |
 | REL-21 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_relationships` |
 | REL-22 | `web/src/controller/user/coaching_relationships_controller_sqlite_tests.rs::a_super_admin_lists_their_own_relationship_in_an_org_they_hold_no_role_in` |
+| REL-25 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::participants_read_the_other_participants_activity` |
+| REL-26 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::colleagues_read_each_others_activity` |
+| REL-27 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_participant_never_seen_reads_as_null` |
+| REL-28 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::non_participants_cannot_read_a_relationships_activity` |
+| REL-29 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_removed_participant_cannot_read_the_activity` |
+| REL-30 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_removed_participant_reads_as_null` |
+| REL-31 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_relationship_not_at_the_path_is_not_found` |
+| REL-32 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_self_coach_reads_their_own_activity` |
+| REL-33 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_super_admin_participant_reads_the_other_participant` |
 | SES-01 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::participants_list_the_relationships_sessions` |
 | SES-02 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::non_participants_cannot_list_the_relationships_sessions` |
 | SES-03 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_removed_coachee_cannot_list_their_relationships_sessions` |

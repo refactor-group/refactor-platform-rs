@@ -4,9 +4,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::ConnectionTrait;
 
+use entity_api::user_activity::find_by_member;
 pub use entity_api::user_activity::{
-    find_by_member, find_by_organization, merge_into, record, Activity, MemberActivity,
-    ParticipantActivity,
+    find_by_organization, merge_into, record, Activity, MemberActivity, ParticipantActivity,
 };
 
 use crate::coaching_relationships;

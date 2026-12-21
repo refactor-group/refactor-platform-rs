@@ -110,6 +110,7 @@ use utoipa_rapidoc::RapiDoc;
             organization::coaching_relationship_controller::switch_kind,
             organization::coaching_relationship::actions_controller::read,
             organization::coaching_relationship::actions_controller::index,
+            organization::coaching_relationship::activity_controller::read,
             organization::user_controller::index,
             organization::user_controller::create,
             organization::user_controller::resend_invite,
@@ -258,6 +259,7 @@ use utoipa_rapidoc::RapiDoc;
                 domain::transcript_suggestion_target::Target,
                 domain::user::Credentials,
                 domain::user_activity::MemberActivity,
+                domain::user_activity::ParticipantActivity,
                 domain::user_role::UserLookupResult,
                 domain::user_roles::Model,
                 domain::users::Role,
@@ -519,6 +521,12 @@ fn organization_coaching_relationship_routes(app_state: AppState) -> Router {
         .route(
             "/organizations/{organization_id}/coaching_relationships/{relationship_id}/actions",
             get(organization::coaching_relationship::actions_controller::read),
+        )
+        // GET /organizations/{organization_id}/coaching_relationships/{relationship_id}/activity
+        // The other participant's last activity; CoachingRelationshipAccess handles participant auth
+        .route(
+            "/organizations/{organization_id}/coaching_relationships/{relationship_id}/activity",
+            get(organization::coaching_relationship::activity_controller::read),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)

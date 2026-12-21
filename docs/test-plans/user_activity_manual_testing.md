@@ -7,6 +7,13 @@ minute, and shows it only to super admins and the organization's admins:
 GET /organizations/{organization_id}/user_activity
 ```
 
+and that a participant in a coaching relationship can read the other participant's last
+activity, and no one else can (section I):
+
+```
+GET /organizations/{organization_id}/coaching_relationships/{relationship_id}/activity
+```
+
 How it works, in short: every signed-in request except the `/sse` event stream notes the
 user as active, in memory; a password login also notes the login. The `user-activity` job
 writes what was noted every 60 seconds, one row per user in
@@ -191,6 +198,40 @@ After a flush, with E's logins recorded:
 | H1 | `q "INSERT INTO refactor_platform.user_activity (user_id, last_active_at) VALUES ('$U_NEVER', now());"` | One row |
 | H2 | `curl -s -w '\n%{http_code}\n' -b /tmp/a_admin.jar -H "$VER" -X DELETE "$BASE/organizations/$ORG_A/users/$U_NEVER"` | 200 (status_code 204) |
 | H3 | `row $U_NEVER` | No row: it went with the user |
+
+### I. Relationship read
+
+The relationship in Acme where james coaches `other_user@gmail.com`. Run I1 before anyone
+signs in as `other_user`, so they are still unseen:
+
+```sh
+U_OTHER=$(q "SELECT id FROM refactor_platform.users WHERE email = 'other_user@gmail.com';")
+REL=$(q "SELECT id FROM refactor_platform.coaching_relationships
+         WHERE coach_id = '$U_COACH' AND coachee_id = '$U_OTHER' AND organization_id = '$ORG_A';")
+
+# Read a relationship's activity. $1 = jar, $2 = org id, $3 = relationship id.
+rel_activity() { curl -s -w '\n%{http_code}\n' -b "/tmp/$1.jar" -H "$VER" \
+  "$BASE/organizations/$2/coaching_relationships/$3/activity"; }
+```
+
+| # | Actor | Step | Expect |
+|---|---|---|---|
+| I1 | coach | `q "DELETE FROM refactor_platform.user_activity WHERE user_id = '$U_OTHER';"`, then `rel_activity coach $ORG_A $REL` | 200; `user_id` is `$U_OTHER`, `last_active_at: null`: never seen |
+| I2 | other | `login other other_user@gmail.com password`, wait for the flush, then `rel_activity coach $ORG_A $REL` | 200; `user_id` is `$U_OTHER`, `last_active_at` equals `row $U_OTHER`'s second value |
+| I3 | other | `rel_activity other $ORG_A $REL` | 200; `user_id` is `$U_COACH`, `last_active_at` equals `row $U_COACH`'s second value |
+| I4 | coach | I2's body | `data` has exactly the keys `user_id` and `last_active_at`; no `last_login_at` |
+| I5 | coachee | `rel_activity coachee $ORG_A $REL` | 403: dinah is not a participant |
+| I6 | a_admin | `rel_activity a_admin $ORG_A $REL` | 403: administering the organization is not participating |
+| I7 | super | `rel_activity super $ORG_A $REL` | 403 |
+| I8 | coach | `q "DELETE FROM refactor_platform.user_roles WHERE user_id = '$U_OTHER' AND organization_id = '$ORG_A';"`, then `rel_activity coach $ORG_A $REL` | 200; `user_id` is `$U_OTHER`, `last_active_at: null`: a removed participant is hidden even though their row exists |
+| I9 | other | `login other other_user@gmail.com password`, then `rel_activity other $ORG_A $REL` | 403: no longer a member of the organization |
+| I10 | coach | `q "INSERT INTO refactor_platform.user_roles (role, organization_id, user_id, created_at, updated_at) VALUES ('user', '$ORG_A', '$U_OTHER', now(), now());"`, then `rel_activity coach $ORG_A $REL` | 200; `last_active_at` is set again |
+| I11 | coach | `rel_activity coach $ORG_B $REL` | 404: the relationship is not in org B |
+| I12 | coach | `rel_activity coach $ORG_A $FAKE` | 404 |
+| I13 | signed out | `curl -s -w '\n%{http_code}\n' -H "$VER" "$BASE/organizations/$ORG_A/coaching_relationships/$REL/activity"` | 401 |
+| I14 | a_admin | Rerun E1, E2 and F3 | Unchanged: the admin list still carries `last_login_at` and is still admin-only |
+
+I10 restores `other_user`'s membership; run it even if I8 or I9 fails.
 
 ## 3. Restoring the fixture
 

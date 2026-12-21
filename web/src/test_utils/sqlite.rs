@@ -35,7 +35,7 @@ use domain::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, Caller, Fixture,
 };
 use domain::user::Backend;
-use domain::user_activity::{Activity, Recorder};
+use domain::user_activity::{record, Activity, Recorder};
 use domain::Id;
 use futures::StreamExt;
 use hmac::{Hmac, Mac};
@@ -299,6 +299,19 @@ pub(crate) fn instant(value: &Value) -> DateTime<FixedOffset> {
         .as_str()
         .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
         .unwrap_or_else(|| panic!("expected an RFC 3339 timestamp, got {value}"))
+}
+
+/// The instant `entry` holds under `field`, or `None` when it is `null`.
+pub(crate) fn time(entry: &Value, field: &str) -> Option<DateTime<FixedOffset>> {
+    let value = &entry[field];
+    (!value.is_null()).then(|| instant(value))
+}
+
+/// Records `activities` straight to the table, as a flush would.
+pub(crate) async fn seed_activity(app: &TestApp, activities: &[Activity]) {
+    record(app.db(), activities)
+        .await
+        .expect("the activity is recorded");
 }
 
 /// `days` from now, as the routes take a start.
@@ -954,6 +967,31 @@ pub(crate) async fn assert_signed_out_refused(
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
     assert_eq!(app.take_emailed().await, Vec::<String>::new());
+}
+
+/// `caller`'s GET of `path`, sent with an API version the server does not serve, is a 400.
+pub(crate) async fn assert_unknown_api_version_refused(
+    caller: Caller,
+    path: impl Fn(&TestApp) -> String,
+) {
+    let mut app = TestApp::new().await;
+    let path = path(&app);
+
+    let reply = app
+        .send_with(
+            caller,
+            Method::GET,
+            &path,
+            &[("x-version", "9.9.9")],
+            Body::empty(),
+        )
+        .await;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        &reply.bytes[..],
+        b"`x-version` header is not a valid API version"
+    );
 }
 
 /// TRN-02, TRN-04 and TRN-06: every non-participant is refused each transcription read.

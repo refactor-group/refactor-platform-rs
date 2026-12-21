@@ -926,6 +926,7 @@ async fn signed_out_callers_cannot_reach_relationships() {
             (Method::GET, relationships.clone()),
             (Method::POST, relationships.clone()),
             (Method::GET, format!("{relationships}/{r1}")),
+            (Method::GET, format!("{relationships}/{r1}/activity")),
             (
                 Method::GET,
                 format!(
