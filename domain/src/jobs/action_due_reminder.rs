@@ -37,6 +37,7 @@ use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
+use crate::coaching_relationships;
 use crate::coaching_session::recurrence::to_utc;
 use crate::emails::{self, ActionsDueNotice, EarlierActions};
 use crate::error::Error;
@@ -217,7 +218,7 @@ async fn write(
 ) -> Result<(), Error> {
     let others: HashMap<Id, Id> = due
         .iter()
-        .map(|c| (c.coaching_relationship_id, other_participant(c)))
+        .map(|c| (c.coaching_relationship_id, other_participant_of(c)))
         .collect();
     let earlier = find_earlier(&ctx.db, user_id, &others, now).await?;
     let notice = ActionsDueNotice::load(
@@ -249,7 +250,7 @@ async fn write(
     let reminded: Vec<(&Candidate, Id)> = due
         .iter()
         .filter(|c| recorded.contains(&c.action_id))
-        .map(|c| (*c, other_participant(c)))
+        .map(|c| (*c, other_participant_of(c)))
         .collect();
     if let Some(deadline) = reminded
         .first()
@@ -307,14 +308,15 @@ async fn find_earlier(
         .collect())
 }
 
-/// The participant of `candidate`'s relationship who is not its assignee, or the assignee
-/// when they hold both seats.
-fn other_participant(candidate: &Candidate) -> Id {
-    if candidate.coach_id == candidate.user_id {
-        candidate.coachee_id
-    } else {
-        candidate.coach_id
-    }
+/// The participant of `candidate`'s relationship who is not its assignee, the assignee when
+/// they hold both seats, or the coach when the assignee holds neither.
+fn other_participant_of(candidate: &Candidate) -> Id {
+    coaching_relationships::other_participant(
+        candidate.coach_id,
+        candidate.coachee_id,
+        candidate.user_id,
+    )
+    .unwrap_or(candidate.coach_id)
 }
 
 /// The day `at` falls on in the IANA zone `timezone`.

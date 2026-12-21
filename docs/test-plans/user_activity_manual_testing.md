@@ -82,11 +82,11 @@ FAKE=00000000-0000-0000-0000-000000000000
 | Who | Acme Corp (org A) | Refactor Group (org B) |
 |---|---|---|
 | `admin@refactorcoach.com` (**super**) | global `SuperAdmin`, no membership | |
-| `calebbourg2@gmail.com` (**a_admin**) | **Admin** | User |
-| `james.hodapp@gmail.com` (**coach**, the two-org user) | User, coaches dinah | User |
+| `calebbourg2@gmail.com` (**a_admin**) | **Admin**, coaches james and dinah | User |
+| `james.hodapp@gmail.com` (**coach**, the two-org user) | User, coached by caleb, coaches `other_user` | User |
 | `dmanley@hotmail.com` (**coachee**) | User, coached by caleb | |
 | `jim@refactorgroup.com` (**b_admin**) | | **Admin** |
-| `other_user@gmail.com` | User | |
+| `other_user@gmail.com` | User, coached by james | |
 
 Add one org A member who never signs in, for sections F and H:
 

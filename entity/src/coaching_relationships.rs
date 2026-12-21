@@ -106,8 +106,7 @@ impl Model {
     /// The participant in the other seat from `user_id`; `user_id` itself when they hold both
     /// seats; `None` when they hold neither.
     pub fn other_participant(&self, user_id: Id) -> Option<Id> {
-        self.seat(user_id)
-            .map(|seat| self.participant(seat.other()))
+        other_participant(self.coach_id, self.coachee_id, user_id)
     }
 
     /// The seat of the first participant, coach seat first, who must still be in the
@@ -191,6 +190,14 @@ impl Model {
                     .iter()
                     .any(|role| role.organization_id == Some(self.organization_id)))
     }
+}
+
+/// The participant of the pair other than `user_id`; `user_id` itself when they are both;
+/// `None` when they are neither.
+pub fn other_participant(coach_id: Id, coachee_id: Id, user_id: Id) -> Option<Id> {
+    [(coach_id, coachee_id), (coachee_id, coach_id)]
+        .into_iter()
+        .find_map(|(id, other)| (id == user_id).then_some(other))
 }
 
 impl Seat {
