@@ -334,7 +334,8 @@ git push origin <branch-name>
 2. Select "Deploy to DigitalOcean" workflow
 3. Click "Run workflow"
 4. Optionally enable SSH debugging
-5. Confirm and run
+5. Tick **deploy_docs_collab** to roll a new docs-collab-server build, and **deploy_observability** to update the logging and uptime stack from refactor-platform-observability `main`. The observability step runs only after a healthy deploy, pulls the clone at the `OBSERVABILITY_DIR` variable (fast-forward only), recreates any service whose config file changed, and fails the step, not the deploy, if a container isn't running or keeps restarting.
+6. Confirm and run
 
 ### Docker Commands
 
