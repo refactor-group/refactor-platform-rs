@@ -1729,6 +1729,38 @@ pub(crate) async fn enqueue_added_to_organization(
     .map(drop)
 }
 
+/// The welcome email from `inviter` to `user`, whose password an administrator already set,
+/// for their own conversation: it links to the dashboard and carries no setup link, since a
+/// setup link cannot replace a password. `None`, logged, when the stack composes no email or
+/// the copy fails to render.
+pub(crate) fn welcome_to_sign_in(
+    config: &Config,
+    user: &users::Model,
+    inviter: &users::Model,
+    organization: &organizations::Model,
+    kinds: &[Kind],
+) -> Option<Envelope> {
+    let composing = Composing::at(config, DASHBOARD_PATH)
+        .inspect_err(|e| {
+            warn!(
+                "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
+                user.id
+            )
+        })
+        .ok()?;
+    let (session_label, session_label_plural) = welcome_session_labels(kinds);
+    let email = Welcome {
+        recipient: Person::from(user),
+        inviter: Person::from(inviter),
+        organization_name: organization.name.clone(),
+        session_label,
+        session_label_plural,
+        url: composing.page.url(),
+        expires_in: None,
+    };
+    envelope(&composing.brand, &email, Subject::User(user.id), user.id)
+}
+
 /// What the welcome email calls a session, singular and plural, when the invitee's
 /// relationships share no one kind.
 const WELCOME_SESSION_LABELS: (&str, &str) = ("session", "sessions");
@@ -1777,7 +1809,7 @@ impl MagicLinkEmail {
                 session_label,
                 session_label_plural,
                 url,
-                expires_in,
+                expires_in: Some(expires_in),
             },
         )
     }

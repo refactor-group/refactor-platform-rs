@@ -13,10 +13,10 @@ pub struct Welcome {
     /// What their sessions are called, for example `coaching session`.
     pub session_label: &'static str,
     pub session_label_plural: &'static str,
-    /// The setup link.
+    /// The setup link, or the dashboard when an administrator already set their password.
     pub url: String,
-    /// How long the link lasts, for example `3 days`.
-    pub expires_in: String,
+    /// How long the setup link lasts, for example `3 days`; `None` when `url` is the dashboard.
+    pub expires_in: Option<String>,
 }
 
 templates!(Welcome, "email/welcome.html", "email/welcome.txt");

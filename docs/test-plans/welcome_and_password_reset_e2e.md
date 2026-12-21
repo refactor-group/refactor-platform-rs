@@ -11,8 +11,8 @@ real delivery to an inbox the tester owns.
   unknown address gets the same response and no email, and an expired link shows the
   frontend's error.
 - **Part C** (links that end early): changing the password or the email address ends every
-  outstanding setup and reset link, and a member created with a password cannot replace it
-  through the welcome link.
+  outstanding setup and reset link, an email change needs the current password, and a member
+  created with a password is welcomed to sign in, with no setup link.
 
 Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_composition.md`,
 `docs/architecture/email_notifications.md`.
@@ -46,9 +46,12 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_compositio
   changing the email address each delete every setup and reset link the user has, in the
   same transaction as the write. A link opened afterwards shows the frontend's invalid or
   expired link error.
-- A setup link works only while the account has no password. A member an admin created with
-  a password gets the welcome email, but its link is refused (`GET /magic-link/validate`
-  404); they sign in with the password the admin gave them.
+- Changing the email address (`PUT /users/{id}`) needs `current_password`: without it the
+  answer is 422, with a wrong one 401, and nothing is written.
+- A member an admin created with a password gets a welcome email that links to the dashboard
+  ("Sign in to Refactor Coach", step 1 "Sign in with the password {admin} gave you") and no
+  setup link is stored. A setup link works only while the account has no password
+  (`GET /magic-link/validate` 404 otherwise).
 
 ## Prerequisites
 
@@ -231,12 +234,16 @@ Uses the member from A1. Wait at least 60 seconds between reset requests for one
 
 1. Sign out. Request a reset for the first address and wait for the email. Do not open it.
 2. Sign in and change the email address on the profile page to the second inbox address
-   (free once Part A's cleanup deleted its member, or use another address you own).
+   (free once Part A's cleanup deleted its member, or use another address you own),
+   entering the current password when asked.
 3. Open the reset email's button.
 4. Expected: the frontend's invalid or expired link error, and the C1 token count is `0`.
-5. Change the email address back to the first inbox address.
+5. Try the change again with a wrong current password. Expected: refused (401), and the
+   address is unchanged. Without one (curl, as in C3, `PUT /users/<member id>` with only
+   `email`): 422.
+6. Change the email address back to the first inbox address.
 
-### C3. A member created with a password cannot replace it through the welcome link
+### C3. A member created with a password is welcomed to sign in
 
 The frontend's add-member dialog sends no password, so this step uses curl.
 
@@ -258,8 +265,10 @@ The frontend's add-member dialog sends no password, so this step uses curl.
      -d '{"email":"<address>","first_name":"Setup","last_name":"Check","display_name":"Setup Check","timezone":"America/Chicago","password":"<a password of 12+ characters>"}'
    ```
 
-3. Expected: the welcome email arrives.
-4. Open the welcome email's button. Expected: `GET /magic-link/validate` answers 404 and the
-   frontend shows its invalid or expired setup link error, pointing to "Forgot password".
+3. Expected: the welcome email arrives. Its first step says "Sign in with the password
+   {admin first name} gave you", its button is "Sign in to Refactor Coach" and opens the
+   dashboard, and it says nothing about a link expiring.
+4. Check the outbox and tokens: the `welcome` row's `subject_key` is `user/{new id}` with no
+   `deadline`, and the member has no row in `magic_link_tokens`.
 5. Expected: the member signs in with the password from step 2.
 6. Delete this member from the members list.

@@ -15,6 +15,14 @@ fn welcome_copy() {
             ..welcome()
         })
     );
+    insta::assert_snapshot!(
+        "welcome_to_sign_in",
+        copy(&Welcome {
+            url: "https://app.example.com/dashboard".into(),
+            expires_in: None,
+            ..welcome()
+        })
+    );
 }
 
 #[test]

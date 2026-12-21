@@ -90,7 +90,10 @@ fn refuse_coach_id<'de, D: Deserializer<'de>>(_: D) -> Result<Option<IgnoredAny>
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
 #[schema(as = params::user::UpdateParams)]
 pub struct UpdateParams {
+    /// A new address needs `current_password`.
     pub email: Option<String>,
+    /// The caller's current password; required only when `email` changes.
+    pub current_password: Option<String>,
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub display_name: Option<String>,
@@ -127,6 +130,7 @@ impl UpdateParams {
     fn profile_fields(self) -> impl Iterator<Item = (&'static str, Value)> {
         [
             ("email", self.email),
+            ("current_password", self.current_password),
             ("first_name", self.first_name),
             ("last_name", self.last_name),
             ("display_name", self.display_name),

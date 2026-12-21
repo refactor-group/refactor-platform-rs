@@ -28,7 +28,7 @@ pub(crate) struct ValidateParams {
     responses(
         (status = 200, description = "Successfully retrieved a User", body = domain::users::Model),
         (status = 400, description = "Missing token"),
-        (status = 404, description = "Unknown, used or replaced setup link"),
+        (status = 404, description = "Unknown, used or replaced setup link, or the account already has a password"),
         (status = 410, description = "Expired setup link"),
         (status = 429, description = "Too many requests (per-IP throttle)"),
     )
@@ -56,7 +56,7 @@ pub(crate) async fn validate(
     request_body = CompleteSetupParams,
     responses(
         (status = 200, description = "User profile successfully updated", body = domain::users::Model),
-        (status = 404, description = "Unknown, used or replaced setup link"),
+        (status = 404, description = "Unknown, used or replaced setup link, or the account already has a password"),
         (status = 410, description = "Expired setup link"),
         (status = 422, description = "Password confirmation does not match"),
         (status = 429, description = "Too many requests (per-IP throttle)"),

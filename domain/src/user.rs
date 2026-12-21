@@ -12,7 +12,8 @@ use entity_api::{
 use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
-    emails::MagicLinkEmail,
+    email_outbox,
+    emails::{self, MagicLinkEmail},
     error::reason,
     error::Error,
     gateway::mailer,
@@ -83,12 +84,20 @@ pub async fn find_by_organization_with_invite_status(
     Ok(users)
 }
 
+/// Updates `user_id`'s profile. A new email address needs the current password in
+/// `current_password`, as a password change does, and ends every setup and reset link, so a
+/// link mailed to the old address dies with it.
+///
+/// # Errors
+///
+/// A 422 when the email changes without `current_password`, a 401 when it is wrong, and the
+/// profile validation errors.
 pub async fn update(
     db: &DatabaseConnection,
     user_id: Id,
     params: impl mutate::IntoUpdateMap,
 ) -> Result<users::Model, Error> {
-    let update_map = params.into_update_map();
+    let mut update_map = params.into_update_map();
     // Validate `default_coaching_session_duration_minutes` if present.
     // The IntoUpdateMap pattern erases types, so we re-check the range
     // (1..=480) at the entity_api boundary.
@@ -99,10 +108,16 @@ pub async fn update(
 
     let existing_user = find_by_id(db, user_id).await?;
     user::validate_working_hours_in_update_map(&update_map, &existing_user)?;
-    // A link mailed to the old address must not outlive it.
     let moves_email = update_map
         .get("email")
         .is_ok_and(|email| *email != existing_user.email);
+    let current_password = update_map.remove("current_password").ok();
+    if moves_email {
+        let current_password = current_password.ok_or_else(|| {
+            Error::validation("current_password is required to change the email address")
+        })?;
+        verify_password(&current_password, existing_user.password.as_deref()).await?;
+    }
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
     if moves_email {
@@ -173,16 +188,24 @@ pub async fn create_in_organization(
     let relationship_event =
         create_for_invitee(&txn, actor, organization_id, new_user.id, relationship).await?;
 
-    // Rendered before the audit lock, so that lock is never held while it renders.
-    let welcome =
-        MagicLinkEmail::welcome(config, &new_user, inviter, organization, kind.as_slice())
-            .inspect_err(|e| {
-                warn!(
-                    "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
-                    new_user.id
-                )
-            })
-            .ok();
+    // Rendered before the audit lock, so that lock is never held while it renders. A member
+    // given a password is welcomed to sign in, since a setup link cannot replace it.
+    let (setup_welcome, sign_in_welcome) = if new_user.password.is_some() {
+        let welcome =
+            emails::welcome_to_sign_in(config, &new_user, inviter, organization, kind.as_slice());
+        (None, welcome)
+    } else {
+        let welcome =
+            MagicLinkEmail::welcome(config, &new_user, inviter, organization, kind.as_slice())
+                .inspect_err(|e| {
+                    warn!(
+                        "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
+                        new_user.id
+                    )
+                })
+                .ok();
+        (welcome, None)
+    };
 
     let events = new_user
         .roles
@@ -192,9 +215,10 @@ pub async fn create_in_organization(
         .collect();
     recorder.record_all(&txn, events).await?;
 
-    if let Some(welcome) = welcome {
+    if let Some(welcome) = setup_welcome {
         welcome.enqueue(&txn).await?;
     }
+    email_outbox::enqueue(&txn, sign_in_welcome).await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;
 

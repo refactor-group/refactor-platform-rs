@@ -85,12 +85,7 @@ pub async fn validate_token(
         .await?
         .ok_or_else(|| {
             warn!("Magic link token not found (purpose={purpose})");
-            Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::NotFound,
-                )),
-            }
+            Error::not_found()
         })?;
 
     if Utc::now() > token_record.expires_at {
@@ -122,12 +117,7 @@ pub async fn validate_setup_token(
             "Setup link refused for user {}: a password is already set",
             user.id
         );
-        return Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-                EntityErrorKind::NotFound,
-            )),
-        });
+        return Err(Error::not_found());
     }
     Ok(user)
 }

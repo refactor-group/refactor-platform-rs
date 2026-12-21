@@ -7,12 +7,15 @@
 
 Before your first {{ email.session_label }}:
 
-1. Set your password.
+{% if email.expires_in.is_some() %}1. Set your password.{% else %}1. Sign in with the password {{ email.inviter.first_name }} gave you.{% endif %}
 2. Set your time zone in your profile, so session times show correctly.
 3. Look around your dashboard: your upcoming {{ email.session_label_plural }}, goals and open action items.
 
-Finish setting up my account:
+{% if let Some(expires_in) = email.expires_in %}Finish setting up my account:
 {{ email.url }}
 
-This link works once and expires in {{ email.expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.
+This link works once and expires in {{ expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.{% else %}Sign in to Refactor Coach:
+{{ email.url }}
+
+Don't have your password? Choose "Forgot password" on the sign-in page.{% endif %}
 {%- endblock %}
