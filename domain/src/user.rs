@@ -90,8 +90,8 @@ pub async fn find_by_organization_with_invite_status(
 ///
 /// # Errors
 ///
-/// A 422 when the email changes without `current_password`, a 401 when it is wrong, and the
-/// profile validation errors.
+/// A 422 when the email changes without `current_password` (`current_password_required`) or
+/// with a wrong one (`current_password_incorrect`), and the profile validation errors.
 pub async fn update(
     db: &DatabaseConnection,
     user_id: Id,
@@ -114,9 +114,12 @@ pub async fn update(
     let current_password = update_map.remove("current_password").ok();
     if moves_email {
         let current_password = current_password.ok_or_else(|| {
-            Error::validation("current_password is required to change the email address")
+            Error::invalid_because(
+                reason::CURRENT_PASSWORD_REQUIRED,
+                "Current password is required to change the email address",
+            )
         })?;
-        verify_password(&current_password, existing_user.password.as_deref()).await?;
+        confirm_current_password(&current_password, &existing_user).await?;
     }
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
@@ -126,6 +129,20 @@ pub async fn update(
     let updated_user = user::update_fields(&txn, existing_user, update_map).await?;
     txn.commit().await.map_err(EntityApiError::from)?;
     Ok(updated_user)
+}
+
+/// Checks `given` against `user`'s password, for a change they make while signed in. A wrong
+/// one is a 422 (`current_password_incorrect`), not a 401, since their session is valid.
+async fn confirm_current_password(given: &str, user: &users::Model) -> Result<(), Error> {
+    verify_password(given, user.password.as_deref())
+        .await
+        .map_err(|err| match err.error_kind {
+            EntityApiErrorKind::RecordUnauthenticated => Error::invalid_because(
+                reason::CURRENT_PASSWORD_INCORRECT,
+                "Current password is incorrect",
+            ),
+            _ => err.into(),
+        })
 }
 
 pub async fn update_password(
@@ -138,7 +155,7 @@ pub async fn update_password(
 
     // Remove and verify the user's current password as a security check before allowing any updates
     let password_to_verify = params.remove("current_password")?;
-    verify_password(&password_to_verify, existing_user.password.as_deref()).await?;
+    confirm_current_password(&password_to_verify, &existing_user).await?;
 
     let hashed = password_policy::replace_with_hash(params).await?;
 

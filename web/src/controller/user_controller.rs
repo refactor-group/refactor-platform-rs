@@ -118,9 +118,9 @@ pub async fn read(
     responses(
         (status = 204, description = "Successfully updated a User", body = ()),
         (status = 400, description = "Invalid user_id, or `timezone` names no IANA zone: JSON `{status_code, error: \"invalid_timezone\", message}`, nothing written"),
-        (status = 401, description = "Unauthorized, or `email` changes and `current_password` is wrong"),
+        (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 422, description = "Invalid working hours, or `email` changes without `current_password`. JSON `{status_code, error: \"validation_error\", message}`"),
+        (status = 422, description = "Invalid working hours: JSON `{status_code, error: \"validation_error\", message}`. Or `email` changes and `current_password` is missing or wrong: `details.reason` `current_password_required` or `current_password_incorrect`"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
     ),

@@ -46,8 +46,10 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_compositio
   changing the email address each delete every setup and reset link the user has, in the
   same transaction as the write. A link opened afterwards shows the frontend's invalid or
   expired link error.
-- Changing the email address (`PUT /users/{id}`) needs `current_password`: without it the
-  answer is 422, with a wrong one 401, and nothing is written.
+- Changing the email address (`PUT /users/{id}`) needs `current_password`. Without it, or
+  with a wrong one, the answer is 422 with `details.reason` `current_password_required` or
+  `current_password_incorrect`, and nothing is written. A wrong current password on a
+  password change is the same 422, so neither signs the user out.
 - A member an admin created with a password gets a welcome email that links to the dashboard
   ("Sign in to Refactor Coach", step 1 "Sign in with the password {admin} gave you") and no
   setup link is stored. A setup link works only while the account has no password
@@ -238,10 +240,13 @@ Uses the member from A1. Wait at least 60 seconds between reset requests for one
    entering the current password when asked.
 3. Open the reset email's button.
 4. Expected: the frontend's invalid or expired link error, and the C1 token count is `0`.
-5. Try the change again with a wrong current password. Expected: refused (401), and the
-   address is unchanged. Without one (curl, as in C3, `PUT /users/<member id>` with only
-   `email`): 422.
-6. Change the email address back to the first inbox address.
+5. Try the change again with a wrong current password. Expected: refused (422,
+   `current_password_incorrect`), you stay signed in, and the address is unchanged. Without
+   one (curl, as in C3, `PUT /users/<member id>` with only `email`): 422,
+   `current_password_required`.
+6. On the profile page's password tab, enter a wrong current password. Expected: refused
+   (422, `current_password_incorrect`) and you stay signed in.
+7. Change the email address back to the first inbox address.
 
 ### C3. A member created with a password is welcomed to sign in
 

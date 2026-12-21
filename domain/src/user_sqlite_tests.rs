@@ -13,7 +13,7 @@ use super::{
 use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
-use crate::error::{DomainErrorKind, Error, InternalErrorKind};
+use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::magic_link_token::{complete_setup, validate_setup_token, validate_token, Token};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with};
@@ -649,14 +649,18 @@ async fn changing_an_email_without_the_current_password_is_refused_and_writes_no
         let (db, user_id) = with_current_password().await;
         let raw = live_link(&db, user_id, TokenPurpose::PasswordReset).await;
 
-        for current_password in [None, Some("not the password")] {
-            update(
+        for (current_password, expected) in [
+            (None, "current_password_required"),
+            (Some("not the password"), "current_password_incorrect"),
+        ] {
+            let refused = update(
                 &db,
                 user_id,
                 email_change("new-address@example.com", current_password),
             )
             .await
             .expect_err("the change is refused");
+            assert_eq!(reason_of(&refused), Some(expected), "{refused:?}");
         }
 
         let stored = entity_api::user::find_by_id(&db, user_id)
@@ -666,6 +670,37 @@ async fn changing_an_email_without_the_current_password_is_refused_and_writes_no
         validate_token(&db, &raw, TokenPurpose::PasswordReset)
             .await
             .expect("the link still works");
+    })
+    .await;
+}
+
+/// The `details.reason` of a 422 `error`, if it has one.
+fn reason_of(error: &Error) -> Option<&str> {
+    match &error.error_kind {
+        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Unprocessable {
+            details,
+            ..
+        })) => details["reason"].as_str(),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_is_refused_with_its_reason_and_keeps_the_password() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let wrong = Strings(vec![
+            ("current_password", "not the password".to_string()),
+            ("password", "a new long password".to_string()),
+            ("confirm_password", "a new long password".to_string()),
+        ]);
+
+        let refused = update_password(&db, user_id, wrong)
+            .await
+            .expect_err("the change is refused");
+
+        assert_eq!(reason_of(&refused), Some("current_password_incorrect"));
+        assert!(stored_password_is(&db, user_id, PASSWORD).await);
     })
     .await;
 }
