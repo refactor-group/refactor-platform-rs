@@ -12,6 +12,7 @@ use sea_orm::{
 use super::*;
 use crate::coaching_relationship_kind::Kind;
 use crate::jobs::Context;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::jobs::job_context_with;
 use crate::test_utils::sqlite::{
@@ -20,11 +21,6 @@ use crate::test_utils::sqlite::{
 };
 use crate::{coaching_relationships, coaching_sessions, Id};
 use entity::coaching_session_reminders;
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
 
 /// A session two hours out between Cal Coach and Dee Coachee, in a relationship of `kind`;
 /// the coach holds a role only when `coach_is_member`, the coachee always.

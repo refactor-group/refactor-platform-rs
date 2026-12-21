@@ -9,8 +9,8 @@ use chrono_tz::Tz;
 use entity::meeting_recording::{self, MeetingRecordingStatus};
 use entity::transcription::TranscriptionStatus;
 use entity::{
-    actions, coaching_relationships, coaching_sessions, transcript_analysis,
-    transcript_analysis_effects, users,
+    coaching_relationships, coaching_sessions, transcript_analysis, transcript_analysis_effects,
+    users,
 };
 use meeting_ai::types::analysis::{Completion, Request, Usage};
 use meeting_ai::types::transcription::{
@@ -20,14 +20,14 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
 use serde_json::json;
-use service::config::Config;
 
 use super::*;
 use crate::coaching_relationship_kind::Kind;
 use crate::events::EventHandler;
 use crate::status::Status as ActionStatus;
+use crate::test_utils::config::composing;
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_organization, within_time_limit,
+    database, mirror_migration_defaults, seed_organization, within_time_limit, ActionSeed,
 };
 use crate::transcript_analysis::{claim, create_pending, Status as AnalysisStatus};
 use crate::transcript_attribution::Attribution;
@@ -213,21 +213,13 @@ async fn fixture_with(setup: Setup) -> Fixture {
     .await
     .expect("the session is seeded");
 
-    let action = actions::ActiveModel {
-        id: Set(Id::new_v4()),
-        coaching_session_id: Set(session.id),
-        goal_id: Set(None),
-        user_id: Set(coach.id),
-        body: Set(Some("Share the org chart".to_string())),
-        due_by: Set(None),
-        status: Set(ActionStatus::NotStarted),
-        status_changed_at: Set(now.into()),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
+    let action = ActionSeed {
+        status: ActionStatus::NotStarted,
+        created_at: now,
+        ..ActionSeed::new(session.id, coach.id, "Share the org chart")
     }
     .insert(&db)
-    .await
-    .expect("the action is seeded");
+    .await;
 
     let recording_id = Id::new_v4();
     meeting_recording::ActiveModel {
@@ -683,7 +675,7 @@ async fn a_coaching_session_keeps_the_display_names() {
 
 /// The real effects, with the suggested actions email composable.
 fn wanting_suggestions() -> Effects {
-    let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+    let config = composing();
     let effect = SuggestedActions::from_config(&config).expect("the effect composes");
     Effects::new(vec![Arc::new(effect)])
 }

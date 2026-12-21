@@ -10,29 +10,19 @@ use super::process_reset_in_background;
 use crate::email_outbox::OutgoingEmail;
 use crate::magic_link_token::validate_token;
 use crate::magic_link_tokens;
+use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::sqlite::{self, mirror_migration_defaults, seed_user, within_time_limit};
 use crate::token_purpose::TokenPurpose;
 
 /// Enough to compose the reset email and send it.
-fn composing() -> Config {
-    Config::from_args([
-        "test",
-        "--frontend-base-url=https://app.example.com",
-        "--resend-api-key=test_key",
-    ])
-}
-
-/// Enough to compose the reset email, with no provider to send it.
-fn no_provider() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
+fn sending() -> Config {
+    composing_with(&["--resend-api-key=test_key"])
 }
 
 /// A reset link lifetime no timestamp holds.
 fn overlong_links() -> Config {
-    Config::from_args([
-        "test",
-        "--frontend-base-url=https://app.example.com",
+    composing_with(&[
         "--resend-api-key=test_key",
         "--password-reset-token-expiry-seconds=18446744073709551615",
     ])
@@ -90,7 +80,7 @@ async fn a_reset_writes_one_email_whose_link_resets_only_that_users_password() {
     within_time_limit(async {
         let (db, user_id, email) = with_user().await;
 
-        request(&db, &composing(), &email).await;
+        request(&db, &sending(), &email).await;
 
         let written = emails(&*db).await;
         let [(row, sent)] = written.as_slice() else {
@@ -122,7 +112,7 @@ async fn a_reset_for_an_unknown_email_writes_no_email_and_no_link() {
     within_time_limit(async {
         let (db, _, _) = with_user().await;
 
-        request(&db, &composing(), "nobody@example.com").await;
+        request(&db, &sending(), "nobody@example.com").await;
 
         assert!(rows(&*db).await.is_empty());
         assert!(tokens(&db).await.is_empty());
@@ -134,10 +124,10 @@ async fn a_reset_for_an_unknown_email_writes_no_email_and_no_link() {
 async fn a_second_reset_fails_the_unsent_older_email_and_ends_its_link() {
     within_time_limit(async {
         let (db, _, email) = with_user().await;
-        request(&db, &composing(), &email).await;
+        request(&db, &sending(), &email).await;
         let first = newest_link_token(&db).await;
 
-        request(&db, &composing(), &email).await;
+        request(&db, &sending(), &email).await;
         let second = newest_link_token(&db).await;
 
         let written = rows(&*db).await;
@@ -183,7 +173,7 @@ async fn a_reset_on_a_stack_with_no_email_provider_writes_no_email_and_no_link()
     within_time_limit(async {
         let (db, _, email) = with_user().await;
 
-        request(&db, &no_provider(), &email).await;
+        request(&db, &composing(), &email).await;
 
         assert!(rows(&*db).await.is_empty());
         assert!(tokens(&db).await.is_empty());

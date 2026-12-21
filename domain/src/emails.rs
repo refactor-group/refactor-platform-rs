@@ -1030,9 +1030,12 @@ const ACTIONS_PATH: &str = "/actions";
 /// Where an added-to-organization email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
 
-/// Whether `config` composes emails, the check every composed email's load makes first.
-pub(crate) fn can_compose(config: &Config) -> bool {
-    Composing::of(config).is_ok()
+/// Whether `config` composes emails, the check every composed email's sender makes first.
+/// When it does not, warns once, under `tag`, that `what` is disabled.
+pub(crate) fn can_compose(config: &Config, tag: &str, what: &str) -> bool {
+    Composing::of(config)
+        .inspect_err(|_| warn!("[{tag}] FRONTEND_BASE_URL is not set, {what} disabled"))
+        .is_ok()
 }
 
 /// What every composed email needs from config: the brand, and where a session's page is.

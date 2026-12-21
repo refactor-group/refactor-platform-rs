@@ -21,10 +21,11 @@ use super::*;
 use crate::email_composition::Person;
 use crate::email_outbox::Subject;
 use crate::events::{DomainEvent, EventHandler};
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails as outbox;
 use crate::test_utils::sqlite::fixture::{make_colleagues, proposal};
 use crate::test_utils::sqlite::{
-    coach_of, database, seed_membership, seed_organization, within_time_limit,
+    coach_of, database, seed_membership, seed_organization, within_time_limit, ActionSeed,
 };
 use crate::transcript_attribution::Attribution;
 use crate::transcript_participant::MatchSource;
@@ -452,7 +453,7 @@ async fn accept_writes_each_assignees_email_once_with_the_action() {
     within_time_limit(async {
         let f = fixture().await;
         let (publisher, _) = recording_publisher();
-        let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+        let config = composing();
         let p = proposal(
             f.session.id,
             "Send the org chart",
@@ -573,7 +574,7 @@ async fn accept_as_an_agreement_creates_one_agreement_and_nothing_else() {
     within_time_limit(async {
         let f = fixture().await;
         let (publisher, recorder) = recording_publisher();
-        let config = Config::from_args(["test", "--frontend-base-url=https://app.example.com"]);
+        let config = composing();
         let p = proposal(
             f.session.id,
             "Meet every Monday",
@@ -1063,22 +1064,12 @@ async fn list_returns_the_sessions_pending_suggestions_with_their_segment_and_du
             (now() + Duration::days(3)).naive_utc(),
         )
         .await;
-        let at = Utc::now().fixed_offset();
-        let existing = actions::ActiveModel {
-            id: Set(Id::new_v4()),
-            coaching_session_id: Set(f.session.id),
-            goal_id: Set(None),
-            user_id: Set(f.coach.id),
-            body: Set(Some("Share the org chart".to_string())),
-            due_by: Set(None),
-            status: Set(ActionStatus::NotStarted),
-            status_changed_at: Set(at),
-            created_at: Set(at),
-            updated_at: Set(at),
+        let existing = ActionSeed {
+            status: ActionStatus::NotStarted,
+            ..ActionSeed::new(f.session.id, f.coach.id, "Share the org chart")
         }
         .insert(&f.db)
-        .await
-        .expect("the action is seeded");
+        .await;
 
         let p = proposal(
             f.session.id,

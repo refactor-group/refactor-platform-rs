@@ -429,25 +429,54 @@ pub async fn seed_coaching_session(db: &DatabaseConnection) -> (Id, Id) {
     (session.id, user_id)
 }
 
+/// An unassigned action to seed: no due date, the default status, created now. Change a
+/// field with struct update syntax before [`ActionSeed::insert`].
+pub struct ActionSeed {
+    pub session_id: Id,
+    pub user_id: Id,
+    pub body: String,
+    pub due_by: Option<DateTime<Utc>>,
+    pub status: Status,
+    pub created_at: DateTime<Utc>,
+}
+
+impl ActionSeed {
+    pub fn new(session_id: Id, user_id: Id, body: impl Into<String>) -> Self {
+        Self {
+            session_id,
+            user_id,
+            body: body.into(),
+            due_by: None,
+            status: Status::default(),
+            created_at: Utc::now(),
+        }
+    }
+
+    pub async fn insert(self, db: &DatabaseConnection) -> actions::Model {
+        actions::ActiveModel {
+            id: Set(Id::new_v4()),
+            coaching_session_id: Set(self.session_id),
+            goal_id: Set(None),
+            user_id: Set(self.user_id),
+            body: Set(Some(self.body)),
+            due_by: Set(self.due_by.map(Into::into)),
+            status: Set(self.status),
+            status_changed_at: Set(self.created_at.into()),
+            created_at: Set(self.created_at.into()),
+            updated_at: Set(self.created_at.into()),
+        }
+        .insert(db)
+        .await
+        .expect("the action is seeded")
+    }
+}
+
 /// Inserts an unassigned action reading `body` on `session_id` and returns its id.
 pub async fn seed_action(db: &DatabaseConnection, session_id: Id, user_id: Id, body: &str) -> Id {
-    let now = Utc::now();
-    actions::ActiveModel {
-        id: Set(Id::new_v4()),
-        coaching_session_id: Set(session_id),
-        goal_id: Set(None),
-        user_id: Set(user_id),
-        body: Set(Some(body.to_string())),
-        due_by: Set(None),
-        status: Set(Default::default()),
-        status_changed_at: Set(now.into()),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the action is seeded")
-    .id
+    ActionSeed::new(session_id, user_id, body)
+        .insert(db)
+        .await
+        .id
 }
 
 /// Inserts an agreement reading `body` on `session_id` and returns its id.
@@ -735,32 +764,7 @@ pub async fn seed_lapsed_membership(
         .await
         .expect("the session is seeded");
 
-        let action_id = Id::new_v4();
-        actions::ActiveModel {
-            id: Set(action_id),
-            coaching_session_id: Set(session_id),
-            goal_id: Set(None),
-            user_id: Set(coach_id),
-            body: Set(Some(format!("Action {action_id}"))),
-            due_by: Set(None),
-            status: Set(Status::InProgress),
-            status_changed_at: Set(now.into()),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(db)
-        .await
-        .expect("the action is seeded");
-        actions_users::ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(action_id),
-            user_id: Set(user),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(db)
-        .await
-        .expect("the assignment is seeded");
+        let action_id = fixture::seed_assigned_action(db, session_id, coach_id, Some(user)).await;
 
         let goal_id = Id::new_v4();
         goals::ActiveModel {

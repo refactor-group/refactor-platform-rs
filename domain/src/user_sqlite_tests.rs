@@ -16,6 +16,7 @@ use crate::email_outbox::OutgoingEmail;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::magic_link_token::validate_token;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::sqlite::fixture::{password_hash, PASSWORD};
 use crate::test_utils::sqlite::{
@@ -122,31 +123,17 @@ async fn a_start_after_the_stored_end_writes_nothing() {
     .await;
 }
 
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    config(&[])
-}
-
 /// Enough to compose an email, and a provider to send it.
 fn sending() -> Config {
-    config(&["--resend-api-key=test-key"])
+    composing_with(&["--resend-api-key=test-key"])
 }
 
 /// A provider, and a setup link lifetime no timestamp holds.
 fn overlong_links() -> Config {
-    config(&[
+    composing_with(&[
         "--resend-api-key=test-key",
         "--magic-link-expiry-seconds=18446744073709551615",
     ])
-}
-
-/// A frontend to link to, and `extra`.
-fn config(extra: &[&str]) -> Config {
-    Config::from_args(
-        ["test", "--frontend-base-url=https://app.example.com"]
-            .into_iter()
-            .chain(extra.iter().copied()),
-    )
 }
 
 /// An organization and a member of it who invites others.

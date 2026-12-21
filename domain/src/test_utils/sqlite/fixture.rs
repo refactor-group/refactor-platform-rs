@@ -651,7 +651,7 @@ pub async fn seed_goal(
 }
 
 /// An action in `session_id`, assigned to `assignee` when there is one.
-async fn seed_assigned_action(
+pub async fn seed_assigned_action(
     db: &DatabaseConnection,
     session_id: Id,
     author: Id,

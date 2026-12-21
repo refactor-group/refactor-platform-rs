@@ -2,6 +2,7 @@
 
 use crate::coaching_relationships;
 use crate::events::{DomainEvent, EventPublisher};
+use crate::test_utils::config::composing_with;
 use crate::Id;
 use async_trait::async_trait;
 use events::EventHandler;
@@ -131,13 +132,11 @@ impl Mailbox {
     /// A config sending every session and series email, and Tiptap calls, here.
     pub(crate) fn config(&self) -> Config {
         let url = self.server.url();
-        Config::from_args([
-            "test".to_string(),
-            "--resend-api-key=test_api_key".to_string(),
-            "--frontend-base-url=https://app.example.com".to_string(),
-            "--tiptap-auth-key=test-auth-key".to_string(),
-            format!("--tiptap-url={url}"),
-            format!("--resend-base-url={url}"),
+        composing_with(&[
+            "--resend-api-key=test_api_key",
+            "--tiptap-auth-key=test-auth-key",
+            &format!("--tiptap-url={url}"),
+            &format!("--resend-base-url={url}"),
         ])
     }
 
