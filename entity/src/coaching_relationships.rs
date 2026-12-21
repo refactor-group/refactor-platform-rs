@@ -103,6 +103,13 @@ impl Model {
         }
     }
 
+    /// The participant in the other seat from `user_id`; `user_id` itself when they hold both
+    /// seats; `None` when they hold neither.
+    pub fn other_participant(&self, user_id: Id) -> Option<Id> {
+        self.seat(user_id)
+            .map(|seat| self.participant(seat.other()))
+    }
+
     /// The seat of the first participant, coach seat first, who must still be in the
     /// organization for this relationship's sessions to be scheduled or changed but is not
     /// among `member_ids`; `None` when nobody's absence blocks scheduling.
@@ -192,6 +199,14 @@ impl Seat {
         match self {
             Seat::CoachId => Column::CoachId,
             Seat::CoacheeId => Column::CoacheeId,
+        }
+    }
+
+    /// The other seat.
+    pub fn other(self) -> Seat {
+        match self {
+            Seat::CoachId => Seat::CoacheeId,
+            Seat::CoacheeId => Seat::CoachId,
         }
     }
 }
@@ -468,5 +483,42 @@ mod tests {
                 [scheduler, other]
             );
         }
+    }
+
+    #[test]
+    fn other_flips_the_seat() {
+        assert_eq!(Seat::CoachId.other(), Seat::CoacheeId);
+        assert_eq!(Seat::CoacheeId.other(), Seat::CoachId);
+    }
+
+    #[test]
+    fn the_coachs_other_participant_is_the_coachee() {
+        let (coach, coachee) = (Id::new_v4(), Id::new_v4());
+        let relationship = create_test_relationship(coach, coachee);
+
+        assert_eq!(relationship.other_participant(coach), Some(coachee));
+    }
+
+    #[test]
+    fn the_coachees_other_participant_is_the_coach() {
+        let (coach, coachee) = (Id::new_v4(), Id::new_v4());
+        let relationship = create_test_relationship(coach, coachee);
+
+        assert_eq!(relationship.other_participant(coachee), Some(coach));
+    }
+
+    #[test]
+    fn a_self_pairs_other_participant_is_its_one_user() {
+        let user = Id::new_v4();
+        let relationship = relationship_of(Kind::Coaching, user, user);
+
+        assert_eq!(relationship.other_participant(user), Some(user));
+    }
+
+    #[test]
+    fn an_outsider_has_no_other_participant() {
+        let relationship = create_test_relationship(Id::new_v4(), Id::new_v4());
+
+        assert_eq!(relationship.other_participant(Id::new_v4()), None);
     }
 }
