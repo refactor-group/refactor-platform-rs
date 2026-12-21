@@ -2,19 +2,9 @@ use crate::config::Config;
 use log::LevelFilter;
 use simplelog::{self, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger};
 
-/// Modules to filter out from logging when not in Trace mode, except their errors.
-/// These are typically verbose dependencies that clutter normal log output.
-const FILTERED_MODULES: &[&str] = &[
-    "sqlx",
-    "sea_orm",
-    "tower",
-    "tower_sessions",
-    "tower_sessions_core",
-    "tower_sessions_sqlx_store",
-    "tracing",
-    "hyper",
-    "axum",
-];
+/// Log targets to filter out when not in Trace mode, except their errors. Each entry is a
+/// prefix: "tower" also covers tower_sessions and tower_governor, "axum" covers axum_login.
+const FILTERED_MODULES: &[&str] = &["sqlx", "sea_orm", "tower", "tracing", "hyper", "axum"];
 
 pub struct Logger {}
 
@@ -56,11 +46,7 @@ impl Logger {
 
     /// The config for [`FILTERED_MODULES`]' own lines, which are logged at Error only.
     fn dependency_errors_config() -> simplelog::Config {
-        let mut builder = Self::base_config();
-        for module in FILTERED_MODULES {
-            builder.add_filter_allow_str(module);
-        }
-        builder.build()
+        Self::with_each_filtered_module(ConfigBuilder::add_filter_allow_str)
     }
 
     /// Determines whether dependency logging should be filtered.
@@ -74,14 +60,21 @@ impl Logger {
     ///
     /// When `apply_filters` is true, logs from noisy dependencies are suppressed.
     fn build_log_config(apply_filters: bool) -> simplelog::Config {
-        let mut builder = Self::base_config();
-
         if apply_filters {
-            for module in FILTERED_MODULES {
-                builder.add_filter_ignore_str(module);
-            }
+            Self::with_each_filtered_module(ConfigBuilder::add_filter_ignore_str)
+        } else {
+            Self::base_config().build()
         }
+    }
 
+    /// The base config with `add` applied to each of [`FILTERED_MODULES`].
+    fn with_each_filtered_module(
+        add: for<'a> fn(&'a mut ConfigBuilder, &'static str) -> &'a mut ConfigBuilder,
+    ) -> simplelog::Config {
+        let mut builder = Self::base_config();
+        for module in FILTERED_MODULES {
+            add(&mut builder, module);
+        }
         builder.build()
     }
 
