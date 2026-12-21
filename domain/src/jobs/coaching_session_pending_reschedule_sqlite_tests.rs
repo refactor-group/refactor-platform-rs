@@ -11,6 +11,7 @@ use sea_orm::{
 
 use super::*;
 use crate::email_outbox::OutgoingEmail;
+use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, emails};
 use crate::test_utils::jobs::job_context_with;
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_session_starting_in};
@@ -24,11 +25,6 @@ use entity::{coaching_session_pending_invites, coaching_session_series};
 
 /// The `SEQUENCE` the seeded session's last edit left it at.
 const SEQUENCE: i32 = 3;
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
 
 async fn session(db: &DatabaseConnection, id: Id) -> coaching_sessions::Model {
     coaching_sessions::Entity::find_by_id(id)
@@ -532,10 +528,8 @@ async fn a_change_that_is_not_due_is_left_alone() {
 
 /// Composes invites, with Resend at `server` as the provider the sweep must not call.
 fn inviting(server: &ServerGuard) -> Config {
-    Config::from_args([
-        "test",
+    composing_with(&[
         "--resend-api-key=test_api_key",
-        "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={}", server.url()),
     ])
 }

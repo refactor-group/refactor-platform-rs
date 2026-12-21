@@ -5,11 +5,12 @@
 use std::collections::BTreeSet;
 
 use chrono::Utc;
-use entity::{actions, actions_users, coaching_relationships, coaching_sessions, status::Status};
+use entity::{coaching_relationships, coaching_sessions};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
 use super::*;
 use crate::coaching_relationships::Visibility;
+use crate::test_utils::sqlite::fixture::seed_assigned_action;
 use crate::test_utils::sqlite::{
     database, seed_lapsed_membership, seed_organization, seed_user, within_time_limit,
     LapsedMembership,
@@ -78,41 +79,6 @@ async fn relationship(
     (id, session_id)
 }
 
-/// Inserts an action in `session_id`, assigned to `assignee` when given.
-async fn action(db: &DatabaseConnection, session_id: Id, owner_id: Id, assignee: Option<Id>) -> Id {
-    let id = Id::new_v4();
-    let now = Utc::now();
-    actions::ActiveModel {
-        id: Set(id),
-        coaching_session_id: Set(session_id),
-        goal_id: Set(None),
-        user_id: Set(owner_id),
-        body: Set(Some(format!("Action {id}"))),
-        due_by: Set(None),
-        status: Set(Status::InProgress),
-        status_changed_at: Set(now.into()),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the action is seeded");
-
-    if let Some(user_id) = assignee {
-        actions_users::ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(id),
-            user_id: Set(user_id),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(db)
-        .await
-        .expect("the assignment is seeded");
-    }
-    id
-}
-
 async fn world() -> World {
     let db = database().await;
     let (coach, coachee, other_coach, mentee) = (
@@ -129,12 +95,12 @@ async fn world() -> World {
     let (_, s5) = relationship(&db, o2, coach, coachee).await;
 
     let a = [
-        action(&db, s1, coach, Some(coachee)).await,
-        action(&db, s1, coach, None).await,
-        action(&db, s2, other_coach, Some(coachee)).await,
-        action(&db, s2, other_coach, None).await,
-        action(&db, s4, coachee, Some(mentee)).await,
-        action(&db, s5, coach, Some(coachee)).await,
+        seed_assigned_action(&db, s1, coach, Some(coachee)).await,
+        seed_assigned_action(&db, s1, coach, None).await,
+        seed_assigned_action(&db, s2, other_coach, Some(coachee)).await,
+        seed_assigned_action(&db, s2, other_coach, None).await,
+        seed_assigned_action(&db, s4, coachee, Some(mentee)).await,
+        seed_assigned_action(&db, s5, coach, Some(coachee)).await,
     ];
 
     World {
@@ -296,7 +262,7 @@ async fn a_coach_does_not_see_assignments_from_their_other_coachees() -> Result<
         let w = world().await;
         let organization_id = seed_organization(&w.db).await;
         let (_, s6) = relationship(&w.db, organization_id, w.coach, w.mentee).await;
-        action(&w.db, s6, w.coach, Some(w.coachee)).await;
+        seed_assigned_action(&w.db, s6, w.coach, Some(w.coachee)).await;
 
         let ids = w
             .ids(&w.in_both_orgs(w.coach), params(Scope::Assigned))

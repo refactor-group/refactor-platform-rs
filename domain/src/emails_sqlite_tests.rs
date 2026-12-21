@@ -17,6 +17,7 @@ use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
 use crate::test_utils::sqlite::read_back::{
@@ -28,19 +29,12 @@ use crate::test_utils::sqlite::{
 };
 
 fn sending(server: &ServerGuard) -> Config {
-    Config::from_args([
-        "test",
+    composing_with(&[
         "--resend-api-key=test_api_key",
-        "--frontend-base-url=https://app.example.com",
         &format!("--resend-base-url={}", server.url()),
         "--tiptap-auth-key=test-auth-key",
         &format!("--tiptap-url={}", server.url()),
     ])
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// Each outbox row's addressee and kind, oldest first.
@@ -741,11 +735,7 @@ async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
 
 /// Enough to compose an email, with a provider configured to send it.
 fn resending() -> Config {
-    Config::from_args([
-        "test",
-        "--resend-api-key=test_api_key",
-        "--frontend-base-url=https://app.example.com",
-    ])
+    composing_with(&["--resend-api-key=test_api_key"])
 }
 
 /// Records that `session` moved an hour later than participants were last told.
@@ -1655,9 +1645,7 @@ async fn tiptap() -> (ServerGuard, Config) {
         .with_status(200)
         .create_async()
         .await;
-    let config = Config::from_args([
-        "test",
-        "--frontend-base-url=https://app.example.com",
+    let config = composing_with(&[
         "--tiptap-auth-key=test-auth-key",
         &format!("--tiptap-url={}", server.url()),
     ]);

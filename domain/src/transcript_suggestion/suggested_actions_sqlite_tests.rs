@@ -8,6 +8,7 @@ use sea_orm::{DatabaseConnection, EntityTrait, TransactionTrait};
 
 use super::*;
 use crate::email_outbox::OutgoingEmail;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails as outbox;
 use crate::test_utils::sqlite::fixture::{
     proposal, remove_roles, seed_completed_transcription, seed_relationship, seed_session,
@@ -129,11 +130,7 @@ impl Seeded {
 
     /// Runs the effect for `pending` in one transaction and commits it.
     async fn run(&self, pending: &PendingEffect) -> Result<(), Error> {
-        let effect = SuggestedActions::from_config(&Config::from_args([
-            "test",
-            "--frontend-base-url=https://app.example.com",
-        ]))
-        .expect("the effect composes");
+        let effect = SuggestedActions::from_config(&composing()).expect("the effect composes");
         let txn = self
             .db
             .begin()

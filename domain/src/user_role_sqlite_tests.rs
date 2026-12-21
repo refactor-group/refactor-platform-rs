@@ -2,7 +2,6 @@
 //! added-to-organization email, against the access matrix's fixture.
 
 use sea_orm::DatabaseConnection;
-use service::config::Config;
 
 use super::{attach_to_organization, can_administer_user, lookup_by_email_scoped, Grant};
 
@@ -10,6 +9,7 @@ use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::error::Error;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::sqlite::fixture::{archive_organization, record_removal};
 use crate::test_utils::sqlite::{
@@ -124,11 +124,6 @@ async fn a_super_admin_finds_anyone() {
         }
     })
     .await;
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// `inviter` attaches `target` to `organization_id` as a member, with `relationship` if any.

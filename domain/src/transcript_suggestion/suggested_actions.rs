@@ -26,11 +26,7 @@ pub struct SuggestedActions {
 impl SuggestedActions {
     /// The effect for `config`, or `None`, warning once, when no email can be composed.
     pub fn from_config(config: &Config) -> Option<Self> {
-        if !can_compose(config) {
-            warn!("[suggested-actions] FRONTEND_BASE_URL is not set, suggested actions emails disabled");
-            return None;
-        }
-        Some(Self {
+        can_compose(config, "suggested-actions", "suggested actions emails").then(|| Self {
             config: config.clone(),
         })
     }

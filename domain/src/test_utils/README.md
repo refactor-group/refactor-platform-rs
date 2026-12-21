@@ -12,12 +12,13 @@ items, which `domain/tests/` could not.
 | Module | Compiled when | Provides | For |
 |---|---|---|---|
 | `audit_event` | `domain`'s tests, or `test-sqlite` | `MemoryRecorder` (an audit `Recorder` that keeps events in memory) | tests of code that records audit events |
+| `config` | `domain`'s tests | `composing` (a config that composes emails and has no provider), `composing_with` (that config plus extra flags) | tests that compose or enqueue an email |
 | `email_composition` | `domain`'s tests | `brand`, `parties`, a sample of each composed email, `every_email`, `copy` (an email's subject, preheader and text, for a snapshot), `bodies` | composed-email snapshots and layout tests, previews |
 | `email_outbox` | `domain`'s tests | `outgoing_email` (a rendered email told apart by its subject) | email outbox tests |
 | `mock` | `domain`'s tests with the `mock` feature | `recording_publisher`, `both_participants_are_members` | mock database tests (the default) |
 | `proof` | `domain`'s tests | `coach_permit` (a `SchedulingPermit` with no database) | tests of the `with_permit` functions and `ensure_permits` |
 | `recording_bot` | `domain`'s tests | `ReportingBot` (a recording bot provider that answers each bot's lookup with a set `Report`), `report` | tests of settling recordings from the provider |
-| `sqlite` | `domain`'s tests, or `test-sqlite` | `database`, `within_time_limit`, `seed_user`, `seed_organization`, `seed_coaching_session`, `seed_action`, `seed_agreement`, `seed_topic`, `seed_lapsed_membership`, `foreign_key_violation` (with `mock`) | SQLite tier tests |
+| `sqlite` | `domain`'s tests, or `test-sqlite` | `database`, `within_time_limit`, `seed_user`, `seed_organization`, `seed_coaching_session`, `seed_action`, `ActionSeed` (an action row to change before inserting: due date, status, creation time), `seed_agreement`, `seed_topic`, `seed_lapsed_membership`, `foreign_key_violation` (with `mock`) | SQLite tier tests |
 | `sqlite::fixture` | as `sqlite` | `seed_fixture` (the access matrix's fixture), the per-test seeders and mutators, `mirror_migration_defaults` (in `sqlite`) | `web`'s SQLite route tests (`web/src/test_utils/sqlite.rs`) |
 | `sqlite::read_back` | as `sqlite` | reads of the stored rows, for asserting what a request left in the database, `verified_audit_trail` among them | `web`'s SQLite route tests |
 

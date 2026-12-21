@@ -17,6 +17,7 @@ use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
@@ -750,11 +751,6 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
         assert_eq!(stored_rule(&rescheduled.series).timezone, "Asia/Tokyo");
     })
     .await;
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// A weekly three-session series `creator` scheduled from a week out in `relationship_id`,

@@ -11,6 +11,7 @@ use service::config::Config;
 
 use super::*;
 use crate::email_outbox::{replace, Receipt, Subject, TokenEnvelope};
+use crate::test_utils::config::composing_with;
 use crate::test_utils::email_outbox::{only_row, outgoing_email, rows};
 use crate::test_utils::jobs::job_context;
 use crate::test_utils::sqlite::{database, seed_user, within_time_limit};
@@ -448,11 +449,7 @@ fn refused_for_config(result: &Result<Sweep, Error>) -> bool {
 
 #[tokio::test]
 async fn production_refuses_to_start_without_an_email_provider() {
-    let refused = Sweep::from_config(&config(&[
-        "--runtime-env=production",
-        "--frontend-base-url=https://app.example.com",
-    ]))
-    .await;
+    let refused = Sweep::from_config(&composing_with(&["--runtime-env=production"])).await;
 
     assert!(refused_for_config(&refused), "{:?}", refused.err());
 }
@@ -468,10 +465,9 @@ async fn outside_production_no_email_provider_drains() {
 
 #[tokio::test]
 async fn a_configured_email_provider_delivers_in_production() {
-    let sweep = Sweep::from_config(&config(&[
+    let sweep = Sweep::from_config(&composing_with(&[
         "--runtime-env=production",
         "--resend-api-key=test_key",
-        "--frontend-base-url=https://app.example.com",
     ]))
     .await
     .expect("production starts with a provider");

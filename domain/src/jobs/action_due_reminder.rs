@@ -70,11 +70,7 @@ pub struct Sweep;
 impl Sweep {
     /// The sweep, or `None`, warning once, when no reminder can be composed.
     pub fn from_config(config: &Config) -> Option<Self> {
-        if !emails::can_compose(config) {
-            warn!("[action-due-reminder] FRONTEND_BASE_URL is not set, reminders disabled");
-            return None;
-        }
-        Some(Self)
+        emails::can_compose(config, "action-due-reminder", "reminders").then_some(Self)
     }
 }
 
