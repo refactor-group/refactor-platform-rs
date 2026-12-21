@@ -1411,6 +1411,7 @@ mod tests {
     use super::*;
     use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
+    use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
         both_participants_are_members, members, membership_statements, recording_publisher,
         user_with_email, Mailbox,
@@ -2203,14 +2204,9 @@ mod tests {
             .append_exec_results([exec_ok(), exec_ok(), exec_ok()])
             .into_connection();
 
-        enqueue_owed_invite(
-            &db,
-            &Config::from_args(["test", "--frontend-base-url=https://app.example.com"]),
-            session.id,
-            &claimed,
-        )
-        .await
-        .expect("the invite is written");
+        enqueue_owed_invite(&db, &composing(), session.id, &claimed)
+            .await
+            .expect("the invite is written");
 
         let log = db.into_transaction_log();
         let txn = log

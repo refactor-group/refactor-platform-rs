@@ -1,5 +1,6 @@
 //! Which reminders a tick writes, against a real SQL engine.
 
+use crate::test_utils::config::composing;
 use chrono::{DateTime, TimeDelta, Utc};
 use entity::{action_due_reminders, email_outbox};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
@@ -11,16 +12,11 @@ use crate::test_utils::jobs::job_context_with;
 use crate::test_utils::sqlite::fixture::{assign, seed_relationship, seed_session, set_timezone};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_membership, seed_organization, seed_user_as, utc,
-    within_time_limit,
+    within_time_limit, ActionSeed,
 };
 use crate::user_notification_settings::{upsert, Changes};
 use crate::{actions, users};
 use entity_api::coaching_session::find_next_dates;
-
-/// Enough to compose an email.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
 
 /// Monday 2026-12-21, 17:00 in Chicago.
 fn due_monday() -> DateTime<Utc> {
@@ -117,23 +113,34 @@ impl Seeded {
         .expect("Dee's hours are set");
     }
 
+    /// Dee turns the action due reminder email off.
+    async fn dee_opts_out(&self) {
+        upsert(
+            &self.db,
+            self.coachee_id,
+            Changes {
+                action_due_reminder_email_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the setting saves");
+    }
+
     /// An action reading `body`, as `due` describes it.
     async fn action(&self, body: &str, due: Due) -> Id {
-        let id = actions::ActiveModel {
-            id: Set(Id::new_v4()),
-            coaching_session_id: Set(due.session_id.unwrap_or(self.session_id)),
-            goal_id: Set(None),
-            user_id: Set(self.coach_id),
-            body: Set(Some(body.to_string())),
-            due_by: Set(Some(due.due_by.into())),
-            status: Set(due.status),
-            status_changed_at: Set(due.created_at.into()),
-            created_at: Set(due.created_at.into()),
-            updated_at: Set(due.created_at.into()),
+        let id = ActionSeed {
+            due_by: Some(due.due_by),
+            status: due.status,
+            created_at: due.created_at,
+            ..ActionSeed::new(
+                due.session_id.unwrap_or(self.session_id),
+                self.coach_id,
+                body,
+            )
         }
         .insert(&self.db)
         .await
-        .expect("the action is seeded")
         .id;
         for user_id in due.assignees {
             assign(&self.db, id, user_id).await;
@@ -407,16 +414,7 @@ async fn an_assignee_who_turned_the_email_off_is_not_reminded() {
     within_time_limit(async {
         let seeded = Seeded::new(true).await;
         seeded.due_monday("Draft the hiring plan").await;
-        upsert(
-            &seeded.db,
-            seeded.coachee_id,
-            Changes {
-                action_due_reminder_email_enabled: Some(false),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("the setting saves");
+        seeded.dee_opts_out().await;
 
         let written = subjects_at(&seeded, opens()).await;
 
@@ -783,16 +781,7 @@ async fn an_assignee_who_turns_the_email_off_before_the_write_gets_nothing() {
         let seeded = Seeded::new(true).await;
         seeded.due_monday("Draft the hiring plan").await;
         let owed = seeded.owed().await;
-        upsert(
-            &seeded.db,
-            seeded.coachee_id,
-            Changes {
-                action_due_reminder_email_enabled: Some(false),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("the setting saves");
+        seeded.dee_opts_out().await;
 
         seeded.write_owed(&owed).await;
 

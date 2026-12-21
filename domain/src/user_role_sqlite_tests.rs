@@ -1,8 +1,8 @@
 //! Which users an email lookup finds for each requester, and which attaches write the
 //! added-to-organization email, against the access matrix's fixture.
 
+use crate::test_utils::config::composing;
 use sea_orm::DatabaseConnection;
-use service::config::Config;
 
 use super::{attach_to_organization, can_administer_user, lookup_by_email_scoped, Grant};
 
@@ -124,11 +124,6 @@ async fn a_super_admin_finds_anyone() {
         }
     })
     .await;
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// `inviter` attaches `target` to `organization_id` as a member, with `relationship` if any.

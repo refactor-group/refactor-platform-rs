@@ -2,6 +2,7 @@
 //! sessions it treats as holding content, and who series writes record as each session's
 //! scheduler, against a real SQL engine.
 
+use crate::test_utils::config::composing;
 use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, TimeDelta, Utc};
@@ -750,11 +751,6 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
         assert_eq!(stored_rule(&rescheduled.series).timezone, "Asia/Tokyo");
     })
     .await;
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// A weekly three-session series `creator` scheduled from a week out in `relationship_id`,

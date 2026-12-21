@@ -1,5 +1,6 @@
 //! What the pending reschedule sweep writes and leaves behind, against a real SQL engine.
 
+use crate::test_utils::config::composing;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
@@ -24,11 +25,6 @@ use entity::{coaching_session_pending_invites, coaching_session_series};
 
 /// The `SEQUENCE` the seeded session's last edit left it at.
 const SEQUENCE: i32 = 3;
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
 
 async fn session(db: &DatabaseConnection, id: Id) -> coaching_sessions::Model {
     coaching_sessions::Entity::find_by_id(id)

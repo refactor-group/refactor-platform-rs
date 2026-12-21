@@ -5,13 +5,14 @@
 use std::collections::BTreeSet;
 
 use chrono::Utc;
-use entity::{actions, actions_users, coaching_relationships, coaching_sessions, status::Status};
+use entity::{coaching_relationships, coaching_sessions};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
 use super::*;
 use crate::coaching_relationships::Visibility;
+use crate::test_utils::sqlite::fixture::assign;
 use crate::test_utils::sqlite::{
-    database, seed_lapsed_membership, seed_organization, seed_user, within_time_limit,
+    database, seed_action, seed_lapsed_membership, seed_organization, seed_user, within_time_limit,
     LapsedMembership,
 };
 
@@ -80,35 +81,10 @@ async fn relationship(
 
 /// Inserts an action in `session_id`, assigned to `assignee` when given.
 async fn action(db: &DatabaseConnection, session_id: Id, owner_id: Id, assignee: Option<Id>) -> Id {
-    let id = Id::new_v4();
-    let now = Utc::now();
-    actions::ActiveModel {
-        id: Set(id),
-        coaching_session_id: Set(session_id),
-        goal_id: Set(None),
-        user_id: Set(owner_id),
-        body: Set(Some(format!("Action {id}"))),
-        due_by: Set(None),
-        status: Set(Status::InProgress),
-        status_changed_at: Set(now.into()),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the action is seeded");
+    let id = seed_action(db, session_id, owner_id, "An action").await;
 
     if let Some(user_id) = assignee {
-        actions_users::ActiveModel {
-            id: Set(Id::new_v4()),
-            action_id: Set(id),
-            user_id: Set(user_id),
-            created_at: Set(now.into()),
-            updated_at: Set(now.into()),
-        }
-        .insert(db)
-        .await
-        .expect("the assignment is seeded");
+        assign(db, id, user_id).await;
     }
     id
 }

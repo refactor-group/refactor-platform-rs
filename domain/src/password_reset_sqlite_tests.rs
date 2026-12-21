@@ -1,5 +1,6 @@
 //! Checks which reset emails and links a password reset request's background work leaves behind.
 
+use crate::test_utils::config::composing as no_provider;
 use std::sync::Arc;
 
 use entity::email_outbox::State;
@@ -21,11 +22,6 @@ fn composing() -> Config {
         "--frontend-base-url=https://app.example.com",
         "--resend-api-key=test_key",
     ])
-}
-
-/// Enough to compose the reset email, with no provider to send it.
-fn no_provider() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// A reset link lifetime no timestamp holds.

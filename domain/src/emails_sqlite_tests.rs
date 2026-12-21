@@ -1,6 +1,7 @@
 //! Who relationship emails reach, with membership read from real `user_roles` rows, and
 //! what the composed ones leave in the outbox.
 
+use crate::test_utils::config::composing;
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
@@ -36,11 +37,6 @@ fn sending(server: &ServerGuard) -> Config {
         "--tiptap-auth-key=test-auth-key",
         &format!("--tiptap-url={}", server.url()),
     ])
-}
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
 }
 
 /// Each outbox row's addressee and kind, oldest first.

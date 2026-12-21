@@ -62,8 +62,7 @@ impl Sweep {
     /// Builds the sweep from config, or `None`, warning once which setting is missing, when
     /// reminders cannot be composed or the lead time is out of range.
     pub fn from_config(config: &Config) -> Option<Self> {
-        if !emails::can_compose(config) {
-            warn!("[session-reminder] FRONTEND_BASE_URL is not set, reminders disabled");
+        if !emails::can_compose(config, "session-reminder", "reminders") {
             return None;
         }
         let lead = chrono::Duration::from_std(config.session_reminder_lead())

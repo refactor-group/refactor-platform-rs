@@ -1,6 +1,7 @@
 //! What settling a claimed reminder writes and leaves behind, against a real SQL engine. The
 //! claim itself is Postgres-only SQL, so each test seeds the row a claim leaves.
 
+use crate::test_utils::config::composing;
 use std::collections::BTreeMap;
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
@@ -20,11 +21,6 @@ use crate::test_utils::sqlite::{
 };
 use crate::{coaching_relationships, coaching_sessions, Id};
 use entity::coaching_session_reminders;
-
-/// Enough to compose an email, and no provider.
-fn composing() -> Config {
-    Config::from_args(["test", "--frontend-base-url=https://app.example.com"])
-}
 
 /// A session two hours out between Cal Coach and Dee Coachee, in a relationship of `kind`;
 /// the coach holds a role only when `coach_is_member`, the coachee always.

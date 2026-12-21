@@ -17,6 +17,7 @@ use sea_orm::{
 };
 
 use crate::error::Error;
+use crate::user_notification_settings::turned_off;
 use crate::user_role::is_member;
 
 /// How far past `now` a due date can be and still be owed a reminder now; the caller filters
@@ -125,27 +126,14 @@ pub async fn find_candidates(
 /// Whether the assignee (`actions_users.user_id`) is still in the action's organization
 /// (`coaching_relationships.organization_id`) and has not turned the email off.
 fn reachable() -> Condition {
-    // A user with no settings row has the email on, so only an explicit `false` excludes.
-    let opted_out = Query::select()
-        .expr(Expr::cust("1"))
-        .from(user_notification_settings::Entity)
-        .and_where(
-            Expr::col((
-                user_notification_settings::Entity,
-                user_notification_settings::Column::UserId,
-            ))
-            .equals((actions_users::Entity, actions_users::Column::UserId)),
-        )
-        .and_where(
-            Expr::col((
-                user_notification_settings::Entity,
-                user_notification_settings::Column::ActionDueReminderEmailEnabled,
-            ))
-            .eq(false),
-        )
-        .to_owned();
     Condition::all()
-        .add(Expr::exists(opted_out).not())
+        .add(
+            turned_off(
+                Expr::col((actions_users::Entity, actions_users::Column::UserId)),
+                user_notification_settings::Column::ActionDueReminderEmailEnabled,
+            )
+            .not(),
+        )
         .add(is_member(
             Expr::col((actions_users::Entity, actions_users::Column::UserId)),
             Expr::col((
