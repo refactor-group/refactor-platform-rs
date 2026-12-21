@@ -132,6 +132,8 @@ The `magic_link_tokens.purpose` column (enum `Setup` | `PasswordReset`) ensures 
 - `find_by_token_hash` filters on `purpose = ?` so a leaked Setup token cannot be redeemed at `/password-reset/complete`, and vice versa.
 - Issuing a token is purpose-scoped: a new reset link does NOT end a pending Setup link, and vice versa.
 - Setting a password ends both. A password change, a completed reset and a completed setup all write through `password_policy::Hashed::store`, which deletes every link the user has, so no older link can set the password again.
+- Changing the email address ends both too (`domain::user::update`), so a link mailed to the old address dies with it.
+- A Setup link works only while the account has no password (`validate_setup_token`), so a member an admin created with a password cannot replace it through the welcome link.
 
 Existing tokens in the table at migration time are backfilled to `Setup`. The column is `NOT NULL` with no default — every new insertion must explicitly declare its purpose, preventing accidental defaulting.
 

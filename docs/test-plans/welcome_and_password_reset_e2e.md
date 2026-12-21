@@ -10,6 +10,9 @@ real delivery to an inbox the tester owns.
   the outbox, its link sets a new password once, a newer request replaces an older link, an
   unknown address gets the same response and no email, and an expired link shows the
   frontend's error.
+- **Part C** (links that end early): changing the password or the email address ends every
+  outstanding setup and reset link, and a member created with a password cannot replace it
+  through the welcome link.
 
 Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_composition.md`,
 `docs/architecture/email_notifications.md`.
@@ -39,6 +42,13 @@ Design: `docs/architecture/email_outbox.md`, `docs/architecture/email_compositio
 - A newer request stores a new token, which ends the older link, and fails an older reset
   email not yet sent (`last_error` `superseded by a newer email`). Requests for one address
   are limited to one a minute and five a day.
+- Setting a password (a change while signed in, a completed reset or a completed setup) and
+  changing the email address each delete every setup and reset link the user has, in the
+  same transaction as the write. A link opened afterwards shows the frontend's invalid or
+  expired link error.
+- A setup link works only while the account has no password. A member an admin created with
+  a password gets the welcome email, but its link is refused (`GET /magic-link/validate`
+  404); they sign in with the password the admin gave them.
 
 ## Prerequisites
 
@@ -194,3 +204,62 @@ frontend shows the rate-limit message instead.
 ### Cleanup
 
 Delete the members this plan added from the members list (they have no coaching sessions).
+
+## Part C: links that end early
+
+Uses the member from A1. Wait at least 60 seconds between reset requests for one address.
+
+### C1. Changing the password ends an emailed reset link
+
+1. Sign out. Request a reset for the first address and wait for the email. Do not open it.
+2. Sign in and change the password from the profile page. The frontend signs you out,
+   since a password change ends every session.
+3. Open the reset email's button.
+4. Expected: `POST /password-reset/validate` answers 400 and the frontend shows its invalid
+   or expired link error, with no form.
+5. Check the tokens: `0`.
+
+   ```sql
+   SELECT count(*) FROM refactor_platform.magic_link_tokens
+   WHERE user_id = '<member id>';
+   ```
+
+6. Control: request a fresh reset and complete it. Expected: it works, and the new password
+   signs in.
+
+### C2. Changing the email address ends an emailed reset link
+
+1. Sign out. Request a reset for the first address and wait for the email. Do not open it.
+2. Sign in and change the email address on the profile page to the second inbox address
+   (free once Part A's cleanup deleted its member, or use another address you own).
+3. Open the reset email's button.
+4. Expected: the frontend's invalid or expired link error, and the C1 token count is `0`.
+5. Change the email address back to the first inbox address.
+
+### C3. A member created with a password cannot replace it through the welcome link
+
+The frontend's add-member dialog sends no password, so this step uses curl.
+
+1. Sign in as the admin with curl:
+
+   ```bash
+   BASE=http://localhost:4000
+   curl -s -c /tmp/admin.jar -X POST "$BASE/login" \
+     -H 'content-type: application/x-www-form-urlencoded' \
+     --data-urlencode 'email=<admin email>' --data-urlencode 'password=<admin password>' \
+     -o /dev/null -w '%{http_code}\n'
+   ```
+
+2. Create a member with a password, using an inbox address you own that no account uses:
+
+   ```bash
+   curl -s -b /tmp/admin.jar -X POST "$BASE/organizations/<org id>/users" \
+     -H 'x-version: 1.0.0' -H 'content-type: application/json' \
+     -d '{"email":"<address>","first_name":"Setup","last_name":"Check","display_name":"Setup Check","timezone":"America/Chicago","password":"<a password of 12+ characters>"}'
+   ```
+
+3. Expected: the welcome email arrives.
+4. Open the welcome email's button. Expected: `GET /magic-link/validate` answers 404 and the
+   frontend shows its invalid or expired setup link error, pointing to "Forgot password".
+5. Expected: the member signs in with the password from step 2.
+6. Delete this member from the members list.

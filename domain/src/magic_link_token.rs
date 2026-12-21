@@ -110,6 +110,28 @@ pub async fn validate_token(
     Ok(user)
 }
 
+/// The user a raw setup link signs in, while they have yet to set a password. A link for an
+/// account that has one is refused as not found, so it cannot replace that password.
+pub async fn validate_setup_token(
+    db: &impl ConnectionTrait,
+    raw_token: &str,
+) -> Result<users::Model, Error> {
+    let user = validate_token(db, raw_token, TokenPurpose::Setup).await?;
+    if user.password.is_some() {
+        warn!(
+            "Setup link refused for user {}: a password is already set",
+            user.id
+        );
+        return Err(Error {
+            source: None,
+            error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
+                EntityErrorKind::NotFound,
+            )),
+        });
+    }
+    Ok(user)
+}
+
 /// Consume a magic link token, set the user's password, and optionally update profile fields.
 ///
 pub async fn complete_setup(
@@ -123,7 +145,7 @@ pub async fn complete_setup(
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
-    let user = validate_token(&txn, &raw_token, TokenPurpose::Setup).await?;
+    let user = validate_setup_token(&txn, &raw_token).await?;
     let updated_user = hashed.store(&txn, user).await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;

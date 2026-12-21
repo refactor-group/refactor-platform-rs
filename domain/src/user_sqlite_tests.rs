@@ -14,7 +14,7 @@ use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::magic_link_token::{validate_token, Token};
+use crate::magic_link_token::{complete_setup, validate_setup_token, validate_token, Token};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{emails, rows};
@@ -285,6 +285,50 @@ async fn creating_a_member_with_a_password_stores_its_hash() {
     .await;
 }
 
+/// A setup that chooses `password` through the link carrying `token`.
+struct Setup(String, &'static str);
+
+impl IntoUpdateMap for Setup {
+    fn into_update_map(self) -> UpdateMap {
+        let mut map = UpdateMap::new();
+        for (key, value) in [
+            ("token", self.0.as_str()),
+            ("password", self.1),
+            ("confirm_password", self.1),
+        ] {
+            map.insert(
+                key.to_string(),
+                Some(Value::String(Some(value.to_string()))),
+            );
+        }
+        map
+    }
+}
+
+#[tokio::test]
+async fn a_member_created_with_a_password_cannot_replace_it_through_the_welcome_link() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let with_password = users::Model {
+            password: Some("a long password".to_string()),
+            ..invitee()
+        };
+        let created = inviting
+            .create(&composing(), with_password, None)
+            .await
+            .expect("the create succeeds");
+        let raw = newest_link_token(&inviting.db).await;
+
+        assert!(validate_setup_token(&inviting.db, &raw).await.is_err());
+        complete_setup(&inviting.db, Setup(raw, "another long password"))
+            .await
+            .expect_err("the link cannot set a second password");
+
+        assert!(stored_password_is(&inviting.db, created.id, "a long password").await);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_refused_create_writes_no_email_and_no_link() {
     within_time_limit(async {
@@ -496,31 +540,88 @@ async fn live_link(db: &DatabaseConnection, user_id: Id, purpose: TokenPurpose) 
     token.raw
 }
 
+/// A live setup link and a live reset link for `user_id`.
+async fn live_links(db: &DatabaseConnection, user_id: Id) -> [(TokenPurpose, String); 2] {
+    [
+        (
+            TokenPurpose::Setup,
+            live_link(db, user_id, TokenPurpose::Setup).await,
+        ),
+        (
+            TokenPurpose::PasswordReset,
+            live_link(db, user_id, TokenPurpose::PasswordReset).await,
+        ),
+    ]
+}
+
+/// Asserts that none of `links` works any more.
+async fn assert_ended(db: &DatabaseConnection, links: [(TokenPurpose, String); 2]) {
+    for (purpose, raw) in links {
+        assert!(
+            validate_token(db, &raw, purpose).await.is_err(),
+            "a {purpose:?} link still works"
+        );
+    }
+}
+
 #[tokio::test]
 async fn changing_a_password_ends_its_setup_and_reset_links() {
     within_time_limit(async {
         let (db, user_id) = with_current_password().await;
-        let links = [
-            (
-                TokenPurpose::Setup,
-                live_link(&db, user_id, TokenPurpose::Setup).await,
-            ),
-            (
-                TokenPurpose::PasswordReset,
-                live_link(&db, user_id, TokenPurpose::PasswordReset).await,
-            ),
-        ];
+        let links = live_links(&db, user_id).await;
 
         update_password(&db, user_id, PasswordChange("a new long password"))
             .await
             .expect("the change succeeds");
 
-        for (purpose, raw) in links {
-            assert!(
-                validate_token(&db, &raw, purpose).await.is_err(),
-                "a {purpose:?} link still works after the change"
-            );
-        }
+        assert_ended(&db, links).await;
+    })
+    .await;
+}
+
+/// A profile update that sets `email`.
+struct EmailChange(String);
+
+impl IntoUpdateMap for EmailChange {
+    fn into_update_map(self) -> UpdateMap {
+        let mut map = UpdateMap::new();
+        map.insert("email".to_string(), Some(Value::String(Some(self.0))));
+        map
+    }
+}
+
+#[tokio::test]
+async fn changing_an_email_ends_its_setup_and_reset_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let links = live_links(&db, user_id).await;
+
+        update(
+            &db,
+            user_id,
+            EmailChange("new-address@example.com".to_string()),
+        )
+        .await
+        .expect("the change succeeds");
+
+        assert_ended(&db, links).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_update_that_keeps_the_email_keeps_its_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let raw = live_link(&db, user_id, TokenPurpose::PasswordReset).await;
+
+        update(&db, user_id, EmailChange(format!("{user_id}@example.com")))
+            .await
+            .expect("the update succeeds");
+
+        validate_token(&db, &raw, TokenPurpose::PasswordReset)
+            .await
+            .expect("the link still works");
     })
     .await;
 }

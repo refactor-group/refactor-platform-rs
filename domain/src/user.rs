@@ -99,8 +99,18 @@ pub async fn update(
 
     let existing_user = find_by_id(db, user_id).await?;
     user::validate_working_hours_in_update_map(&update_map, &existing_user)?;
+    // A link mailed to the old address must not outlive it.
+    let moves_email = update_map
+        .get("email")
+        .is_ok_and(|email| *email != existing_user.email);
 
-    Ok(user::update_fields(db, existing_user, update_map).await?)
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
+    if moves_email {
+        entity_api::magic_link_token::delete_for_user(&txn, user_id).await?;
+    }
+    let updated_user = user::update_fields(&txn, existing_user, update_map).await?;
+    txn.commit().await.map_err(EntityApiError::from)?;
+    Ok(updated_user)
 }
 
 pub async fn update_password(
