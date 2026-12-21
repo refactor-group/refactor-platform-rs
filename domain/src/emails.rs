@@ -1734,13 +1734,14 @@ pub(crate) async fn enqueue_added_to_organization(
 /// cannot replace a password.
 pub(crate) enum Welcoming {
     Setup(MagicLinkEmail),
-    SignIn(Option<Envelope>),
+    SignIn(Envelope),
 }
 
 impl Welcoming {
     /// Composes the welcome `inviter` sends `user`, whom they gave an account in
     /// `organization` with relationships of `kinds`, touching no database. `None`, logged, when
-    /// the stack composes no email or the setup link's lifetime is out of range.
+    /// the stack composes no email, the setup link's lifetime is out of range, or the copy fails
+    /// to render.
     pub(crate) fn new_member(
         config: &Config,
         user: &users::Model,
@@ -1758,15 +1759,12 @@ impl Welcoming {
                     composing.page.url(),
                     None,
                 );
-                Self::SignIn(envelope(
-                    &composing.brand,
-                    &email,
-                    Subject::User(user.id),
-                    user.id,
-                ))
+                envelope(&composing.brand, &email, Subject::User(user.id), user.id)
+                    .map(Self::SignIn)
             })
         } else {
-            MagicLinkEmail::welcome(config, user, inviter, organization, kinds).map(Self::Setup)
+            MagicLinkEmail::welcome(config, user, inviter, organization, kinds)
+                .map(|email| Some(Self::Setup(email)))
         };
         welcoming
             .inspect_err(|e| {
@@ -1776,6 +1774,7 @@ impl Welcoming {
                 )
             })
             .ok()
+            .flatten()
     }
 
     /// Writes this on `txn`, storing the setup link when it carries one. Call it after the
@@ -1783,7 +1782,7 @@ impl Welcoming {
     pub(crate) async fn enqueue(self, txn: &DatabaseTransaction) -> Result<(), Error> {
         match self {
             Self::Setup(email) => email.enqueue(txn).await,
-            Self::SignIn(envelope) => email_outbox::enqueue(txn, envelope).await.map(drop),
+            Self::SignIn(envelope) => email_outbox::enqueue(txn, [envelope]).await.map(drop),
         }
     }
 }
