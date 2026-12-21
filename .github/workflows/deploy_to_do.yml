@@ -728,8 +728,10 @@ jobs:
             grep -q '^grafana/' <<< "$CHANGED" && RECREATE+=(grafana)
 
             # Called only in conditions, where set -e is off, so each step returns its failure.
+            # --remove-orphans takes away a service the applied file no longer has, so a
+            # rollback also removes one the failed commit added.
             apply() {
-              "${COMPOSE[@]}" up -d || return 1
+              "${COMPOSE[@]}" up -d --remove-orphans || return 1
               if [ ${#RECREATE[@]} -gt 0 ]; then
                 echo "INFO: recreating ${RECREATE[*]} for changed config"
                 "${COMPOSE[@]}" up -d --force-recreate "${RECREATE[@]}" || return 1
