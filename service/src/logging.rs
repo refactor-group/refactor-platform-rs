@@ -13,7 +13,7 @@ impl Logger {
     ///
     /// When the log level is set to Trace, all logs including dependency logs are shown.
     /// For all other log levels, verbose dependency logs are filtered out, but their errors
-    /// (a failed session save, a pool timeout) still are. Every line names its module.
+    /// (a failed session save, a pool timeout) are still logged. Every line names its module.
     pub fn init_logger(config: &Config) {
         let log_level_filter = config.log_level_filter;
         let apply_filters = Self::should_filter_dependencies(log_level_filter);
