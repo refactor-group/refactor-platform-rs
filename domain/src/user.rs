@@ -4,7 +4,9 @@ use chrono::Weekday;
 use chrono_tz::Tz;
 use entity_api::error::{EntityApiErrorKind, Error as EntityApiError};
 use entity_api::{
-    coaching_relationship, coaching_session, mutate, query,
+    coaching_relationship, coaching_session,
+    mutate::{self, UpdateMap},
+    query,
     query::{IntoQueryFilterMap, QuerySort},
     user, user_role,
 };
@@ -12,7 +14,7 @@ use entity_api::{
 use crate::{
     audit_event::{self, Recorder},
     coaching_relationship::{create_for_invitee, InviteeRelationship},
-    emails::MagicLinkEmail,
+    emails::{MagicLinkEmail, Welcoming},
     error::reason,
     error::Error,
     gateway::mailer,
@@ -27,8 +29,6 @@ pub use entity_api::{
     user_roles,
 };
 use futures::future::OptionFuture;
-use log::*;
-use sea_orm::IntoActiveModel;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
@@ -84,12 +84,20 @@ pub async fn find_by_organization_with_invite_status(
     Ok(users)
 }
 
+/// Updates `user_id`'s profile. A new email address needs the current password in
+/// `current_password`, as a password change does, and ends every setup and reset link, so a
+/// link mailed to the old address dies with it.
+///
+/// # Errors
+///
+/// A 422 when the email changes without `current_password` (`current_password_required`) or
+/// with a wrong one (`current_password_incorrect`), and the profile validation errors.
 pub async fn update(
     db: &DatabaseConnection,
     user_id: Id,
     params: impl mutate::IntoUpdateMap,
 ) -> Result<users::Model, Error> {
-    let update_map = params.into_update_map();
+    let mut update_map = params.into_update_map();
     // Validate `default_coaching_session_duration_minutes` if present.
     // The IntoUpdateMap pattern erases types, so we re-check the range
     // (1..=480) at the entity_api boundary.
@@ -100,8 +108,45 @@ pub async fn update(
 
     let existing_user = find_by_id(db, user_id).await?;
     user::validate_working_hours_in_update_map(&update_map, &existing_user)?;
+    let moves_email = update_map
+        .get("email")
+        .is_ok_and(|email| *email != existing_user.email);
+    if moves_email {
+        confirm_current_password(&mut update_map, &existing_user).await?;
+    }
 
-    Ok(user::update_fields(db, existing_user, update_map).await?)
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
+    if moves_email {
+        entity_api::magic_link_token::delete_for_user(&txn, user_id).await?;
+    }
+    let updated_user = user::update_fields(&txn, existing_user, update_map).await?;
+    txn.commit().await.map_err(EntityApiError::from)?;
+    Ok(updated_user)
+}
+
+/// Takes `current_password` out of `params` and checks it against `user`'s password, for a
+/// change they make while signed in. A missing one is a 422 (`current_password_required`) and
+/// a wrong one a 422 (`current_password_incorrect`), not a 401, since their session is valid.
+/// Profile writes set columns only, so the key is harmless where it is not checked.
+async fn confirm_current_password(
+    params: &mut UpdateMap,
+    user: &users::Model,
+) -> Result<(), Error> {
+    let given = params.remove("current_password").map_err(|_| {
+        Error::invalid_because(
+            reason::CURRENT_PASSWORD_REQUIRED,
+            "Current password is required",
+        )
+    })?;
+    verify_password(&given, user.password.as_deref())
+        .await
+        .map_err(|err| match err.error_kind {
+            EntityApiErrorKind::RecordUnauthenticated => Error::invalid_because(
+                reason::CURRENT_PASSWORD_INCORRECT,
+                "Current password is incorrect",
+            ),
+            _ => err.into(),
+        })
 }
 
 pub async fn update_password(
@@ -112,14 +157,14 @@ pub async fn update_password(
     let existing_user = find_by_id(db, user_id).await?;
     let mut params = params.into_update_map();
 
-    // Remove and verify the user's current password as a security check before allowing any updates
-    let password_to_verify = params.remove("current_password")?;
-    verify_password(&password_to_verify, existing_user.password.as_deref()).await?;
+    confirm_current_password(&mut params, &existing_user).await?;
 
-    password_policy::replace_with_hash(&mut params).await?;
+    let hashed = password_policy::replace_with_hash(params).await?;
 
-    let active_model = existing_user.into_active_model();
-    Ok(mutate::update::<users::ActiveModel, users::Column>(db, active_model, params).await?)
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
+    let updated_user = hashed.store(&txn, existing_user).await?;
+    txn.commit().await.map_err(EntityApiError::from)?;
+    Ok(updated_user)
 }
 
 /// Creates a user in an organization and, when `relationship` is given, their
@@ -163,15 +208,7 @@ pub async fn create_in_organization(
         create_for_invitee(&txn, actor, organization_id, new_user.id, relationship).await?;
 
     // Rendered before the audit lock, so that lock is never held while it renders.
-    let welcome =
-        MagicLinkEmail::welcome(config, &new_user, inviter, organization, kind.as_slice())
-            .inspect_err(|e| {
-                warn!(
-                    "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
-                    new_user.id
-                )
-            })
-            .ok();
+    let welcome = Welcoming::new_member(config, &new_user, inviter, organization, kind.as_slice());
 
     let events = new_user
         .roles

@@ -60,7 +60,7 @@ sequenceDiagram
     FE->>BE: POST /password-reset/complete {token, password, confirm_password}
     BE->>DB: BEGIN
     BE->>DB: validate_token (re-check exp + purpose)
-    BE->>DB: delete all PasswordReset tokens for user
+    BE->>DB: delete every Setup and PasswordReset token for user
     BE->>DB: update users.password = argon2(new_password)
     BE->>DB: COMMIT
     BE-->>FE: 200 {user}
@@ -86,7 +86,7 @@ Two structural decisions are encoded above: (1) the **state-vs-audit split** pre
 | Step 4a — `/request` (unknown email) | Constant-time padding, return Ok | No change | (already recorded in step 2) |
 | Step 4b: `/request` (known email) | 32 random bytes → URL-safe base64 → SHA-256 token hash → INSERT into `magic_link_tokens` (deleting any prior PasswordReset row first); write the reset email, link included, to the outbox in the same transaction. Skipped entirely when no email provider is configured | Delete prior PasswordReset row(s); insert new row | (already recorded in step 2) |
 | Validation — `/validate` | Hash incoming raw token, lookup by hash, check `exp > now`, check `purpose = PasswordReset` | No mutation | No mutation |
-| Consumption — `/complete` | Same checks as validation, then `DELETE` all of user's `PasswordReset` tokens + `UPDATE users.password` in one transaction | Row removed; password updated atomically | No change — attempts are kept; deleting them would let an attacker mask their tracks by completing a reset |
+| Consumption — `/complete` | Same checks as validation, then `DELETE` every one of the user's tokens, Setup and `PasswordReset`, + `UPDATE users.password` in one transaction (`Hashed::store`) | Row removed; password updated atomically | No change — attempts are kept; deleting them would let an attacker mask their tracks by completing a reset |
 | Expiry (passive) | 30 minutes from issuance (`PASSWORD_RESET_TOKEN_EXPIRY_SECONDS=1800`) | Expired rows remain until next issuance or admin cleanup; queries filter on `exp > now` | N/A — attempts have no TTL semantic |
 | Ops sweep (active) | `domain::password_reset::sweep_old_attempts(db, retention_days)` | No effect | DELETE rows where `attempted_at < NOW() - retention_days` |
 
@@ -130,7 +130,10 @@ Every decision below was made deliberately to defeat a specific class of attack.
 The `magic_link_tokens.purpose` column (enum `Setup` | `PasswordReset`) ensures token usage is scoped to its intended flow:
 
 - `find_by_token_hash` filters on `purpose = ?` so a leaked Setup token cannot be redeemed at `/password-reset/complete`, and vice versa.
-- `delete_all_for_user` is purpose-scoped — issuing a reset token does NOT invalidate a pending Setup token. The two flows operate on disjoint token sets for the same user.
+- Issuing a token is purpose-scoped: a new reset link does NOT end a pending Setup link, and vice versa.
+- Setting a password ends both. A password change, a completed reset and a completed setup all write through `password_policy::Hashed::store`, which deletes every link the user has, so no older link can set the password again.
+- Changing the email address ends both too (`domain::user::update`), so a link mailed to the old address dies with it. The change needs the current password, as a password change does.
+- A Setup link works only while the account has no password (`validate_setup_token`). A member an admin created with a password is sent a welcome email that links to the dashboard, and no setup link is stored.
 
 Existing tokens in the table at migration time are backfilled to `Setup`. The column is `NOT NULL` with no default — every new insertion must explicitly declare its purpose, preventing accidental defaulting.
 
@@ -202,7 +205,7 @@ The per-email rate limit (1/60s, 5/24h) is enforced by **counting rows in a dedi
 
 | Concern | Table | Key | Cardinality semantics |
 |---|---|---|---|
-| What's the current redeemable token? | `magic_link_tokens` (with `purpose=PasswordReset`) | `user_id` (FK to users) | **State table**: at most one live row per `(user_id, purpose)`. `Token::store` runs `delete_all_for_user` before insert. |
+| What's the current redeemable token? | `magic_link_tokens` (with `purpose=PasswordReset`) | `user_id` (FK to users) | **State table**: at most one live row per `(user_id, purpose)`. `Token::store` runs `delete_for_user_of_purpose` before insert. |
 | How many requests have been made for this email recently? | `password_reset_attempts` | `email_hash` (SHA-256 of normalized email; no FK) | **Audit table**: append-only. One row per request — recorded for both known and unknown emails. Pruned by an out-of-band ops sweep, never by request-path code. |
 
 **Why this matters.** An earlier design conflated these two roles by counting rows in `magic_link_tokens` for the daily-cap check. That made the cap **mathematically unreachable**: because the state-table semantics required deleting the prior row on every issuance, the count returned 0 or 1, never ≥ 5. An attacker honoring only the 60-second min-interval could emit ~1,416 reset emails per day instead of the intended 5. The bug was caught in PR #311 review.
@@ -437,7 +440,7 @@ Each deferral is a deliberate scoping decision, not an oversight.
 | Item | Reason for Deferral |
 |---|---|
 | **Per-IP rate limiting at the application layer is shipped in v1** (was originally deferred) | See [`throttling.md`](throttling.md) for the design. What remains out of scope: per-AS / per-network-owner throttling and reputation-based blocking — those defend distributed-botnet attacks and belong at the CDN/WAF edge, not the application layer. Production sits behind Cloudflare, so configure them there. |
-| Periodic sweep of expired tokens | Expired tokens in `magic_link_tokens` are validated as inert (`validate_token` refuses them) but are not auto-deleted. Three implicit cleanup paths cover the common case: (a) issuing a new token of the same purpose runs `delete_all_for_user(user_id, purpose)` first; (b) user deletion cascades via the `user_id` FK; (c) successful consumption deletes inside the consume transaction. A separate periodic sweep would only matter at scale or under a regulatory deletion requirement — neither applies today. **Add a sweep migration when**: (i) the table exceeds ~10⁶ rows, (ii) `EXPLAIN` shows index degradation on the `token_hash` UNIQUE index, or (iii) a compliance requirement mandates prompt deletion. |
+| Periodic sweep of expired tokens | Expired tokens in `magic_link_tokens` are validated as inert (`validate_token` refuses them) but are not auto-deleted. Three implicit cleanup paths cover the common case: (a) issuing a new token of the same purpose runs `delete_for_user_of_purpose(user_id, purpose)` first; (b) user deletion cascades via the `user_id` FK; (c) successful consumption deletes inside the consume transaction. A separate periodic sweep would only matter at scale or under a regulatory deletion requirement — neither applies today. **Add a sweep migration when**: (i) the table exceeds ~10⁶ rows, (ii) `EXPLAIN` shows index degradation on the `token_hash` UNIQUE index, or (iii) a compliance requirement mandates prompt deletion. |
 
 ## Monitoring & Operational Visibility
 
@@ -592,7 +595,7 @@ At single-instance scale (current deploy), in-process wins on every axis except 
 | `entity/src/token_purpose.rs` | `TokenPurpose` enum (Setup / PasswordReset) |
 | `entity/src/magic_link_tokens.rs` | `purpose` field on the token model |
 | `entity/src/password_reset_attempts.rs` | Audit-row entity |
-| `entity_api/src/magic_link_token.rs` | Purpose-scoped `find_by_token_hash`, `delete_all_for_user`, `find_by_user_ids` |
+| `entity_api/src/magic_link_token.rs` | Purpose-scoped `find_by_token_hash`, `delete_for_user_of_purpose`, `find_by_user_ids`; `delete_for_user` for every purpose |
 | `entity_api/src/password_reset_attempt.rs` | `record`, `find_most_recent`, `count_since`, `delete_older_than` |
 | `domain/src/password_reset.rs` | `request_password_reset()` (sync critical path), `process_reset_in_background()` (spawned), `validate_reset_token()`, `complete_password_reset()`, rate-limit check, `pad_handler_duration()`, `sweep_old_attempts()` ops function |
 | `domain/src/emails.rs` | `MagicLinkEmail::password_reset()` composes the email around a new token; `MagicLinkEmail::enqueue_alone()` writes it to the outbox and stores the token in one transaction |

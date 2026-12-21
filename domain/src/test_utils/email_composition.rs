@@ -342,7 +342,7 @@ pub(crate) fn welcome() -> Welcome {
         session_label,
         session_label_plural,
         url: "https://app.example.com/setup/raw-token".into(),
-        expires_in: "3 days".into(),
+        expires_in: Some("3 days".into()),
     }
 }
 

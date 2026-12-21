@@ -1,7 +1,7 @@
 {% extends "email/base.html" -%}
 {% import "email/macros.html" as m -%}
 
-{% block preheader %}Set your password to get started with {{ email.organization_name }} on Refactor Coach.{% endblock %}
+{% block preheader %}{% if email.expires_in.is_some() %}Set your password{% else %}Sign in{% endif %} to get started with {{ email.organization_name }} on Refactor Coach.{% endblock %}
 
 {% block title %}Welcome to Refactor Coach{% endblock %}
 
@@ -9,10 +9,15 @@
 <p><strong>{{ email.inviter.full_name }}</strong> invited you to join {{ email.organization_name }} on Refactor Coach. It keeps your goals, session notes, transcripts, agreements and action items in one place, shared with the person you meet with.</p>
 <p>Before your first {{ email.session_label }}:</p>
 <ol>
-<li>Set your password.</li>
+{% if email.expires_in.is_some() %}<li>Set your password.</li>{% else %}<li>Sign in with the password {{ email.inviter.first_name }} gave you.</li>{% endif %}
 <li>Set your time zone in your profile, so session times show correctly.</li>
 <li>Look around your dashboard: your upcoming {{ email.session_label_plural }}, goals and open action items.</li>
 </ol>
+{% if let Some(expires_in) = email.expires_in -%}
 {% call m::button(email.url, "Finish setting up my account") %}{% endcall %}
-<p class="secondary">This link works once and expires in {{ email.expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.</p>
+<p class="secondary">This link works once and expires in {{ expires_in }}. If it expires, choose "Forgot password" on the sign-in page to set your password.</p>
+{% else -%}
+{% call m::button(email.url, "Sign in to Refactor Coach") %}{% endcall %}
+<p class="secondary">Don't have your password? Choose "Forgot password" on the sign-in page.</p>
+{% endif -%}
 {% endblock %}

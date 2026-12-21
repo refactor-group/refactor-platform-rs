@@ -10,14 +10,17 @@
 //! the rationale (NIST 800-63B recommendations, no complexity rules).
 //!
 //! Every new password is hashed through [`hash`] or [`replace_with_hash`], so no flow that sets
-//! one can skip the policy: password change, reset, setup, and a user created with one.
+//! one can skip the policy: password change, reset, setup, and a user created with one. A
+//! changed password is written only by [`Hashed::store`], which ends the user's setup and reset
+//! links with it.
 
-use entity_api::mutate::UpdateMap;
+use entity_api::mutate::{self, UpdateMap};
 use entity_api::user::generate_hash;
 use log::warn;
-use sea_orm::Value;
+use sea_orm::{DatabaseTransaction, IntoActiveModel, Value};
 
 use crate::error::{DomainErrorKind, Error};
+use crate::users;
 
 /// Minimum password length in **characters** (Unicode scalar values).
 ///
@@ -81,9 +84,29 @@ pub async fn hash(password: String) -> Result<String, Error> {
     Ok(generate_hash(password).await?)
 }
 
+/// An update whose `password` is a hash that met the policy, built only by [`replace_with_hash`].
+pub(crate) struct Hashed(UpdateMap);
+
+impl Hashed {
+    /// Ends every setup and reset link of `user`, then writes the update, on `txn`.
+    pub(crate) async fn store(
+        self,
+        txn: &DatabaseTransaction,
+        user: users::Model,
+    ) -> Result<users::Model, Error> {
+        entity_api::magic_link_token::delete_for_user(txn, user.id).await?;
+        Ok(mutate::update::<users::ActiveModel, users::Column>(
+            txn,
+            user.into_active_model(),
+            self.0,
+        )
+        .await?)
+    }
+}
+
 /// Replaces `params`' `password` and `confirm_password` with the password's hash, once the two
 /// match and the password meets the policy.
-pub async fn replace_with_hash(params: &mut UpdateMap) -> Result<(), Error> {
+pub(crate) async fn replace_with_hash(mut params: UpdateMap) -> Result<Hashed, Error> {
     let password = params.remove("password")?;
     if password != params.remove("confirm_password")? {
         warn!("Password confirmation does not match");
@@ -99,7 +122,7 @@ pub async fn replace_with_hash(params: &mut UpdateMap) -> Result<(), Error> {
         "password".to_string(),
         Some(Value::String(Some(password_hash))),
     );
-    Ok(())
+    Ok(Hashed(params))
 }
 
 #[cfg(test)]

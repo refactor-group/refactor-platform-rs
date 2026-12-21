@@ -308,6 +308,8 @@ pub(crate) mod reason {
     pub(crate) const COACH_NOT_A_PARTICIPANT: &str = "coach_not_a_participant";
     pub(crate) const RECORDING_ALREADY_ACTIVE: &str = "recording_already_active";
     pub(crate) const SERIES_CHANGED: &str = "series_changed";
+    pub(crate) const CURRENT_PASSWORD_REQUIRED: &str = "current_password_required";
+    pub(crate) const CURRENT_PASSWORD_INCORRECT: &str = "current_password_incorrect";
 }
 
 impl fmt::Display for Error {

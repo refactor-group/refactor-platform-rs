@@ -58,11 +58,20 @@ pub async fn find_by_user_ids(
         .await?)
 }
 
+/// Delete every token for a user, of any purpose.
+pub async fn delete_for_user(db: &impl ConnectionTrait, user_id: Id) -> Result<(), Error> {
+    Entity::delete_many()
+        .filter(Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 /// Delete tokens of the given purpose for a user.
 ///
 /// Purpose-scoped so issuing a reset token does not invalidate a pending
 /// Setup token for the same user (and vice versa).
-pub async fn delete_all_for_user(
+pub async fn delete_for_user_of_purpose(
     db: &impl ConnectionTrait,
     user_id: Id,
     purpose: TokenPurpose,

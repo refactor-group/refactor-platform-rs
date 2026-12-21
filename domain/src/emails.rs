@@ -1729,6 +1729,86 @@ pub(crate) async fn enqueue_added_to_organization(
     .map(drop)
 }
 
+/// The welcome email a new member gets: around a setup link, or, when an administrator
+/// already set their password, linking to the dashboard with no setup link, since a setup link
+/// cannot replace a password.
+pub(crate) enum Welcoming {
+    Setup(MagicLinkEmail),
+    SignIn(Envelope),
+}
+
+impl Welcoming {
+    /// Composes the welcome `inviter` sends `user`, whom they gave an account in
+    /// `organization` with relationships of `kinds`, touching no database. `None`, logged, when
+    /// the stack composes no email, the setup link's lifetime is out of range, or the copy fails
+    /// to render.
+    pub(crate) fn new_member(
+        config: &Config,
+        user: &users::Model,
+        inviter: &users::Model,
+        organization: &organizations::Model,
+        kinds: &[Kind],
+    ) -> Option<Self> {
+        let welcoming = if user.password.is_some() {
+            Composing::at(config, DASHBOARD_PATH).map(|composing| {
+                let email = welcome(
+                    user,
+                    inviter,
+                    organization,
+                    kinds,
+                    composing.page.url(),
+                    None,
+                );
+                envelope(&composing.brand, &email, Subject::User(user.id), user.id)
+                    .map(Self::SignIn)
+            })
+        } else {
+            MagicLinkEmail::welcome(config, user, inviter, organization, kinds)
+                .map(|email| Some(Self::Setup(email)))
+        };
+        welcoming
+            .inspect_err(|e| {
+                warn!(
+                    "Skipping the welcome email to user {}: it cannot be composed: {e:?}",
+                    user.id
+                )
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Writes this on `txn`, storing the setup link when it carries one. Call it after the
+    /// change's own writes and audit events, as [`MagicLinkEmail::enqueue`] says.
+    pub(crate) async fn enqueue(self, txn: &DatabaseTransaction) -> Result<(), Error> {
+        match self {
+            Self::Setup(email) => email.enqueue(txn).await,
+            Self::SignIn(envelope) => email_outbox::enqueue(txn, [envelope]).await.map(drop),
+        }
+    }
+}
+
+/// The welcome `inviter` sends `user` for `organization`, with relationships of `kinds`,
+/// linking to `url`, a setup link lasting `expires_in` or the dashboard when that is `None`.
+fn welcome(
+    user: &users::Model,
+    inviter: &users::Model,
+    organization: &organizations::Model,
+    kinds: &[Kind],
+    url: String,
+    expires_in: Option<String>,
+) -> Welcome {
+    let (session_label, session_label_plural) = welcome_session_labels(kinds);
+    Welcome {
+        recipient: Person::from(user),
+        inviter: Person::from(inviter),
+        organization_name: organization.name.clone(),
+        session_label,
+        session_label_plural,
+        url,
+        expires_in,
+    }
+}
+
 /// What the welcome email calls a session, singular and plural, when the invitee's
 /// relationships share no one kind.
 const WELCOME_SESSION_LABELS: (&str, &str) = ("session", "sessions");
@@ -1763,22 +1843,13 @@ impl MagicLinkEmail {
         organization: &organizations::Model,
         kinds: &[Kind],
     ) -> Result<Self, Error> {
-        let (session_label, session_label_plural) = welcome_session_labels(kinds);
         Self::compose(
             config,
             user,
             TokenPurpose::Setup,
             config.magic_link_email_url_path(),
             config.magic_link_expiry_seconds(),
-            |url, expires_in| Welcome {
-                recipient: Person::from(user),
-                inviter: Person::from(inviter),
-                organization_name: organization.name.clone(),
-                session_label,
-                session_label_plural,
-                url,
-                expires_in,
-            },
+            |url, expires_in| welcome(user, inviter, organization, kinds, url, Some(expires_in)),
         )
     }
 

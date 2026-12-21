@@ -4,7 +4,7 @@ use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
-use sea_orm::{ConnectionTrait, DatabaseConnection, IntoActiveModel, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use sha2::{Digest, Sha256};
 
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
@@ -53,7 +53,7 @@ impl Token {
         user_id: Id,
         purpose: TokenPurpose,
     ) -> Result<(), Error> {
-        entity_api::magic_link_token::delete_all_for_user(db, user_id, purpose).await?;
+        entity_api::magic_link_token::delete_for_user_of_purpose(db, user_id, purpose).await?;
         entity_api::magic_link_token::create(
             db,
             user_id,
@@ -85,12 +85,7 @@ pub async fn validate_token(
         .await?
         .ok_or_else(|| {
             warn!("Magic link token not found (purpose={purpose})");
-            Error {
-                source: None,
-                error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::NotFound,
-                )),
-            }
+            Error::not_found()
         })?;
 
     if Utc::now() > token_record.expires_at {
@@ -110,6 +105,23 @@ pub async fn validate_token(
     Ok(user)
 }
 
+/// The user a raw setup link signs in, while they have yet to set a password. A link for an
+/// account that has one is refused as not found, so it cannot replace that password.
+pub async fn validate_setup_token(
+    db: &impl ConnectionTrait,
+    raw_token: &str,
+) -> Result<users::Model, Error> {
+    let user = validate_token(db, raw_token, TokenPurpose::Setup).await?;
+    if user.password.is_some() {
+        warn!(
+            "Setup link refused for user {}: a password is already set",
+            user.id
+        );
+        return Err(Error::not_found());
+    }
+    Ok(user)
+}
+
 /// Consume a magic link token, set the user's password, and optionally update profile fields.
 ///
 pub async fn complete_setup(
@@ -119,16 +131,12 @@ pub async fn complete_setup(
     let mut params = params.into_update_map();
 
     let raw_token = params.remove("token")?;
-    password_policy::replace_with_hash(&mut params).await?;
+    let hashed = password_policy::replace_with_hash(params).await?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
-    let user = validate_token(&txn, &raw_token, TokenPurpose::Setup).await?;
-    entity_api::magic_link_token::delete_all_for_user(&txn, user.id, TokenPurpose::Setup).await?;
-
-    let active_model = user.into_active_model();
-    let updated_user =
-        mutate::update::<users::ActiveModel, users::Column>(&txn, active_model, params).await?;
+    let user = validate_setup_token(&txn, &raw_token).await?;
+    let updated_user = hashed.store(&txn, user).await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;
 
@@ -316,7 +324,7 @@ mod tests {
                 .append_query_results::<(users::Model, Option<user_roles::Model>), _, _>(vec![
                     vec![(user.clone(), None)],
                 ])
-                // delete_all_for_user
+                // delete_for_user
                 .append_exec_results(vec![MockExecResult {
                     last_insert_id: 0,
                     rows_affected: 1,

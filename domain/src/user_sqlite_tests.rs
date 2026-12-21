@@ -13,8 +13,8 @@ use super::{
 use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
-use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::magic_link_token::validate_token;
+use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::magic_link_token::{complete_setup, validate_setup_token, validate_token, Token};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{emails, rows};
@@ -286,6 +286,53 @@ async fn creating_a_member_with_a_password_stores_its_hash() {
 }
 
 #[tokio::test]
+async fn a_member_created_with_a_password_is_welcomed_to_sign_in_with_no_setup_link() {
+    within_time_limit(async {
+        let inviting = inviting().await;
+        let with_password = users::Model {
+            password: Some("a long password".to_string()),
+            ..invitee()
+        };
+
+        let created = inviting
+            .create(&composing(), with_password, None)
+            .await
+            .expect("the create succeeds");
+
+        let written = emails(&inviting.db).await;
+        let [(row, email)] = written.as_slice() else {
+            panic!("one email: {written:?}");
+        };
+        assert_eq!(row.kind, "welcome");
+        assert_eq!(row.subject_key, format!("user/{}", created.id));
+        assert_eq!(row.deadline, None);
+        assert!(email.text.contains("https://app.example.com/dashboard"));
+        assert!(!email.text.contains("/setup/"));
+        assert!(tokens(&inviting.db).await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_setup_link_cannot_replace_a_password_already_set() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let raw = live_link(&db, user_id, TokenPurpose::Setup).await;
+
+        assert!(validate_setup_token(&db, &raw)
+            .await
+            .expect_err("the link is refused")
+            .is_not_found());
+        complete_setup(&db, setup(raw, "another long password"))
+            .await
+            .expect_err("the link cannot set a second password");
+
+        assert!(stored_password_is(&db, user_id, PASSWORD).await);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_refused_create_writes_no_email_and_no_link() {
     within_time_limit(async {
         let inviting = inviting().await;
@@ -407,9 +454,51 @@ async fn resending_an_invite_on_a_stack_that_cannot_send_it_fails_and_writes_not
     .await;
 }
 
+/// An update setting each key to its string.
+struct Strings(Vec<(&'static str, String)>);
+
+impl IntoUpdateMap for Strings {
+    fn into_update_map(self) -> UpdateMap {
+        self.0
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), Some(Value::String(Some(value)))))
+            .collect()
+    }
+}
+
+/// A confirmed change from the fixture's [`PASSWORD`] to `password`.
+fn password_change(password: &str) -> Strings {
+    Strings(vec![
+        ("current_password", PASSWORD.to_string()),
+        ("password", password.to_string()),
+        ("confirm_password", password.to_string()),
+    ])
+}
+
+/// A setup choosing `password` through the link carrying `token`.
+fn setup(token: String, password: &str) -> Strings {
+    Strings(vec![
+        ("token", token),
+        ("password", password.to_string()),
+        ("confirm_password", password.to_string()),
+    ])
+}
+
+/// A profile update to `email`, confirmed by `current_password` when given.
+fn email_change(email: impl Into<String>, current_password: Option<&str>) -> Strings {
+    Strings(
+        [("email", Some(email.into()))]
+            .into_iter()
+            .chain([("current_password", current_password.map(str::to_string))])
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+            .collect(),
+    )
+}
+
 /// A user whose password is the fixture's [`PASSWORD`], and their id.
 async fn with_current_password() -> (DatabaseConnection, Id) {
     let db = sqlite::database().await;
+    mirror_migration_defaults(&db).await;
     let hash = password_hash().await;
     let id = Id::new_v4();
     seed_user_as(
@@ -421,26 +510,6 @@ async fn with_current_password() -> (DatabaseConnection, Id) {
     )
     .await;
     (db, id)
-}
-
-/// A confirmed change from the fixture's [`PASSWORD`] to the password it holds.
-struct PasswordChange(&'static str);
-
-impl IntoUpdateMap for PasswordChange {
-    fn into_update_map(self) -> UpdateMap {
-        let mut map = UpdateMap::new();
-        for (key, value) in [
-            ("current_password", PASSWORD),
-            ("password", self.0),
-            ("confirm_password", self.0),
-        ] {
-            map.insert(
-                key.to_string(),
-                Some(Value::String(Some(value.to_string()))),
-            );
-        }
-        map
-    }
 }
 
 /// Whether `password` is the one stored for `user_id`.
@@ -457,7 +526,7 @@ async fn changing_to_a_password_below_the_policy_is_refused_and_keeps_the_old_on
     within_time_limit(async {
         let (db, user_id) = with_current_password().await;
 
-        let refused = update_password(&db, user_id, PasswordChange("short"))
+        let refused = update_password(&db, user_id, password_change("short"))
             .await
             .expect_err("a 5-character password is below the policy");
 
@@ -475,12 +544,163 @@ async fn changing_to_a_password_within_the_policy_stores_its_hash() {
     within_time_limit(async {
         let (db, user_id) = with_current_password().await;
 
-        update_password(&db, user_id, PasswordChange("a new long password"))
+        update_password(&db, user_id, password_change("a new long password"))
             .await
             .expect("the change succeeds");
 
         assert!(stored_password_is(&db, user_id, "a new long password").await);
         assert!(!stored_password_is(&db, user_id, PASSWORD).await);
+    })
+    .await;
+}
+
+/// A live `purpose` link for `user_id`, by its raw token.
+async fn live_link(db: &DatabaseConnection, user_id: Id, purpose: TokenPurpose) -> String {
+    let token = Token::generate(3600).expect("an hour is in range");
+    token
+        .store(db, user_id, purpose)
+        .await
+        .expect("the link is stored");
+    token.raw
+}
+
+/// A live setup link and a live reset link for `user_id`.
+async fn live_links(db: &DatabaseConnection, user_id: Id) -> [(TokenPurpose, String); 2] {
+    [
+        (
+            TokenPurpose::Setup,
+            live_link(db, user_id, TokenPurpose::Setup).await,
+        ),
+        (
+            TokenPurpose::PasswordReset,
+            live_link(db, user_id, TokenPurpose::PasswordReset).await,
+        ),
+    ]
+}
+
+/// Asserts that none of `links` works any more.
+async fn assert_ended(db: &DatabaseConnection, links: [(TokenPurpose, String); 2]) {
+    for (purpose, raw) in links {
+        assert!(
+            validate_token(db, &raw, purpose).await.is_err(),
+            "a {purpose:?} link still works"
+        );
+    }
+}
+
+#[tokio::test]
+async fn changing_a_password_ends_its_setup_and_reset_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let links = live_links(&db, user_id).await;
+
+        update_password(&db, user_id, password_change("a new long password"))
+            .await
+            .expect("the change succeeds");
+
+        assert_ended(&db, links).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_an_email_ends_its_setup_and_reset_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let links = live_links(&db, user_id).await;
+
+        update(
+            &db,
+            user_id,
+            email_change("new-address@example.com", Some(PASSWORD)),
+        )
+        .await
+        .expect("the change succeeds");
+
+        assert_ended(&db, links).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_update_that_keeps_the_email_keeps_its_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let raw = live_link(&db, user_id, TokenPurpose::PasswordReset).await;
+
+        update(
+            &db,
+            user_id,
+            email_change(format!("{user_id}@example.com"), None),
+        )
+        .await
+        .expect("the update succeeds");
+
+        validate_token(&db, &raw, TokenPurpose::PasswordReset)
+            .await
+            .expect("the link still works");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_an_email_without_the_current_password_is_refused_and_writes_nothing() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let raw = live_link(&db, user_id, TokenPurpose::PasswordReset).await;
+
+        for (current_password, expected) in [
+            (None, "current_password_required"),
+            (Some("not the password"), "current_password_incorrect"),
+        ] {
+            let refused = update(
+                &db,
+                user_id,
+                email_change("new-address@example.com", current_password),
+            )
+            .await
+            .expect_err("the change is refused");
+            assert_eq!(reason_of(&refused), Some(expected), "{refused:?}");
+        }
+
+        let stored = entity_api::user::find_by_id(&db, user_id)
+            .await
+            .expect("the user reads");
+        assert_eq!(stored.email, format!("{user_id}@example.com"));
+        validate_token(&db, &raw, TokenPurpose::PasswordReset)
+            .await
+            .expect("the link still works");
+    })
+    .await;
+}
+
+/// The `details.reason` of a 422 `error`, if it has one.
+fn reason_of(error: &Error) -> Option<&str> {
+    match &error.error_kind {
+        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Unprocessable {
+            details,
+            ..
+        })) => details["reason"].as_str(),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_is_refused_with_its_reason_and_keeps_the_password() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let wrong = Strings(vec![
+            ("current_password", "not the password".to_string()),
+            ("password", "a new long password".to_string()),
+            ("confirm_password", "a new long password".to_string()),
+        ]);
+
+        let refused = update_password(&db, user_id, wrong)
+            .await
+            .expect_err("the change is refused");
+
+        assert_eq!(reason_of(&refused), Some("current_password_incorrect"));
+        assert!(stored_password_is(&db, user_id, PASSWORD).await);
     })
     .await;
 }

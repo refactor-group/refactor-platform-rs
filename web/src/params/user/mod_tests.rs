@@ -115,6 +115,7 @@ fn a_relationship_without_a_kind_is_refused() {
 fn update_params(start: Option<&str>, end: Option<&str>) -> UpdateParams {
     UpdateParams {
         email: None,
+        current_password: None,
         first_name: Some("Ada".to_string()),
         last_name: None,
         display_name: None,
