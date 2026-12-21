@@ -702,8 +702,19 @@ jobs:
             cd "$DIR"
             COMPOSE=(docker compose -f docker-compose.logging.yml)
 
+            # Restarts each container has had, keyed by container id and read while compose
+            # can still parse this commit's file. A container compose keeps carries its old
+            # count; a recreated one starts again at 0.
+            declare -A RESTARTS=()
+            for id in $("${COMPOSE[@]}" ps -aq); do
+              RESTARTS[$id]=$(docker inspect -f '{{.RestartCount}}' "$id")
+            done
+
             BEFORE=$(git rev-parse HEAD)
-            git pull --ff-only origin main
+            git fetch origin main
+            echo "INFO: commits to apply:"
+            git log --oneline "$BEFORE..FETCH_HEAD"
+            git merge --ff-only FETCH_HEAD
             AFTER=$(git rev-parse HEAD)
             echo "INFO: observability $BEFORE -> $AFTER"
 
@@ -716,11 +727,12 @@ jobs:
             grep -qx 'prometheus.yml' <<< "$CHANGED" && RECREATE+=(prometheus)
             grep -q '^grafana/' <<< "$CHANGED" && RECREATE+=(grafana)
 
+            # Called only in conditions, where set -e is off, so each step returns its failure.
             apply() {
-              "${COMPOSE[@]}" up -d
+              "${COMPOSE[@]}" up -d || return 1
               if [ ${#RECREATE[@]} -gt 0 ]; then
                 echo "INFO: recreating ${RECREATE[*]} for changed config"
-                "${COMPOSE[@]}" up -d --force-recreate "${RECREATE[@]}"
+                "${COMPOSE[@]}" up -d --force-recreate "${RECREATE[@]}" || return 1
               fi
             }
 
@@ -732,7 +744,7 @@ jobs:
                 id=$("${COMPOSE[@]}" ps -q "$svc")
                 read -r running restarts < <(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$id" 2>/dev/null || echo "false ?")
                 echo "INFO: $svc running=$running restarts=$restarts"
-                if [ "$running" != true ] || [ "$restarts" != 0 ]; then
+                if [ "$running" != true ] || [ "$restarts" != "${RESTARTS[$id]:-0}" ]; then
                   ok=false
                   "${COMPOSE[@]}" logs --no-color --tail 30 "$svc" 2>&1 | cut -c1-300
                 fi
@@ -740,8 +752,7 @@ jobs:
               $ok
             }
 
-            apply
-            if stack_healthy; then
+            if apply && stack_healthy; then
               echo "INFO: observability stack updated."
               exit 0
             fi
@@ -749,7 +760,6 @@ jobs:
             # Back to the commit that ran, so logs keep reaching Loki and alerts keep working.
             echo "ERROR: the observability stack is not healthy; returning to $BEFORE"
             git reset --keep "$BEFORE"
-            apply
-            stack_healthy || echo "ERROR: still unhealthy at $BEFORE"
+            { apply && stack_healthy; } || echo "ERROR: still unhealthy at $BEFORE"
             exit 1
           OBSERVABILITY_SCRIPT_EOF
