@@ -19,7 +19,7 @@ This backend holds private coaching notes, transcripts, and goals. In order of c
 
 ## Evidence
 
-- Every finding cites `file:line` and a concrete scenario: this input or state produces this wrong result. No scenario, no finding. The one exception is a `Design` finding (below), which cites the existing code the change should have followed or reused.
+- Every finding cites `file:line` and a concrete scenario: this input or state produces this wrong result. No scenario, no finding. The exceptions are a `Design` finding (below), which cites the existing code the change should have followed or reused, and the two Important kinds the dry-check skill names, which cite the home and every caller that bypasses it.
 - On a bug fix, confirm the change addresses the root cause and that a test fails without it.
 - Compare the diff against the PR's stated intent. Code that is correct but does something the description does not mention is a finding.
 
@@ -44,11 +44,13 @@ Past failure, judge whether the new code belongs. A `Design` finding needs no fa
 
 Rank Design findings by how much code they remove. Never raise one that `cargo fmt` or `cargo clippy` already enforces, and never trade a correctness or authorization check for brevity.
 
+`.claude/skills/dry-check/SKILL.md` is the search for Reuse and Repetition. Two of its findings are Important and need no other scenario: a second path for security logic, and a step that one of several parallel flows skips.
+
 ## Severity
 
 - **Important**: one of the failures above, or a correctness bug. Blocks merge until fixed or answered with a reason.
 - **Nit**: at most three per review. Skip anything `cargo fmt` or `cargo clippy` already enforces.
-- **Design**: a fit, reuse, repetition, shape, or weight finding. Never blocks. At most three per review, counted apart from nits.
+- **Design**: a fit, reuse, repetition, shape, or weight finding. Reuse and repetition findings block merge like Important ones, until fixed or answered with a reason, and every one is reported. Fit, shape and weight never block; at most three of those per review, counted apart from nits.
 - **Pre-existing**: not introduced by this change. Report once, never blocking.
 
 ## Skip

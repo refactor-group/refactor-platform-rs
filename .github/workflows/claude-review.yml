@@ -173,7 +173,9 @@ jobs:
                rules. Each may read any file under `pr-head/` and returns
                candidate findings with file:line and a concrete failing
                scenario; a Design candidate gives the file:line of the
-               existing code to follow or reuse in place of a scenario.
+               existing code to follow or reuse in place of a scenario, and
+               a dry-check Important gives its home and every caller that
+               bypasses it or skips the step.
                a. Authorization by route: every route added or changed in
                   pr-head/web/src/router.rs and the check that guards it.
                b. Data integrity: migrations, transactions, and whether a query
@@ -194,13 +196,20 @@ jobs:
                i. Intent, always: what the diff does that the description does
                   not say, and coding-standards rules that can be quoted
                   exactly.
-               j. Design, when the diff changes Rust code: fit, reuse,
-                  repetition, shape, and weight as REVIEW.md defines them.
+               j. Design, when the diff changes Rust code: fit, shape, and
+                  weight as REVIEW.md defines them.
+               k. Reuse and repetition, when the diff changes Rust code:
+                  launch this finder with model `fable`. It reads
+                  .claude/skills/dry-check/SKILL.md from the working
+                  directory, not from `pr-head/`, and follows it for the
+                  diff under review, searching all of `pr-head/`.
 
             6. Verify. For each candidate, launch a separate subagent whose job
                is to disprove it by reading the code. Drop every candidate that
                is not confirmed. A Design candidate is confirmed when the
-               existing code it cites does the job. When a confirmed finding
+               existing code it cites does the job. A dry-check Important is
+               confirmed when the cited home exists and each listed caller
+               bypasses it or skips the step. When a confirmed finding
                is one instance of a class, list every instance in the same
                finding.
 
@@ -209,8 +218,9 @@ jobs:
                `confirmed: true`, starting with **Important**, **Design**,
                **Nit**, or **Pre-existing**. Then one `gh pr comment` whose first line is
                `<!-- claude-review:code sha=${{ github.event.pull_request.head.sha }} important=<n> -->`
-               with <n> replaced by the number of Important findings in this
-               round, whose second line is `**Claude Code review**`, followed
+               with <n> replaced by the number of blocking findings in this
+               round (Important, and Design findings for reuse or
+               repetition), whose second line is `**Claude Code review**`, followed
                by the summary REVIEW.md asks for. End every inline comment
                with the line `_Claude Code review_`. Comments post from a
                shared bot account, so these labels are how a reader knows who
