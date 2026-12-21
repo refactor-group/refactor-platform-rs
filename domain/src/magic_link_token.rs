@@ -4,7 +4,7 @@ use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
 use rand::RngCore;
-use sea_orm::{ConnectionTrait, DatabaseConnection, IntoActiveModel, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use sha2::{Digest, Sha256};
 
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
@@ -119,16 +119,12 @@ pub async fn complete_setup(
     let mut params = params.into_update_map();
 
     let raw_token = params.remove("token")?;
-    password_policy::replace_with_hash(&mut params).await?;
+    let hashed = password_policy::replace_with_hash(params).await?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
     let user = validate_token(&txn, &raw_token, TokenPurpose::Setup).await?;
-    entity_api::magic_link_token::delete_all_for_user(&txn, user.id, TokenPurpose::Setup).await?;
-
-    let active_model = user.into_active_model();
-    let updated_user =
-        mutate::update::<users::ActiveModel, users::Column>(&txn, active_model, params).await?;
+    let updated_user = hashed.store(&txn, user).await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;
 

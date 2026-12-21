@@ -130,7 +130,8 @@ Every decision below was made deliberately to defeat a specific class of attack.
 The `magic_link_tokens.purpose` column (enum `Setup` | `PasswordReset`) ensures token usage is scoped to its intended flow:
 
 - `find_by_token_hash` filters on `purpose = ?` so a leaked Setup token cannot be redeemed at `/password-reset/complete`, and vice versa.
-- `delete_all_for_user` is purpose-scoped — issuing a reset token does NOT invalidate a pending Setup token. The two flows operate on disjoint token sets for the same user.
+- Issuing a token is purpose-scoped: a new reset link does NOT end a pending Setup link, and vice versa.
+- Setting a password ends both. A password change, a completed reset and a completed setup all write through `password_policy::Hashed::store`, which deletes every link the user has, so no older link can set the password again.
 
 Existing tokens in the table at migration time are backfilled to `Setup`. The column is `NOT NULL` with no default — every new insertion must explicitly declare its purpose, preventing accidental defaulting.
 

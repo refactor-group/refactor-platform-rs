@@ -14,7 +14,7 @@ use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
 use crate::email_outbox::OutgoingEmail;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::magic_link_token::validate_token;
+use crate::magic_link_token::{validate_token, Token};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{emails, rows};
@@ -410,6 +410,7 @@ async fn resending_an_invite_on_a_stack_that_cannot_send_it_fails_and_writes_not
 /// A user whose password is the fixture's [`PASSWORD`], and their id.
 async fn with_current_password() -> (DatabaseConnection, Id) {
     let db = sqlite::database().await;
+    mirror_migration_defaults(&db).await;
     let hash = password_hash().await;
     let id = Id::new_v4();
     seed_user_as(
@@ -481,6 +482,45 @@ async fn changing_to_a_password_within_the_policy_stores_its_hash() {
 
         assert!(stored_password_is(&db, user_id, "a new long password").await);
         assert!(!stored_password_is(&db, user_id, PASSWORD).await);
+    })
+    .await;
+}
+
+/// A live `purpose` link for `user_id`, by its raw token.
+async fn live_link(db: &DatabaseConnection, user_id: Id, purpose: TokenPurpose) -> String {
+    let token = Token::generate(3600).expect("an hour is in range");
+    token
+        .store(db, user_id, purpose)
+        .await
+        .expect("the link is stored");
+    token.raw
+}
+
+#[tokio::test]
+async fn changing_a_password_ends_its_setup_and_reset_links() {
+    within_time_limit(async {
+        let (db, user_id) = with_current_password().await;
+        let links = [
+            (
+                TokenPurpose::Setup,
+                live_link(&db, user_id, TokenPurpose::Setup).await,
+            ),
+            (
+                TokenPurpose::PasswordReset,
+                live_link(&db, user_id, TokenPurpose::PasswordReset).await,
+            ),
+        ];
+
+        update_password(&db, user_id, PasswordChange("a new long password"))
+            .await
+            .expect("the change succeeds");
+
+        for (purpose, raw) in links {
+            assert!(
+                validate_token(&db, &raw, purpose).await.is_err(),
+                "a {purpose:?} link still works after the change"
+            );
+        }
     })
     .await;
 }

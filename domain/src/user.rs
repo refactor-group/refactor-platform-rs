@@ -28,7 +28,6 @@ pub use entity_api::{
 };
 use futures::future::OptionFuture;
 use log::*;
-use sea_orm::IntoActiveModel;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use service::config::Config;
 
@@ -116,10 +115,12 @@ pub async fn update_password(
     let password_to_verify = params.remove("current_password")?;
     verify_password(&password_to_verify, existing_user.password.as_deref()).await?;
 
-    password_policy::replace_with_hash(&mut params).await?;
+    let hashed = password_policy::replace_with_hash(params).await?;
 
-    let active_model = existing_user.into_active_model();
-    Ok(mutate::update::<users::ActiveModel, users::Column>(db, active_model, params).await?)
+    let txn = db.begin().await.map_err(EntityApiError::from)?;
+    let updated_user = hashed.store(&txn, existing_user).await?;
+    txn.commit().await.map_err(EntityApiError::from)?;
+    Ok(updated_user)
 }
 
 /// Creates a user in an organization and, when `relationship` is given, their

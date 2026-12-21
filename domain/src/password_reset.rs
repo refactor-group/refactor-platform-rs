@@ -9,7 +9,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use entity_api::error::Error as EntityApiError;
 use entity_api::mutate;
 use log::*;
-use sea_orm::{DatabaseConnection, IntoActiveModel, TransactionTrait};
+use sea_orm::{DatabaseConnection, TransactionTrait};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -297,7 +297,7 @@ pub async fn complete_password_reset(
     let mut params = params.into_update_map();
 
     let raw_token = params.remove("token")?;
-    password_policy::replace_with_hash(&mut params).await?;
+    let hashed = password_policy::replace_with_hash(params).await?;
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
@@ -305,13 +305,7 @@ pub async fn complete_password_reset(
         crate::magic_link_token::validate_token(&txn, &raw_token, TokenPurpose::PasswordReset)
             .await
             .map_err(collapse_to_invalid_or_expired)?;
-
-    entity_api::magic_link_token::delete_all_for_user(&txn, user.id, TokenPurpose::PasswordReset)
-        .await?;
-
-    let active_model = user.into_active_model();
-    let updated_user =
-        mutate::update::<users::ActiveModel, users::Column>(&txn, active_model, params).await?;
+    let updated_user = hashed.store(&txn, user).await?;
 
     txn.commit().await.map_err(EntityApiError::from)?;
 
