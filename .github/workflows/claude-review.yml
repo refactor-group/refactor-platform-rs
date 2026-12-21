@@ -194,8 +194,13 @@ jobs:
                i. Intent, always: what the diff does that the description does
                   not say, and coding-standards rules that can be quoted
                   exactly.
-               j. Design, when the diff changes Rust code: fit, reuse,
-                  repetition, shape, and weight as REVIEW.md defines them.
+               j. Design, when the diff changes Rust code: fit, shape, and
+                  weight as REVIEW.md defines them.
+               k. Reuse and repetition, when the diff changes Rust code:
+                  launch this finder with model `fable`. It reads
+                  .claude/skills/dry-check/SKILL.md from the working
+                  directory, not from `pr-head/`, and follows it for the
+                  diff under review, searching all of `pr-head/`.
 
             6. Verify. For each candidate, launch a separate subagent whose job
                is to disprove it by reading the code. Drop every candidate that

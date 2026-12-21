@@ -44,11 +44,13 @@ Past failure, judge whether the new code belongs. A `Design` finding needs no fa
 
 Rank Design findings by how much code they remove. Never raise one that `cargo fmt` or `cargo clippy` already enforces, and never trade a correctness or authorization check for brevity.
 
+`.claude/skills/dry-check/SKILL.md` is the search for Reuse and Repetition. Two of its findings are Important and need no other scenario: a second path for security logic, and a step that one of several parallel flows skips.
+
 ## Severity
 
 - **Important**: one of the failures above, or a correctness bug. Blocks merge until fixed or answered with a reason.
 - **Nit**: at most three per review. Skip anything `cargo fmt` or `cargo clippy` already enforces.
-- **Design**: a fit, reuse, repetition, shape, or weight finding. Never blocks. At most three per review, counted apart from nits.
+- **Design**: a fit, reuse, repetition, shape, or weight finding. Never blocks. Report every reuse and repetition finding; at most three of the others per review, counted apart from nits.
 - **Pre-existing**: not introduced by this change. Report once, never blocking.
 
 ## Skip

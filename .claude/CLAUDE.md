@@ -3,11 +3,13 @@
 ## Mandatory File Consultations
 
 **Code Implementation/Editing** → Read `.claude/coding-standards.md` FIRST
+**Designing or finishing a Rust change** → Run the `dry-check` skill: with the plan in plain words before writing code that adds a function, type, const, list, query, validation, error mapping or test helper, and with no argument on the finished diff before calling the change done or opening a PR. A fix for a review finding is a change.
 **Pull Request Operations** → Read `.claude/pr-instructions.md` FIRST
 **Code Review** (any review of a diff, including `/code-review`) → Follow `REVIEW.md`, imported at the end of this file; for a security review also read `.github/security-review-instructions.txt`.
 - Review against `origin/main` after `git fetch origin`, never the local `main` branch, which is shared and often behind: a pull request is `gh pr diff <number>`, a branch is `git diff origin/main...<branch>`. Read the review rules from the base with `git show origin/main:<path>`, not from the working tree.
 - When you start `/code-review`, always pass a target: the pull request number, or `origin/main...<branch>`. Without one it reviews against the branch's upstream or the local `main`. On `main` with no pull request or branch named, there is nothing to review: ask which.
-- `/code-review` reports in its own list format, and REVIEW.md still governs what goes in it, as it does for CI's review. Start each finding's summary with its severity (`Important:`, `Design:`, `Nit:` or `Pre-existing:`), report at most three design findings and at most three nits, and put REVIEW.md's count line ("1 important, 1 design, 2 nits.") before the list. For a pull request, work out its risk tier from the changed paths using `docs/cicd/review-risk-tiers.md` and `.github/CODEOWNERS`; a description that declares a lower tier, or none, is an Important finding.
+- `/code-review` reports in its own list format, and REVIEW.md still governs what goes in it, as it does for CI's review. Start each finding's summary with its severity (`Important:`, `Design:`, `Nit:` or `Pre-existing:`), report every reuse and repetition finding, at most three other design findings and at most three nits, and put REVIEW.md's count line ("1 important, 1 design, 2 nits.") before the list. For a pull request, work out its risk tier from the changed paths using `docs/cicd/review-risk-tiers.md` and `.github/CODEOWNERS`; a description that declares a lower tier, or none, is an Important finding.
+- A review of Rust code also runs `dry-check` on the same target; its findings go in the same list.
 - At level `high` or above, a local `/code-review` or `/security-review` ends with the page in `.claude/review-page.md`. `/code-review` runs as a background agent that doesn't build it, so the session that receives its findings builds the page from them.
 
 **Database Migrations** → Read the Database Migrations section below FIRST
