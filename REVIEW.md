@@ -50,7 +50,7 @@ Rank Design findings by how much code they remove. Never raise one that `cargo f
 
 - **Important**: one of the failures above, or a correctness bug. Blocks merge until fixed or answered with a reason.
 - **Nit**: at most three per review. Skip anything `cargo fmt` or `cargo clippy` already enforces.
-- **Design**: a fit, reuse, repetition, shape, or weight finding. Never blocks. Report every reuse and repetition finding; at most three of the others per review, counted apart from nits.
+- **Design**: a fit, reuse, repetition, shape, or weight finding. Reuse and repetition findings block merge like Important ones, until fixed or answered with a reason, and every one is reported. Fit, shape and weight never block; at most three of those per review, counted apart from nits.
 - **Pre-existing**: not introduced by this change. Report once, never blocking.
 
 ## Skip

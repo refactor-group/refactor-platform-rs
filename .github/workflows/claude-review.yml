@@ -218,8 +218,9 @@ jobs:
                `confirmed: true`, starting with **Important**, **Design**,
                **Nit**, or **Pre-existing**. Then one `gh pr comment` whose first line is
                `<!-- claude-review:code sha=${{ github.event.pull_request.head.sha }} important=<n> -->`
-               with <n> replaced by the number of Important findings in this
-               round, whose second line is `**Claude Code review**`, followed
+               with <n> replaced by the number of blocking findings in this
+               round (Important, and Design findings for reuse or
+               repetition), whose second line is `**Claude Code review**`, followed
                by the summary REVIEW.md asks for. End every inline comment
                with the line `_Claude Code review_`. Comments post from a
                shared bot account, so these labels are how a reader knows who
