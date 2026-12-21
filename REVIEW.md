@@ -19,7 +19,7 @@ This backend holds private coaching notes, transcripts, and goals. In order of c
 
 ## Evidence
 
-- Every finding cites `file:line` and a concrete scenario: this input or state produces this wrong result. No scenario, no finding. The one exception is a `Design` finding (below), which cites the existing code the change should have followed or reused.
+- Every finding cites `file:line` and a concrete scenario: this input or state produces this wrong result. No scenario, no finding. The exceptions are a `Design` finding (below), which cites the existing code the change should have followed or reused, and the two Important kinds the dry-check skill names, which cite the home and every caller that bypasses it.
 - On a bug fix, confirm the change addresses the root cause and that a test fails without it.
 - Compare the diff against the PR's stated intent. Code that is correct but does something the description does not mention is a finding.
 

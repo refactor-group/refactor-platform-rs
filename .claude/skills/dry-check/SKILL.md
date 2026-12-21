@@ -72,7 +72,8 @@ The function that performs the effect (stores the hash, opens the session, retur
 resource) runs its own checks; a check the caller must remember to run first is a second
 path. For each one the change touches or should use, grep every caller of the primitive
 under it (`generate_hash`, `verify_password`, the read an extractor guards). A production
-caller outside the home is **Important**, even when it repeats every step today.
+caller outside the home that the change adds or edits is **Important**, even when it
+repeats every step today; any other is Pre-existing, once.
 
 ## 5. When not to merge
 
