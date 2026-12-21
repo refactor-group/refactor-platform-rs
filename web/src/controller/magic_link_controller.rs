@@ -181,7 +181,7 @@ mod tests {
                 .append_query_results::<(users::Model, Option<user_roles::Model>), _, _>(vec![
                     vec![(user, None)],
                 ])
-                // delete_all_for_user
+                // delete_for_user
                 .append_exec_results(vec![MockExecResult {
                     last_insert_id: 0,
                     rows_affected: 1,

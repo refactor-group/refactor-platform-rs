@@ -94,7 +94,7 @@ impl Hashed {
         txn: &DatabaseTransaction,
         user: users::Model,
     ) -> Result<users::Model, Error> {
-        entity_api::magic_link_token::delete_every_purpose_for_user(txn, user.id).await?;
+        entity_api::magic_link_token::delete_for_user(txn, user.id).await?;
         Ok(mutate::update::<users::ActiveModel, users::Column>(
             txn,
             user.into_active_model(),

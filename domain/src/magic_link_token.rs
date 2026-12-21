@@ -53,7 +53,7 @@ impl Token {
         user_id: Id,
         purpose: TokenPurpose,
     ) -> Result<(), Error> {
-        entity_api::magic_link_token::delete_all_for_user(db, user_id, purpose).await?;
+        entity_api::magic_link_token::delete_for_user_of_purpose(db, user_id, purpose).await?;
         entity_api::magic_link_token::create(
             db,
             user_id,
@@ -312,7 +312,7 @@ mod tests {
                 .append_query_results::<(users::Model, Option<user_roles::Model>), _, _>(vec![
                     vec![(user.clone(), None)],
                 ])
-                // delete_all_for_user
+                // delete_for_user
                 .append_exec_results(vec![MockExecResult {
                     last_insert_id: 0,
                     rows_affected: 1,
