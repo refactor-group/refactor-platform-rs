@@ -14,8 +14,8 @@ use domain::Id;
 use serde_json::Value;
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, assert_unknown_api_version_refused, field_ids, id_at, seed_activity,
-    time, Reply, TestApp, ALL_BUT_ADMINS,
+    assert_signed_out_refused, assert_unknown_api_version_refused, field_ids, field_names, id_at,
+    seed_activity, time, Reply, TestApp, ALL_BUT_ADMINS,
 };
 
 /// The organization's activity path.
@@ -225,13 +225,7 @@ async fn each_entry_names_only_the_user_and_their_two_times() {
         assert_eq!(reply.status, StatusCode::OK);
         let expected = BTreeSet::from(["last_active_at", "last_login_at", "user_id"]);
         entries(&reply).into_iter().for_each(|(_, entry)| {
-            let fields: BTreeSet<&str> = entry
-                .as_object()
-                .unwrap_or_else(|| panic!("an object, got {entry}"))
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(fields, expected, "{entry}");
+            assert_eq!(field_names(entry), expected, "{entry}");
         });
     })
     .await;

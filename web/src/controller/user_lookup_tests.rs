@@ -1,5 +1,6 @@
 use crate::controller::user_controller::index;
 use crate::middleware::auth::require_auth;
+use crate::test_utils::sqlite::field_names;
 use crate::AppState;
 use axum::http::StatusCode;
 use axum::{body::Body, extract::Request, middleware::from_fn, routing::get, Router};
@@ -13,7 +14,7 @@ use domain::{user_roles, users, Id};
 use password_auth::generate_hash;
 use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Value};
 use service::config::Config;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use time::Duration;
 use tower::ServiceExt;
@@ -205,9 +206,10 @@ async fn lookup_result_carries_only_the_narrow_dto_fields() {
     let results = data_array(response).await;
     let found = results[0].as_object().expect("element must be an object");
 
-    let mut keys: Vec<&str> = found.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["email", "first_name", "id", "last_name"]);
+    assert_eq!(
+        field_names(&results[0]),
+        BTreeSet::from(["email", "first_name", "id", "last_name"])
+    );
     assert!(
         !found.contains_key("roles"),
         "the lookup DTO must never leak the target's roles"

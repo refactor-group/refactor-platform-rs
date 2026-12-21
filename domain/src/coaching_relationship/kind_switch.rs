@@ -160,14 +160,8 @@ fn target_of(relationship: &Model, request: Request) -> Result<Draft, Error> {
     };
     match (request.kind.seats_differ(), request.coach_id) {
         (true, Some(coach_id)) => relationship
-            .seat(coach_id)
-            .map(|_| {
-                let other = [relationship.coach_id, relationship.coachee_id]
-                    .into_iter()
-                    .find(|&id| id != coach_id)
-                    .unwrap_or(coach_id);
-                draft(coach_id, other)
-            })
+            .other_participant(coach_id)
+            .map(|other| draft(coach_id, other))
             .ok_or_else(|| {
                 Error::invalid_because(
                     reason::COACH_NOT_A_PARTICIPANT,

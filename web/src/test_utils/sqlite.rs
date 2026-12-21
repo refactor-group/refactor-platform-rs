@@ -307,6 +307,16 @@ pub(crate) fn time(entry: &Value, field: &str) -> Option<DateTime<FixedOffset>> 
     (!value.is_null()).then(|| instant(value))
 }
 
+/// The field names of a JSON object.
+pub(crate) fn field_names(value: &Value) -> BTreeSet<&str> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("an object, got {value}"))
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
 /// Records `activities` straight to the table, as a flush would.
 pub(crate) async fn seed_activity(app: &TestApp, activities: &[Activity]) {
     record(app.db(), activities)

@@ -12,8 +12,8 @@ use domain::user_activity::Activity;
 use domain::Id;
 
 use crate::test_utils::sqlite::{
-    assert_unknown_api_version_refused, id_at, seed_activity, seed_super_coaching, time, Reply,
-    TestApp, NON_PARTICIPANTS,
+    assert_unknown_api_version_refused, field_names, id_at, seed_activity, seed_super_coaching,
+    time, Reply, TestApp, NON_PARTICIPANTS,
 };
 
 /// The activity path of `relationship` under `organization_id`.
@@ -91,13 +91,10 @@ async fn participants_read_the_other_participants_activity() {
         );
 
         let reply = read(&mut app, Caller::Coach, o1, r1).await;
-        let fields: BTreeSet<&str> = reply.body["data"]
-            .as_object()
-            .unwrap_or_else(|| panic!("an object, got {}", reply.body))
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(fields, BTreeSet::from(["last_active_at", "user_id"]));
+        assert_eq!(
+            field_names(&reply.body["data"]),
+            BTreeSet::from(["last_active_at", "user_id"])
+        );
     })
     .await;
 }

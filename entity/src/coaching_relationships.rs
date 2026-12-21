@@ -139,9 +139,9 @@ impl Model {
     /// where the kind allows it.
     pub fn meeting_account_ids(&self, scheduler_id: Id) -> Vec<Id> {
         let owner_id = self.schedule_owner_id(scheduler_id);
-        let other_id = [self.coach_id, self.coachee_id]
-            .into_iter()
-            .find(|&id| id != owner_id)
+        let other_id = self
+            .other_participant(owner_id)
+            .filter(|&id| id != owner_id)
             .filter(|_| self.kind.rules().links_with_other_account());
         std::iter::once(owner_id).chain(other_id).collect()
     }
