@@ -1,0 +1,29 @@
+---
+source: domain/src/email_composition/move_request_tests.rs
+expression: "copy(&MoveDeclined { answer_note: None, ..move_declined() })"
+---
+Subject: Alex Smith kept your coaching session on Wed, Mar 4
+Preheader: It stays on Wednesday, March 4, 2026 at 10:00 AM.
+
+Move request declined
+
+Hi Jane,
+
+Alex Smith wasn't able to move your coaching session, so it stays at its current time.
+
+When: Wednesday, March 4, 2026 at 10:00 AM
+You requested: Thursday, March 5, 2026 at 2:00 PM
+
+Open session:
+https://app.example.com/coaching-sessions/1
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

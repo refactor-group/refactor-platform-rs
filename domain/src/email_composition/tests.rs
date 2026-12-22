@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use super::*;
 use crate::error::DomainErrorKind;
 use crate::test_utils::email_composition::{
-    brand, calendar, every_email, parties, session_cancelled, session_reminder, session_scheduled,
+    brand, calendar, every_email, move_declined, move_requested, parties, session_cancelled,
+    session_reminder, session_scheduled,
 };
 
 /// The layout's contract, through one email: structure, inlined styles and links.
@@ -139,6 +140,60 @@ fn user_text_is_escaped_in_html_and_verbatim_in_text() {
     );
     assert!(composed.text.contains(HOSTILE), "{}", composed.text);
     assert!(composed.subject.contains(HOSTILE), "{}", composed.subject);
+}
+
+#[test]
+fn a_note_and_its_author_are_escaped_in_html_and_verbatim_in_text() {
+    const NOTE: &str = "<script>alert(1)</script>\nSee you then";
+    let note = Some(NOTE.to_string());
+    let author = Parties {
+        other: Person {
+            first_name: "<i>Al</i>".into(),
+            ..parties().other
+        },
+        ..parties()
+    };
+    for email in [
+        compose(
+            &MoveRequested {
+                parties: author.clone(),
+                note: note.clone(),
+                ..move_requested()
+            },
+            &brand(),
+        ),
+        compose(
+            &MoveDeclined {
+                parties: author,
+                answer_note: note,
+                ..move_declined()
+            },
+            &brand(),
+        ),
+    ] {
+        let email = email.expect("the email composes");
+
+        assert!(!email.html.contains("<script>"), "{}", email.html);
+        assert!(!email.html.contains("<i>"), "{}", email.html);
+        assert!(
+            email.html.contains("Note from &lt;i&gt;Al&lt;/i&gt;"),
+            "{}",
+            email.html
+        );
+        assert!(
+            email.text.contains("Note from <i>Al</i>: "),
+            "{}",
+            email.text
+        );
+        assert!(
+            email
+                .html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt;<br>See you then"),
+            "{}",
+            email.html
+        );
+        assert!(email.text.contains(NOTE), "{}", email.text);
+    }
 }
 
 #[test]

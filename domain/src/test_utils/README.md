@@ -12,6 +12,7 @@ items, which `domain/tests/` could not.
 | Module | Compiled when | Provides | For |
 |---|---|---|---|
 | `audit_event` | `domain`'s tests, or `test-sqlite` | `MemoryRecorder` (an audit `Recorder` that keeps events in memory) | tests of code that records audit events |
+| `coaching_session_move_request` | `domain`'s tests | `pending` (a pending move request of a session, with no notes) | tests that build a move request without a database |
 | `config` | `domain`'s tests | `composing` (a config that composes emails and has no provider), `composing_with` (that config plus extra flags) | tests that compose or enqueue an email |
 | `email_composition` | `domain`'s tests | `brand`, `parties`, a sample of each composed email, `every_email`, `copy` (an email's subject, preheader and text, for a snapshot), `bodies` | composed-email snapshots and layout tests, previews |
 | `email_outbox` | `domain`'s tests | `outgoing_email` (a rendered email told apart by its subject) | email outbox tests |

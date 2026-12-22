@@ -329,6 +329,7 @@ mod tests {
 
     use super::*;
     use crate::coaching_session_move_requests::Status;
+    use crate::test_utils::coaching_session_move_request::pending;
     use crate::test_utils::mock::{
         both_participants_are_members, coaching_relationship, exec_ok, session_in,
     };
@@ -344,22 +345,11 @@ mod tests {
             date: (now + TimeDelta::days(7)).naive_utc(),
             ..session_in(Id::new_v4(), relationship.id)
         };
-        let request = Model {
-            id: Id::new_v4(),
-            coaching_session_id: session.id,
-            requester_id: relationship.coachee_id,
-            requested_start: session.date + TimeDelta::hours(2),
-            session_start_at_request: session.date,
-            note: None,
-            status: Status::Pending,
-            answered_by_user_id: None,
-            answered_at: None,
-            answer_note: None,
-            requester_seen_at: None,
-            coach_notified_at: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-        };
+        let request = pending(
+            &session,
+            relationship.coachee_id,
+            session.date + TimeDelta::hours(2),
+        );
         let moved = coaching_sessions::Model {
             date: request.requested_start,
             ..session.clone()

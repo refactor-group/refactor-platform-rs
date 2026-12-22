@@ -18,13 +18,14 @@ use crate::{
     coaching_relationship_kind::{self, Kind, Seat},
     coaching_relationships,
     coaching_session_hydration::Hydrated,
-    coaching_session_series,
+    coaching_session_move_requests, coaching_session_series,
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
         action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction, EarlierSection},
         calendar_attachments, compose,
+        move_request::{MoveDeclined, MoveRequested},
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{
@@ -803,6 +804,46 @@ impl SessionCopy {
             duration,
             url,
             calendar: self.copy.calendar,
+        }
+    }
+
+    /// The move-requested email about `request`, opened at `url`, with both starts in the
+    /// recipient's zone.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the move request email writes call it")
+    )]
+    pub(crate) fn move_requested(
+        self,
+        request: &coaching_session_move_requests::Model,
+        url: String,
+    ) -> MoveRequested {
+        MoveRequested {
+            requested: self.copy.when(request.requested_start),
+            note: request.note.clone(),
+            parties: self.copy.parties,
+            when: self.when,
+            url,
+        }
+    }
+
+    /// The move-declined email about `request`, opened at `url`, with both starts in the
+    /// recipient's zone.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the move request email writes call it")
+    )]
+    pub(crate) fn move_declined(
+        self,
+        request: &coaching_session_move_requests::Model,
+        url: String,
+    ) -> MoveDeclined {
+        MoveDeclined {
+            requested: self.copy.when(request.requested_start),
+            answer_note: request.answer_note.clone(),
+            parties: self.copy.parties,
+            when: self.when,
+            url,
         }
     }
 

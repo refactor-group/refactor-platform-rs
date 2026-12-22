@@ -1,0 +1,17 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Move requested{% endblock %}
+
+{% block content -%}
+{{ email.parties.other.full_name }} asked to move your {{ email.parties.session_label }} to a new time.
+
+Now: {{ email.when.date }} at {{ email.when.time }}
+Requested: {{ email.requested.date }} at {{ email.requested.time }}
+{% if let Some(note) = email.note -%}
+Note from {{ email.parties.other.first_name }}: {{ note }}
+{% endif %}
+Review request:
+{{ email.url }}
+
+You can accept or decline from the session page. Nothing changes until you do.
+{%- endblock %}

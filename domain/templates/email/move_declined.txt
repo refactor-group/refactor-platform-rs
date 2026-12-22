@@ -1,0 +1,15 @@
+{% extends "email/base.txt" %}
+
+{% block title %}Move request declined{% endblock %}
+
+{% block content -%}
+{{ email.parties.other.full_name }} wasn't able to move your {{ email.parties.session_label }}, so it stays at its current time.
+
+When: {{ email.when.date }} at {{ email.when.time }}
+You requested: {{ email.requested.date }} at {{ email.requested.time }}
+{% if let Some(note) = email.answer_note -%}
+Note from {{ email.parties.other.first_name }}: {{ note }}
+{% endif %}
+Open session:
+{{ email.url }}
+{%- endblock %}

@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(feature = "mock")]
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::coaching_session_move_request::pending;
 #[cfg(feature = "mock")]
 use crate::test_utils::config::composing_with;
 use crate::test_utils::email_composition::brand;
@@ -2721,6 +2722,51 @@ fn a_reminder_shows_the_start_in_the_recipients_zone_across_a_dst_change() {
         at(9, 14),
         ("Monday, March 9, 2026".to_string(), "10:00 AM".to_string())
     );
+}
+
+/// Both move request emails name each start on its day in the recipient's zone: 23:00 UTC on
+/// a Saturday is Sunday morning in Tokyo.
+#[test]
+fn a_move_request_email_shows_both_starts_in_the_recipients_zone() {
+    let recipient = create_test_user_with("Jane", "Doe", "jane@example.com", "Asia/Tokyo");
+    let other = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
+    let session = coaching_sessions::Model {
+        date: at(2026, 3, 7, 23),
+        ..create_test_session()
+    };
+    let request = coaching_session_move_requests::Model {
+        note: Some("Could we meet later?".into()),
+        answer_note: Some("That week is full.".into()),
+        ..pending(&session, other.id, at(2026, 3, 9, 23))
+    };
+    let copy = || SessionCopy::of(action_copy(&recipient, &other), &session);
+
+    let requested = copy().move_requested(&request, String::new());
+    let declined = copy().move_declined(&request, String::new());
+
+    assert_eq!(
+        requested.subject(),
+        "Alex Smith asked to move your coaching session on Sun, Mar 8"
+    );
+    assert_eq!(
+        declined.subject(),
+        "Alex Smith kept your coaching session on Sun, Mar 8"
+    );
+    for (when, requested_start) in [
+        (&requested.when, &requested.requested),
+        (&declined.when, &declined.requested),
+    ] {
+        assert_eq!(
+            (when.date.as_str(), when.time.as_str()),
+            ("Sunday, March 8, 2026", "8:00 AM")
+        );
+        assert_eq!(
+            (requested_start.date.as_str(), requested_start.time.as_str()),
+            ("Tuesday, March 10, 2026", "8:00 AM")
+        );
+    }
+    assert_eq!(requested.note, request.note);
+    assert_eq!(declined.answer_note, request.answer_note);
 }
 
 // ───── colleague wording ─────

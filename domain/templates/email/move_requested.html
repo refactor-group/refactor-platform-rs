@@ -1,0 +1,19 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}{{ email.parties.other.first_name }} asked for {{ email.requested.date }} at {{ email.requested.time }}.{% endblock %}
+
+{% block title %}Move requested{% endblock %}
+
+{% block content -%}
+<p><strong>{{ email.parties.other.full_name }}</strong> asked to move your {{ email.parties.session_label }} to a new time.</p>
+{% call m::details() -%}
+{% call m::row("Now") %}{{ email.when.date }} at {{ email.when.time }}{% endcall %}
+{% call m::row("Requested") %}{{ email.requested.date }} at {{ email.requested.time }}{% endcall %}
+{% if let Some(note) = email.note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{%- endif %}
+{%- endcall %}
+{% call m::button(email.url, "Review request") %}{% endcall %}
+<p class="secondary">You can accept or decline from the session page. Nothing changes until you do.</p>
+{% endblock %}
