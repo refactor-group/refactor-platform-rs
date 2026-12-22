@@ -22,7 +22,7 @@ use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::{coaching_sessions, users, Id};
 
-pub use entity_api::coaching_session_move_request::{Model, MAX_NOTE_LEN};
+pub use entity_api::coaching_session_move_request::{find_for_readers, Model, MAX_NOTE_LEN};
 
 /// Records `permit`'s user asking to move `session` to `requested_start`, replacing their
 /// pending request on it, if any, which becomes `withdrawn`.
@@ -175,32 +175,6 @@ pub async fn mark_seen(
     move_request::mark_seen(&txn, request.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     Ok(())
-}
-
-/// The request `viewer_id` should see on each of `sessions`, by session id, in one query:
-/// what [`move_request::find_for_readers`] finds, less a pending request on a session that
-/// has started, which nobody can answer any more.
-pub async fn for_readers<'a>(
-    db: &impl ConnectionTrait,
-    sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
-    viewer_id: Id,
-) -> Result<HashMap<Id, Model>, Error> {
-    let now = Utc::now().naive_utc();
-    let sessions: HashMap<Id, &coaching_sessions::Model> = sessions
-        .into_iter()
-        .map(|session| (session.id, session))
-        .collect();
-    let session_ids: Vec<Id> = sessions.keys().copied().collect();
-    Ok(move_request::find_for_readers(db, &session_ids, viewer_id)
-        .await?
-        .into_iter()
-        .filter(|(session_id, request)| {
-            request.status != Status::Pending
-                || sessions
-                    .get(session_id)
-                    .is_some_and(|session| !session.has_started(now))
-        })
-        .collect())
 }
 
 /// Settles on `txn` the pending request of each of `moved`, a session id with its start

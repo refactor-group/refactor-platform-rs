@@ -7,7 +7,11 @@ use utoipa::ToSchema;
 
 use crate::Id;
 
-/// Where a move request stands.
+/// Where a move request stands: `pending`, waiting for the coach to answer; `accepted`, the
+/// session was moved to the requested start; `declined`, the coach kept the session where it
+/// was; `withdrawn`, the requester took it back or replaced it with a newer request; `lapsed`,
+/// it no longer applies because the session was moved elsewhere or its relationship changed
+/// kind, so nobody answered it.
 #[derive(
     Debug, Clone, Copy, Eq, PartialEq, EnumIter, Deserialize, Serialize, DeriveActiveEnum, ToSchema,
 )]

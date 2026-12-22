@@ -1,4 +1,5 @@
 pub(crate) mod goal;
+pub(crate) mod move_request;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use domain::meeting_provider::Provider;

@@ -175,21 +175,27 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     Ok(())
 }
 
-/// The request `viewer_id` should see on each of `session_ids`, by session id, in one query.
+/// The request `viewer_id` should see on each of `sessions`, by session id, in one query.
 ///
-/// A session's pending request, whoever made it; otherwise `viewer_id`'s own latest request on
-/// it when that was declined and they have not seen the answer. Sessions with neither are absent.
-pub async fn find_for_readers(
+/// A session's pending request, whoever made it, unless the session has started and nobody
+/// can answer it any more; otherwise `viewer_id`'s own latest request on it when that was
+/// declined and they have not seen the answer. Sessions with neither are absent.
+pub async fn find_for_readers<'a>(
     db: &impl ConnectionTrait,
-    session_ids: &[Id],
+    sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
     viewer_id: Id,
 ) -> Result<HashMap<Id, Model>, Error> {
-    if session_ids.is_empty() {
+    let now = Utc::now().naive_utc();
+    let started: HashMap<Id, bool> = sessions
+        .into_iter()
+        .map(|session| (session.id, session.has_started(now)))
+        .collect();
+    if started.is_empty() {
         return Ok(HashMap::new());
     }
 
     let rows = Entity::find()
-        .filter(Column::CoachingSessionId.is_in(session_ids.iter().copied()))
+        .filter(Column::CoachingSessionId.is_in(started.keys().copied()))
         .filter(
             Condition::any()
                 .add(Column::Status.eq(Status::Pending))
@@ -209,13 +215,14 @@ pub async fn find_for_readers(
     let unseen_declines = latest_own.into_values().filter(|request| {
         request.status == Status::Declined && request.requester_seen_at.is_none()
     });
-    let pending = rows
-        .into_iter()
-        .filter(|request| request.status == Status::Pending);
+    let answerable = rows.into_iter().filter(|request| {
+        request.status == Status::Pending
+            && started.get(&request.coaching_session_id) == Some(&false)
+    });
 
     // Pending comes last, so it wins over a decline on the same session.
     Ok(unseen_declines
-        .chain(pending)
+        .chain(answerable)
         .map(|request| (request.coaching_session_id, request))
         .collect())
 }

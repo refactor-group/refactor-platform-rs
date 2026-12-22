@@ -17,7 +17,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use domain::audit_event::DatabaseRecorder;
-use domain::{coaching_session as CoachingSessionApi, coaching_sessions, Id};
+use domain::coaching_session_move_request as MoveRequestApi;
+use domain::{
+    coaching_session as CoachingSessionApi, coaching_session_move_requests, coaching_sessions, Id,
+};
 use serde::Serialize;
 use service::config::ApiVersion;
 use utoipa::ToSchema;
@@ -31,13 +34,17 @@ pub(crate) struct SessionWithOrganization {
     session: coaching_sessions::Model,
     /// The organization that owns this session's coaching relationship.
     organization_id: Id,
+    /// The request to move this session that the caller should see; null if none. A
+    /// `pending` request shows to both participants until the session starts; a `declined`
+    /// one shows only to its requester, until they mark it seen.
+    move_request: Option<coaching_session_move_requests::Model>,
 }
 
 /// GET a Coaching Session by ID
 ///
 /// Returns the session with `organization_id`, the organization that owns its coaching
 /// relationship, so a caller can switch to that organization before reading anything
-/// scoped to it.
+/// scoped to it, and `move_request`, the request to move it that the caller should see.
 #[utoipa::path(
     get,
     path = "/coaching_sessions/{id}",
@@ -62,6 +69,7 @@ pub async fn read(
     CompareApiVersion(_v): CompareApiVersion,
     State(app_state): State<AppState>,
     CoachingSessionContextAccess(coaching_session, relationship): CoachingSessionContextAccess,
+    AuthenticatedUser(user): AuthenticatedUser,
 ) -> Result<impl IntoResponse, Error> {
     let session = CoachingSessionApi::ensure_hydrated(
         app_state.db_conn_ref(),
@@ -70,11 +78,16 @@ pub async fn read(
         coaching_session,
     )
     .await?;
+    let move_request =
+        MoveRequestApi::find_for_readers(app_state.db_conn_ref(), [&session], user.id)
+            .await?
+            .remove(&session.id);
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),
         SessionWithOrganization {
             session,
             organization_id: relationship.organization_id,
+            move_request,
         },
     )))
 }

@@ -187,8 +187,13 @@ async fn the_windows_sessions_come_back_in_the_list_endpoints_shape() {
     let db = logged_in(&user)
         // The window's one statement.
         .append_query_results(vec![vec![earlier.clone()]])
-        // View markers, first topic bodies, first goal titles.
-        .append_query_results::<coaching_sessions::Model, Vec<_>, _>(vec![vec![], vec![], vec![]])
+        // View markers, first topic bodies, first goal titles, move requests.
+        .append_query_results::<coaching_sessions::Model, Vec<_>, _>(vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
         .into_connection();
     let app = build_app(&Arc::new(db));
 
@@ -209,6 +214,7 @@ async fn the_windows_sessions_come_back_in_the_list_endpoints_shape() {
     assert!(only
         .get("viewer_last_viewed_at")
         .is_some_and(Value::is_null));
+    assert!(only.get("move_request").is_some_and(Value::is_null));
 }
 
 /// `include` reaches the query: `organization` without `relationship` is refused

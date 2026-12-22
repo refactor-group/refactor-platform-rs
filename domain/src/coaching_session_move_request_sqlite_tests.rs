@@ -9,10 +9,12 @@ use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, Value};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, Value,
+};
 use service::config::Config;
 
-use super::{accept, ask, decline, for_readers, mark_seen, withdraw};
+use super::{accept, ask, decline, mark_seen, withdraw};
 use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
 use crate::coaching_relationships::{MovePermit, SchedulingPermit};
 use crate::coaching_session::with_permit;
@@ -90,9 +92,20 @@ async fn create(
         .await
 }
 
-/// What `viewer_id` sees on `session_ids`: request id by session.
+/// What `viewer_id` sees on `session_ids`, each read as upcoming: request id by session.
 async fn seen_by(db: &DatabaseConnection, session_ids: &[Id], viewer_id: Id) -> BTreeMap<Id, Id> {
-    coaching_session_move_request::find_for_readers(db, session_ids, viewer_id)
+    let upcoming: Vec<coaching_sessions::Model> = coaching_sessions::Entity::find()
+        .filter(coaching_sessions::Column::Id.is_in(session_ids.iter().copied()))
+        .all(db)
+        .await
+        .expect("the sessions read")
+        .into_iter()
+        .map(|session| coaching_sessions::Model {
+            date: Utc::now().naive_utc() + TimeDelta::days(7),
+            ..session
+        })
+        .collect();
+    coaching_session_move_request::find_for_readers(db, &upcoming, viewer_id)
         .await
         .expect("the requests read")
         .into_iter()
@@ -1217,7 +1230,7 @@ async fn readers_do_not_see_a_pending_request_once_its_session_started() {
         let seen = |session: &coaching_sessions::Model| {
             let (db, session) = (&s.db, session.clone());
             async move {
-                for_readers(db, [&session], s.coachee)
+                coaching_session_move_request::find_for_readers(db, [&session], s.coachee)
                     .await
                     .expect("the requests read")
                     .into_keys()

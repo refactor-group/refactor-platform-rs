@@ -20,10 +20,10 @@ use entity::transcript_suggestion_target::Target;
 use entity::transcription::TranscriptionStatus;
 use entity::{
     actions, actions_users, coaching_relationships, coaching_session_images,
-    coaching_session_series, coaching_sessions, coaching_sessions_goals, goals, meeting_recording,
-    oauth_connections, organizations, transcript_analysis, transcript_participant,
-    transcript_segment, transcript_suggestion, transcription, user_role_changes, user_roles, users,
-    Id,
+    coaching_session_move_requests, coaching_session_series, coaching_sessions,
+    coaching_sessions_goals, goals, meeting_recording, oauth_connections, organizations,
+    transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
+    transcription, user_role_changes, user_roles, users, Id,
 };
 use entity_api::user::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -372,6 +372,19 @@ pub async fn make_colleagues(db: &DatabaseConnection, relationship: Id) {
     .update(db)
     .await
     .expect("the relationship becomes a colleague one");
+}
+
+/// Makes move request `request_id` ask for `start`, which a request can't be made for once
+/// that has passed.
+pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+    coaching_session_move_requests::ActiveModel {
+        id: Set(request_id),
+        requested_start: Set(start),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the requested start is set");
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.

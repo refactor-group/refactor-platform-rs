@@ -9,7 +9,8 @@ use entity::coaching_relationship_kind::{Kind, Seat};
 use entity::{
     actions, agreements, coaching_relationships,
     coaching_relationships::Visibility,
-    coaching_session_reminders, coaching_session_topics, coaching_session_views,
+    coaching_session_move_requests, coaching_session_reminders, coaching_session_topics,
+    coaching_session_views,
     coaching_sessions::{self, ActiveModel, Column, Entity, Model, Relation},
     goals,
     meeting_provider::Provider,
@@ -1178,8 +1179,8 @@ pub async fn find_counts_by_month_for_user(
 
 /// A coaching session with the related resources the request asked for.
 ///
-/// The session's own fields sit at the top level. `viewer_last_viewed_at` and
-/// `display_title` are always present (null when empty). The rest appear only when
+/// The session's own fields sit at the top level. `viewer_last_viewed_at`,
+/// `display_title` and `move_request` are always present (null when empty). The rest appear only when
 /// requested via `include`: `relationship` adds `relationship` and its two
 /// `participants`; `organization` adds `organization`; `goal` adds `goals`;
 /// `agreements` adds `agreement`; `topics` adds `topics`; `series` adds `series`.
@@ -1193,6 +1194,7 @@ pub async fn find_counts_by_month_for_user(
 ///   "title": null,
 ///   "viewer_last_viewed_at": null,
 ///   "display_title": "Quarterly review",
+///   "move_request": null,
 ///   "relationship": { "id": "aa26cf35-e07a-4e9b-9ef6-efa5724eaef2", "...": "..." },
 ///   "participants": [
 ///     { "id": "fa81f04e-fb59-4524-a4e2-ee1addb12d24", "role": "coach", "...": "..." },
@@ -1222,6 +1224,10 @@ pub struct EnrichedSession {
     pub viewer_last_viewed_at: Option<DateTimeWithTimeZone>,
     /// The session's title, else its first topic, else its first goal's title; null if none.
     pub display_title: Option<String>,
+    /// The request to move this session that the requesting user should see; null if none.
+    /// A `pending` request shows to both participants until the session starts; a `declined`
+    /// one shows only to its requester, until they mark it seen.
+    pub move_request: Option<coaching_session_move_requests::Model>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<coaching_session_topics::Model>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1527,8 +1533,8 @@ fn ids_of(side: Select<Entity>) -> SelectStatement {
 
 const SIDE: &str = "side";
 
-/// Adds view markers, display titles and the requested related data to `sessions`,
-/// keeping their order. `viewer_id` is whose view markers to load.
+/// Adds view markers, display titles, move requests and the requested related data to
+/// `sessions`, keeping their order. `viewer_id` is whose view markers and requests to load.
 async fn enrich(
     db: &impl ConnectionTrait,
     sessions: Vec<Model>,
@@ -1549,10 +1555,22 @@ async fn enrich(
     let display_titles =
         super::coaching_session_display_title::batch_load_display_titles(db, &sessions).await?;
 
+    // Like the view markers, so `move_request` is present on every response.
+    let mut move_requests =
+        crate::coaching_session_move_request::find_for_readers(db, &sessions, viewer_id).await?;
+
     Ok(sessions
         .into_iter()
         .map(|session| {
-            assemble_enriched_session(session, &related_data, includes, &views, &display_titles)
+            let move_request = move_requests.remove(&session.id);
+            assemble_enriched_session(
+                session,
+                &related_data,
+                includes,
+                &views,
+                &display_titles,
+                move_request,
+            )
         })
         .collect())
 }
@@ -1854,6 +1872,7 @@ fn assemble_enriched_session(
     includes: IncludeOptions,
     views: &HashMap<Id, DateTimeWithTimeZone>,
     display_titles: &HashMap<Id, Option<String>>,
+    move_request: Option<coaching_session_move_requests::Model>,
 ) -> EnrichedSession {
     let relationship = related
         .relationships
@@ -1911,6 +1930,7 @@ fn assemble_enriched_session(
         agreement,
         viewer_last_viewed_at,
         display_title,
+        move_request,
         topics,
         series,
     }
@@ -2942,6 +2962,69 @@ mod tests {
         ])
     }
 
+    /// The list read loads move requests in one statement however many sessions it lists, and
+    /// puts each on its own session.
+    #[tokio::test]
+    async fn move_requests_load_in_one_statement_for_any_number_of_sessions() -> Result<(), Error> {
+        let now = chrono::Utc::now();
+        let viewer_id = Id::new_v4();
+        let session = || series_session(None, (now + chrono::TimeDelta::days(3)).naive_utc());
+
+        for count in [1, 3] {
+            let sessions: Vec<Model> = std::iter::repeat_with(session).take(count).collect();
+            let pending = coaching_session_move_requests::Model {
+                id: Id::new_v4(),
+                coaching_session_id: sessions[0].id,
+                requester_id: viewer_id,
+                requested_start: sessions[0].date + chrono::TimeDelta::hours(2),
+                note: None,
+                status: coaching_session_move_requests::Status::Pending,
+                answered_by_user_id: None,
+                answered_at: None,
+                requester_seen_at: None,
+                created_at: now.into(),
+                updated_at: now.into(),
+            };
+            let db = MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![sessions.clone()])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
+                .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
+                .append_query_results(vec![Vec::<goals::Model>::new()])
+                .append_query_results(vec![vec![pending.clone()]])
+                .into_connection();
+
+            let results = find_by_user_with_includes(
+                &db,
+                &viewer(viewer_id),
+                SessionQueryOptions::default(),
+                IncludeOptions::default(),
+            )
+            .await?;
+
+            let shown: Vec<Option<Id>> = results
+                .iter()
+                .map(|result| result.move_request.as_ref().map(|request| request.id))
+                .collect();
+            let expected: Vec<Option<Id>> = std::iter::once(Some(pending.id))
+                .chain(std::iter::repeat_n(None, count - 1))
+                .collect();
+            assert_eq!(shown, expected, "{count} sessions");
+            let reads = db
+                .into_transaction_log()
+                .iter()
+                .flat_map(|txn| txn.statements().to_vec())
+                .filter(|statement| {
+                    statement
+                        .sql
+                        .contains(r#"FROM "refactor_platform"."coaching_session_move_requests""#)
+                })
+                .count();
+            assert_eq!(reads, 1, "{count} sessions");
+        }
+
+        Ok(())
+    }
+
     #[tokio::test]
     async fn m5_05_included_relationships_carry_membership_in_one_statement() -> Result<(), Error> {
         let now = chrono::Utc::now();
@@ -3058,6 +3141,7 @@ mod tests {
             .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results = find_by_user_with_includes(
@@ -3123,6 +3207,7 @@ mod tests {
             .append_query_results(vec![vec![view.clone()]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results = find_by_user_with_includes(
@@ -3142,6 +3227,7 @@ mod tests {
             .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results_empty = find_by_user_with_includes(
@@ -3190,6 +3276,7 @@ mod tests {
             .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results = find_by_user_with_includes(
@@ -3241,6 +3328,7 @@ mod tests {
             .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results = find_by_user_with_includes(
@@ -3507,7 +3595,7 @@ mod tests {
         let views = HashMap::new();
         let display_titles = HashMap::new();
         let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles);
+            assemble_enriched_session(session, &related, includes, &views, &display_titles, None);
 
         // Must be Some(empty vec), not None — otherwise the frontend
         // can't distinguish "no goals" from "data not loaded yet".
@@ -3542,7 +3630,7 @@ mod tests {
         let views = HashMap::new();
         let display_titles = HashMap::new();
         let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles);
+            assemble_enriched_session(session, &related, includes, &views, &display_titles, None);
 
         assert!(enriched.goals.is_none());
     }
@@ -3804,6 +3892,7 @@ mod tests {
             ])]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let includes = IncludeOptions {
@@ -3828,8 +3917,9 @@ mod tests {
             assert_eq!(series.last_session_date, last);
         }
         assert!(results[2].series.is_none());
-        // Exactly one series query: sessions, views, series, then display-title topics and goals.
-        assert_eq!(db.into_transaction_log().len(), 5);
+        // Exactly one series query: sessions, views, series, display-title topics and goals,
+        // then move requests.
+        assert_eq!(db.into_transaction_log().len(), 6);
 
         Ok(())
     }
@@ -3845,6 +3935,7 @@ mod tests {
             .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
             .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
             .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
             .into_connection();
 
         let results = find_by_user_with_includes(
@@ -3856,7 +3947,7 @@ mod tests {
         .await?;
 
         assert!(results.iter().all(|r| r.series.is_none()));
-        assert_eq!(db.into_transaction_log().len(), 4);
+        assert_eq!(db.into_transaction_log().len(), 5);
 
         Ok(())
     }
@@ -3880,6 +3971,7 @@ mod tests {
                 includes,
                 &HashMap::new(),
                 &HashMap::new(),
+                None,
             ))
             .unwrap()
         };

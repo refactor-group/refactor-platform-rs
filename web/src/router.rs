@@ -67,6 +67,11 @@ use utoipa_rapidoc::RapiDoc;
             coaching_session::meeting_recording_controller::create,
             coaching_session::meeting_recording_controller::read,
             coaching_session::meeting_recording_controller::delete,
+            coaching_session::move_request_controller::create,
+            coaching_session::move_request_controller::withdraw,
+            coaching_session::move_request_controller::accept,
+            coaching_session::move_request_controller::decline,
+            coaching_session::move_request_controller::seen,
             coaching_session::image_controller::create,
             coaching_session::image_controller::read,
             coaching_session::image_controller::delete,
@@ -162,6 +167,7 @@ use utoipa_rapidoc::RapiDoc;
                 crate::controller::action_controller::ReviewRequest,
                 crate::controller::coaching_session::meeting_recording_controller::StartRecordingParams,
                 crate::controller::coaching_session_controller::SessionWithOrganization,
+                crate::params::coaching_session::move_request::AskParams,
                 crate::controller::coaching_session_series_controller::SeriesWithSessions,
                 crate::controller::coaching_session::topic_controller::CreateParams,
                 crate::controller::coaching_session::topic_controller::UpdateParams,
@@ -213,6 +219,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::coaching_session::EnrichedSession,
                 domain::coaching_session::SessionWithDisplayTitle,
                 domain::coaching_session_images::Model,
+                domain::coaching_session_move_requests::Model,
+                domain::coaching_session_move_requests::Status,
                 domain::coaching_session_topics::Model,
                 domain::coaching_session_view::MarkViewed,
                 domain::coaching_sessions::Model,
@@ -322,6 +330,7 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(coaching_session_goal_routes(app_state.clone()))
         .merge(coaching_session_meeting_recording_routes(app_state.clone()))
         .merge(coaching_session_image_routes(app_state.clone()))
+        .merge(coaching_session_move_request_routes(app_state.clone()))
         .merge(coaching_session_topic_routes(app_state.clone()))
         .merge(coaching_session_transcript_suggestion_routes(
             app_state.clone(),
@@ -835,6 +844,32 @@ fn coaching_session_meeting_recording_routes(app_state: AppState) -> Router {
             get(coaching_session::meeting_recording_controller::read)
                 .post(coaching_session::meeting_recording_controller::create)
                 .delete(coaching_session::meeting_recording_controller::delete),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn coaching_session_move_request_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/coaching_sessions/{coaching_session_id}/move_requests",
+            post(coaching_session::move_request_controller::create),
+        )
+        .route(
+            "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/withdraw",
+            post(coaching_session::move_request_controller::withdraw),
+        )
+        .route(
+            "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/accept",
+            post(coaching_session::move_request_controller::accept),
+        )
+        .route(
+            "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/decline",
+            post(coaching_session::move_request_controller::decline),
+        )
+        .route(
+            "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/seen",
+            post(coaching_session::move_request_controller::seen),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)

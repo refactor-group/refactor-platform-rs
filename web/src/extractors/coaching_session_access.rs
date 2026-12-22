@@ -16,7 +16,7 @@ use crate::{
     AppState,
 };
 use domain::{
-    coaching_relationships::{self, SchedulingPermit},
+    coaching_relationships::{self, MovePermit, SchedulingPermit},
     coaching_sessions, users,
 };
 use log::*;
@@ -49,6 +49,11 @@ pub(crate) struct CoachingSessionSchedulingAccess(
     pub coaching_sessions::Model,
     pub SchedulingPermit,
 );
+
+/// For routes where a participant who can't schedule asks to move a session: loads the session
+/// named in the path and issues the caller a move permit for its relationship. 404 when the
+/// session doesn't exist, 403 when the caller may not ask, including one who may schedule.
+pub(crate) struct CoachingSessionMoveAccess(pub coaching_sessions::Model, pub MovePermit);
 
 #[derive(Deserialize)]
 struct SessionQueryParams {
@@ -89,25 +94,33 @@ where
     type Rejection = RejectionType;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let state = AppState::from_ref(state);
-        let (user, coaching_session_id) = caller_and_path_session(parts, &state).await?;
-        let (session, relationship) = find_session(&state, &user, coaching_session_id).await?;
-        let operation = format!("{} {}", parts.method, parts.uri.path());
-        let relationship_id = relationship.id;
-
-        let Some(permit) = SchedulingPermit::verify(relationship, &user) else {
-            warn!(
-                "{operation} auth denied (not permitted to schedule): coaching_session_id={} relationship_id={relationship_id} user_id={}",
-                session.id, user.id
-            );
-            return Err(forbidden());
-        };
-
-        debug!(
-            "{operation} auth passed: coaching_session_id={} relationship_id={relationship_id} user_id={}",
-            session.id, user.id
-        );
+        let (session, permit) = permitted(
+            parts,
+            &AppState::from_ref(state),
+            SchedulingPermit::verify,
+            "not permitted to schedule",
+        )
+        .await?;
         Ok(CoachingSessionSchedulingAccess(session, permit))
+    }
+}
+
+impl<S> FromRequestParts<S> for CoachingSessionMoveAccess
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = RejectionType;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (session, permit) = permitted(
+            parts,
+            &AppState::from_ref(state),
+            MovePermit::verify,
+            "not permitted to ask to move",
+        )
+        .await?;
+        Ok(CoachingSessionMoveAccess(session, permit))
     }
 }
 
@@ -130,6 +143,34 @@ where
             authorize_session(&state, &user, params.coaching_session_id).await?;
         Ok(CoachingSessionQueryAccess(session, relationship))
     }
+}
+
+/// Loads the session named in the path and issues the caller the permit `verify` grants for
+/// its relationship; 403, logged as `denied`, when it grants none.
+async fn permitted<P>(
+    parts: &mut Parts,
+    state: &AppState,
+    verify: fn(coaching_relationships::Model, &users::Model) -> Option<P>,
+    denied: &str,
+) -> Result<(coaching_sessions::Model, P), RejectionType> {
+    let (user, coaching_session_id) = caller_and_path_session(parts, state).await?;
+    let (session, relationship) = find_session(state, &user, coaching_session_id).await?;
+    let operation = format!("{} {}", parts.method, parts.uri.path());
+    let relationship_id = relationship.id;
+
+    let Some(permit) = verify(relationship, &user) else {
+        warn!(
+            "{operation} auth denied ({denied}): coaching_session_id={} relationship_id={relationship_id} user_id={}",
+            session.id, user.id
+        );
+        return Err(forbidden());
+    };
+
+    debug!(
+        "{operation} auth passed: coaching_session_id={} relationship_id={relationship_id} user_id={}",
+        session.id, user.id
+    );
+    Ok((session, permit))
 }
 
 /// Loads the session named in the path with its relationship, and admits the caller only if

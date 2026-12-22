@@ -2,11 +2,10 @@
 //! through the production routes against a real database.
 
 use axum::http::{Method, StatusCode};
-use domain::test_utils::sqlite::fixture::seed_content_free_session;
 use domain::test_utils::sqlite::{within_time_limit, Caller};
 use domain::Id;
 
-use crate::test_utils::sqlite::TestApp;
+use crate::test_utils::sqlite::{cancelled_session, TestApp};
 
 /// The status of the coach's batch read of `ids`.
 async fn coach_batch_status(app: &mut TestApp, ids: [Id; 2]) -> StatusCode {
@@ -48,16 +47,7 @@ async fn a_cancelled_session_answers_its_410_in_the_batch_order() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let (s1, s2) = (app.fixture.s1, app.fixture.s2);
-        let cancelled = seed_content_free_session(app.db(), app.fixture.r1).await;
-        let deleted = app
-            .send(
-                Caller::Coach,
-                Method::DELETE,
-                &format!("/coaching_sessions/{cancelled}"),
-                None,
-            )
-            .await;
-        assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+        let cancelled = cancelled_session(&mut app).await;
 
         assert_eq!(
             coach_batch_status(&mut app, [s1, cancelled]).await,

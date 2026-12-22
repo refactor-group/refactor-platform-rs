@@ -27,8 +27,8 @@ use domain::gateway::object_storage::{self, ObjectStore};
 use domain::jobs::coaching_session_pending_reschedule::Sweep;
 use domain::jobs::{Context as JobContext, Job};
 use domain::test_utils::sqlite::fixture::{
-    remove_roles, seed_goal, seed_relationship_with_actions, IMG1_BYTES, IMG1_CONTENT_TYPE,
-    PASSWORD,
+    remove_roles, seed_content_free_session, seed_goal, seed_relationship_with_actions, IMG1_BYTES,
+    IMG1_CONTENT_TYPE, PASSWORD,
 };
 use domain::test_utils::sqlite::read_back::{relationship_sessions, take_outbox_addressees};
 use domain::test_utils::sqlite::{
@@ -315,6 +315,15 @@ pub(crate) fn field_names(value: &Value) -> BTreeSet<&str> {
         .keys()
         .map(String::as_str)
         .collect()
+}
+
+/// Cancels a content-free session of R1 as its coach; returns its id.
+pub(crate) async fn cancelled_session(app: &mut TestApp) -> Id {
+    let id = seed_content_free_session(app.db(), app.fixture.r1).await;
+    let path = format!("/coaching_sessions/{id}");
+    let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    id
 }
 
 /// Records `activities` straight to the table, as a flush would.
