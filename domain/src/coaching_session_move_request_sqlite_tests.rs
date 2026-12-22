@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, DurationRound, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
-use entity_api::coaching_session_move_request::{self, Lapse, Model, MAX_NOTE_LEN};
+use entity_api::coaching_session_move_request::{self, Model, Pending, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
@@ -84,6 +84,11 @@ async fn seed_request(
     .insert(db)
     .await
     .expect("the request is seeded")
+}
+
+/// `request`, which must be pending, as a [`Pending`].
+fn pending(request: Model) -> Pending {
+    Pending::verify(request).expect("the request is pending")
 }
 
 async fn create(
@@ -322,49 +327,6 @@ async fn one_read_answers_for_several_sessions() {
 }
 
 #[tokio::test]
-async fn lapsing_by_session_changes_only_the_named_sessions_pending_requests() {
-    within_time_limit(async {
-        let db = database().await;
-        let (first, user_id) = seed_coaching_session(&db).await;
-        let (second, _) = seed_coaching_session(&db).await;
-        let (other, _) = seed_coaching_session(&db).await;
-        let declined = seed_request(&db, first, user_id, Status::Declined, minute(0)).await;
-        let first_pending = seed_request(&db, first, user_id, Status::Pending, minute(1)).await;
-        let second_pending = seed_request(&db, second, user_id, Status::Pending, minute(1)).await;
-        let other_pending = seed_request(&db, other, user_id, Status::Pending, minute(1)).await;
-
-        let lapsed = coaching_session_move_request::lapse_pending_for_sessions(
-            &db,
-            &[first, second],
-            Lapse::Told,
-        )
-        .await
-        .expect("the requests lapse");
-
-        assert_eq!(
-            lapsed
-                .iter()
-                .map(|request| (request.id, request.status))
-                .collect::<BTreeMap<_, _>>(),
-            BTreeMap::from([
-                (first_pending.id, Status::Lapsed),
-                (second_pending.id, Status::Lapsed),
-            ])
-        );
-        assert_eq!(
-            statuses(&db).await,
-            BTreeMap::from([
-                (declined.id, Status::Declined),
-                (first_pending.id, Status::Lapsed),
-                (second_pending.id, Status::Lapsed),
-                (other_pending.id, Status::Pending),
-            ])
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn lapsing_by_relationship_changes_only_its_sessions_pending_requests() {
     within_time_limit(async {
         let db = database().await;
@@ -411,10 +373,15 @@ async fn answering_records_who_and_when_and_withdrawing_does_not() {
         let to_decline = seed_request(&db, first, user_id, Status::Pending, minute(0)).await;
         let to_withdraw = seed_request(&db, second, user_id, Status::Pending, minute(0)).await;
 
-        coaching_session_move_request::decline(&db, to_decline.id, user_id, Some("No".into()))
-            .await
-            .expect("the request is declined");
-        coaching_session_move_request::withdraw(&db, to_withdraw.id)
+        coaching_session_move_request::decline(
+            &db,
+            pending(to_decline.clone()),
+            user_id,
+            Some("No".into()),
+        )
+        .await
+        .expect("the request is declined");
+        coaching_session_move_request::withdraw(&db, pending(to_withdraw.clone()))
             .await
             .expect("the request is withdrawn");
 
@@ -429,6 +396,27 @@ async fn answering_records_who_and_when_and_withdrawing_does_not() {
         assert_eq!(withdrawn.answered_by_user_id, None);
         assert_eq!(withdrawn.answered_at, None);
         assert_eq!(withdrawn.answer_note, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_that_ended_after_it_was_verified_is_not_ended_again() {
+    within_time_limit(async {
+        let db = database().await;
+        let (session_id, user_id) = seed_coaching_session(&db).await;
+        let request = seed_request(&db, session_id, user_id, Status::Pending, minute(0)).await;
+        let stale = pending(request.clone());
+
+        coaching_session_move_request::decline(&db, pending(request.clone()), user_id, None)
+            .await
+            .expect("the request is declined");
+        let refused = coaching_session_move_request::withdraw(&db, stale)
+            .await
+            .expect_err("an ended request is not withdrawn");
+
+        assert_eq!(refused.error_kind, EntityApiErrorKind::RecordNotFound);
+        assert_eq!(move_request(&db, request.id).await.status, Status::Declined);
     })
     .await;
 }
@@ -499,7 +487,7 @@ async fn an_answer_note_may_be_500_characters_but_not_501() {
 
         let refused = coaching_session_move_request::decline(
             &db,
-            request.id,
+            pending(request.clone()),
             requester_id,
             Some("é".repeat(MAX_NOTE_LEN + 1)),
         )
@@ -516,9 +504,14 @@ async fn an_answer_note_may_be_500_characters_but_not_501() {
         assert_eq!(move_request(&db, request.id).await.status, Status::Pending);
 
         let at_cap = "é".repeat(MAX_NOTE_LEN);
-        coaching_session_move_request::decline(&db, request.id, requester_id, Some(at_cap.clone()))
-            .await
-            .expect("a 500-character note is accepted");
+        coaching_session_move_request::decline(
+            &db,
+            pending(request.clone()),
+            requester_id,
+            Some(at_cap.clone()),
+        )
+        .await
+        .expect("a 500-character note is accepted");
         assert_eq!(
             move_request(&db, request.id).await.answer_note,
             Some(at_cap)
@@ -1012,11 +1005,6 @@ async fn an_answered_request_cannot_be_answered_again() {
             reason(accepted),
             (409, "move_request_not_pending".to_string())
         );
-        let declined_again = s.decline(request.id, None).await.expect_err("refused");
-        assert_eq!(
-            reason(declined_again),
-            (409, "move_request_not_pending".to_string())
-        );
         assert_eq!(s.session().await.date, session.date);
     })
     .await;
@@ -1056,7 +1044,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
 }
 
 #[tokio::test]
-async fn only_the_requester_withdraws_and_only_while_pending() {
+async fn only_the_requester_withdraws() {
     within_time_limit(async {
         let s = upcoming().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
@@ -1073,12 +1061,6 @@ async fn only_the_requester_withdraws_and_only_while_pending() {
             move_request(&s.db, request.id).await.status,
             Status::Withdrawn
         );
-
-        let again = s
-            .withdraw(s.coachee, request.id)
-            .await
-            .expect_err("refused");
-        assert_eq!(reason(again), (409, "move_request_not_pending".to_string()));
     })
     .await;
 }

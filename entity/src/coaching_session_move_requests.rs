@@ -2,6 +2,7 @@
 //! One row per request to move a session to a new start time.
 
 use std::fmt;
+use std::ops::Deref;
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,29 @@ impl Status {
     /// The endings a requester may be told of until they mark them seen; see
     /// [`Model::tells_requester`].
     pub const TOLD_TO_REQUESTER: [Self; 3] = [Self::Accepted, Self::Declined, Self::Lapsed];
+}
+
+/// A request that was pending when read. Only [`Pending::verify`] makes one; the writes that
+/// end a request take one by value, so each check ends at most one request.
+#[derive(Debug)]
+pub struct Pending(Model);
+
+impl Pending {
+    /// `request` as pending, or the status it ended with.
+    pub fn verify(request: Model) -> Result<Self, Status> {
+        match request.status {
+            Status::Pending => Ok(Self(request)),
+            ended => Err(ended),
+        }
+    }
+}
+
+impl Deref for Pending {
+    type Target = Model;
+
+    fn deref(&self) -> &Model {
+        &self.0
+    }
 }
 
 #[sea_orm::model]
@@ -162,6 +186,7 @@ impl ActiveModelBehavior for ActiveModel {}
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
+    use sea_orm::Iterable;
 
     use super::*;
 
@@ -181,6 +206,22 @@ mod tests {
             requester_seen_at: None,
             created_at: now.into(),
             updated_at: now.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_pending_request_verifies_as_pending() {
+        for status in Status::iter() {
+            let request = Model {
+                status,
+                ..request(None, None)
+            };
+            let verified = Pending::verify(request).map(|request| request.status);
+            let expected = match status {
+                Status::Pending => Ok(Status::Pending),
+                ended => Err(ended),
+            };
+            assert_eq!(verified, expected, "{status:?}");
         }
     }
 

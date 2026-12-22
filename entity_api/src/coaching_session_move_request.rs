@@ -17,7 +17,7 @@ use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Status}
 use crate::error::{check_text_length, not_found, Error};
 use crate::{coaching_sessions, Id};
 
-pub use crate::coaching_session_move_requests::Model;
+pub use crate::coaching_session_move_requests::{Model, Pending};
 
 /// Longest note on a request or its decline, in characters. Mirrors the `VARCHAR(500)` bound.
 pub const MAX_NOTE_LEN: usize = 500;
@@ -71,7 +71,7 @@ pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<
 pub async fn find_pending_for_update(
     db: &impl ConnectionTrait,
     session_ids: &[Id],
-) -> Result<Vec<Model>, Error> {
+) -> Result<Vec<Pending>, Error> {
     if session_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -80,18 +80,21 @@ pub async fn find_pending_for_update(
         .filter(Column::Status.eq(Status::Pending))
         .lock_exclusive()
         .all(db)
-        .await?)
+        .await?
+        .into_iter()
+        .filter_map(|request| Pending::verify(request).ok())
+        .collect())
 }
 
-/// Marks request `id` `withdrawn`.
+/// Marks `request` `withdrawn`.
 ///
 /// # Errors
 ///
-/// `RecordNotFound` when the request no longer exists.
-pub async fn withdraw(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
+/// `RecordNotFound` when the request no longer exists or is no longer pending.
+pub async fn withdraw(db: &impl ConnectionTrait, request: Pending) -> Result<Model, Error> {
     write(
         db,
-        id,
+        request,
         ActiveModel {
             status: Set(Status::Withdrawn),
             ..Default::default()
@@ -100,29 +103,29 @@ pub async fn withdraw(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error>
     .await
 }
 
-/// Marks request `id` `accepted` by `answered_by`, now.
+/// Marks `request` `accepted` by `answered_by`, now.
 ///
 /// # Errors
 ///
-/// `RecordNotFound` when the request no longer exists.
+/// `RecordNotFound` when the request no longer exists or is no longer pending.
 pub async fn accept(
     db: &impl ConnectionTrait,
-    id: Id,
+    request: Pending,
     answered_by: Option<Id>,
 ) -> Result<Model, Error> {
-    write(db, id, answered(Status::Accepted, answered_by)).await
+    write(db, request, answered(Status::Accepted, answered_by)).await
 }
 
-/// Marks request `id` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
+/// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
 /// null.
 ///
 /// # Errors
 ///
 /// `TextTooLong` when `note` is over `MAX_NOTE_LEN` characters; `RecordNotFound` when the
-/// request no longer exists.
+/// request no longer exists or is no longer pending.
 pub async fn decline(
     db: &impl ConnectionTrait,
-    id: Id,
+    request: Pending,
     answered_by: Id,
     note: Option<String>,
 ) -> Result<Model, Error> {
@@ -131,7 +134,7 @@ pub async fn decline(
         answer_note: Set(answer_note),
         ..answered(Status::Declined, Some(answered_by))
     };
-    write(db, id, changes).await
+    write(db, request, changes).await
 }
 
 /// The changes that answer a request with `status` by `answered_by`, now.
@@ -144,19 +147,40 @@ fn answered(status: Status, answered_by: Option<Id>) -> ActiveModel {
     }
 }
 
-/// Writes `changes` to request `id`, stamping `updated_at`, and returns the row.
-async fn write(db: &impl ConnectionTrait, id: Id, changes: ActiveModel) -> Result<Model, Error> {
-    Entity::update_many()
-        .set(ActiveModel {
-            updated_at: Set(Utc::now().into()),
-            ..changes
-        })
-        .filter(Column::Id.eq(id))
-        .exec_with_returning(db)
+/// Writes `changes` to `request` and returns the row.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists or is no longer pending.
+async fn write(
+    db: &impl ConnectionTrait,
+    request: Pending,
+    changes: ActiveModel,
+) -> Result<Model, Error> {
+    end_pending(db, Column::Id.eq(request.id), changes)
         .await?
         .into_iter()
         .next()
         .ok_or_else(not_found)
+}
+
+/// Writes `changes` to the requests `which` selects that are still pending, in one write,
+/// stamping `updated_at`, and returns the rows it changed. Every write that ends a request goes
+/// through here, so none ends a request that has already ended.
+async fn end_pending(
+    db: &impl ConnectionTrait,
+    which: SimpleExpr,
+    changes: ActiveModel,
+) -> Result<Vec<Model>, Error> {
+    Ok(Entity::update_many()
+        .set(ActiveModel {
+            updated_at: Set(Utc::now().into()),
+            ..changes
+        })
+        .filter(Column::Status.eq(Status::Pending))
+        .filter(which)
+        .exec_with_returning(db)
+        .await?)
 }
 
 /// `note` as stored: null when blank, otherwise as sent.
@@ -181,18 +205,18 @@ pub enum Lapse {
     Silent,
 }
 
-/// Lapses the pending requests of `session_ids` as `lapse` says and returns the rows it changed.
-pub async fn lapse_pending_for_sessions(
+/// Lapses `requests` as `lapse` says and returns the rows it changed.
+pub async fn lapse(
     db: &impl ConnectionTrait,
-    session_ids: &[Id],
+    requests: Vec<Pending>,
     lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
-    if session_ids.is_empty() {
+    if requests.is_empty() {
         return Ok(Vec::new());
     }
     lapse_pending(
         db,
-        Column::CoachingSessionId.is_in(session_ids.iter().copied()),
+        Column::Id.is_in(requests.iter().map(|request| request.id)),
         lapse,
     )
     .await
@@ -217,25 +241,18 @@ pub async fn lapse_pending_for_relationship(
     .await
 }
 
-/// Lapses the pending requests whose session `sessions` selects, in one write, marking them
-/// seen now when `lapse` is silent.
+/// Lapses the pending requests `which` selects, marking them seen now when `lapse` is silent.
 async fn lapse_pending(
     db: &impl ConnectionTrait,
-    sessions: SimpleExpr,
+    which: SimpleExpr,
     lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
-    let now: DateTimeWithTimeZone = Utc::now().into();
-    Ok(Entity::update_many()
-        .set(ActiveModel {
-            status: Set(Status::Lapsed),
-            requester_seen_at: Set((lapse == Lapse::Silent).then_some(now)),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .filter(Column::Status.eq(Status::Pending))
-        .filter(sessions)
-        .exec_with_returning(db)
-        .await?)
+    let changes = ActiveModel {
+        status: Set(Status::Lapsed),
+        requester_seen_at: Set((lapse == Lapse::Silent).then_some(Utc::now().into())),
+        ..Default::default()
+    };
+    end_pending(db, which, changes).await
 }
 
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes

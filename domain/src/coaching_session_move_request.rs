@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use entity_api::coaching_session_move_request::{self as move_request, Lapse};
+use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate, user};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 
@@ -17,7 +17,6 @@ use crate::coaching_relationship::{ensure_permits, participant_not_a_member};
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{MovePermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
-use crate::coaching_session_move_requests::Status;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::{coaching_sessions, users, Id};
@@ -64,7 +63,7 @@ pub async fn ask(
     let coach = user::find_by_id_without_roles(&txn, coach_id).await?;
     ensure_outside_notice(&locked, coach.reschedule_notice_hours, now)?;
     for replaced in move_request::find_pending_for_update(&txn, &[locked.id]).await? {
-        move_request::withdraw(&txn, replaced.id).await?;
+        move_request::withdraw(&txn, replaced).await?;
     }
     let request = move_request::create(&txn, &locked, requester.id, requested_start, note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
@@ -88,10 +87,10 @@ pub async fn withdraw(
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     ensure_requester(&request, caller)?;
-    ensure_open(&locked, &request, Utc::now().naive_utc())?;
+    let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let relationship =
         coaching_relationship::find_by_id(&txn, locked.coaching_relationship_id).await?;
-    let withdrawn = move_request::withdraw(&txn, request.id).await?;
+    let withdrawn = move_request::withdraw(&txn, request).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, &relationship, &locked).await;
     Ok(withdrawn)
@@ -116,8 +115,9 @@ pub async fn accept(
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let now = Utc::now().naive_utc();
-    ensure_open(&locked, &request, now)?;
+    let request = ensure_open(&locked, request, now)?;
     ensure_requested_time_ahead(&request, now)?;
+    // The move itself accepts the request, through `settle_on_move`.
     let moved = update_locked(
         &txn,
         locked,
@@ -148,8 +148,8 @@ pub async fn decline(
     ensure_permits(permit, session.coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
-    ensure_open(&locked, &request, Utc::now().naive_utc())?;
-    let declined = move_request::decline(&txn, request.id, permit.user_id(), note).await?;
+    let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
+    let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -197,7 +197,7 @@ pub(crate) async fn settle_on_move(
         .map(|session| (session.before.id, session))
         .collect();
     let session_ids: Vec<Id> = sessions.keys().copied().collect();
-    let (met, missed): (Vec<Model>, Vec<Model>) =
+    let (met, missed): (Vec<Pending>, Vec<Pending>) =
         move_request::find_pending_for_update(txn, &session_ids)
             .await?
             .into_iter()
@@ -207,18 +207,16 @@ pub(crate) async fn settle_on_move(
                     .is_some_and(|session| session.to == request.requested_start)
             });
     for request in met {
-        move_request::accept(txn, request.id, actor).await?;
+        move_request::accept(txn, request, actor).await?;
     }
-    let (started_ids, upcoming_ids): (Vec<Id>, Vec<Id>) = missed
-        .iter()
-        .map(|request| request.coaching_session_id)
-        .partition(|id| {
+    let (started, upcoming): (Vec<Pending>, Vec<Pending>) =
+        missed.into_iter().partition(|request| {
             sessions
-                .get(id)
+                .get(&request.coaching_session_id)
                 .is_some_and(|session| session.before.has_started(now))
         });
-    move_request::lapse_pending_for_sessions(txn, &started_ids, Lapse::Silent).await?;
-    move_request::lapse_pending_for_sessions(txn, &upcoming_ids, Lapse::Told).await?;
+    move_request::lapse(txn, started, Lapse::Silent).await?;
+    move_request::lapse(txn, upcoming, Lapse::Told).await?;
     Ok(())
 }
 
@@ -243,20 +241,22 @@ fn ensure_requester(request: &Model, caller: &users::Model) -> Result<(), Error>
         .ok_or_else(Error::forbidden)
 }
 
-/// Refuses a request that is no longer pending, then a session that has started by `now`.
+/// `request` as pending, refusing (409) one that has already ended, then a session that has
+/// started by `now`.
 fn ensure_open(
     session: &coaching_sessions::Model,
-    request: &Model,
+    request: Model,
     now: NaiveDateTime,
-) -> Result<(), Error> {
-    if request.status != Status::Pending {
-        return Err(Error::conflict_because(
+) -> Result<Pending, Error> {
+    let request = Pending::verify(request).map_err(|status| {
+        Error::conflict_because(
             reason::MOVE_REQUEST_NOT_PENDING,
             "This request has already been answered, withdrawn or overtaken.",
-            serde_json::json!({ "status": request.status }),
-        ));
-    }
-    ensure_not_started(session, now)
+            serde_json::json!({ "status": status }),
+        )
+    })?;
+    ensure_not_started(session, now)?;
+    Ok(request)
 }
 
 /// Refuses (409) a session that has started by `now`.
@@ -330,6 +330,7 @@ mod tests {
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
+    use crate::coaching_session_move_requests::Status;
     use crate::test_utils::mock::{
         both_participants_are_members, coaching_relationship, exec_ok, session_in,
     };
