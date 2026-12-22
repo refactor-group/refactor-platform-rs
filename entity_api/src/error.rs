@@ -95,6 +95,8 @@ pub enum EntityApiErrorKind {
         max: usize,
         actual: usize,
     },
+    // A meeting link that is not an https URL. Maps to 422 in domain.
+    MeetingUrlNotHttps,
     // Other errors
     Other(String),
 }

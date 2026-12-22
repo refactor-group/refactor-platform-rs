@@ -307,6 +307,7 @@ pub(crate) mod reason {
     pub(crate) const COACH_NOT_APPLICABLE: &str = "coach_not_applicable";
     pub(crate) const COACH_NOT_A_PARTICIPANT: &str = "coach_not_a_participant";
     pub(crate) const RECORDING_ALREADY_ACTIVE: &str = "recording_already_active";
+    pub(crate) const NO_MEETING_LINK: &str = "no_meeting_link";
     pub(crate) const SERIES_CHANGED: &str = "series_changed";
     pub(crate) const CURRENT_PASSWORD_REQUIRED: &str = "current_password_required";
     pub(crate) const CURRENT_PASSWORD_INCORRECT: &str = "current_password_incorrect";
@@ -330,55 +331,36 @@ impl StdError for Error {
     }
 }
 
+/// The 422 `validation_error` message for an entity_api failure that is a bad value, as
+/// opposed to `ValidationError`, which is a 409 state conflict such as a goal-limit cap.
+fn validation_message(kind: &EntityApiErrorKind) -> Option<String> {
+    match kind {
+        EntityApiErrorKind::OutOfRange(out) => Some(out.to_string()),
+        EntityApiErrorKind::WorkingHours(invalid) => Some(invalid.to_string()),
+        EntityApiErrorKind::TopicReorderMismatch => {
+            Some("Reorder id set does not match the coaching session's current topics.".to_string())
+        }
+        EntityApiErrorKind::TitleTooLong { max, actual } => Some(format!(
+            "title must be at most {max} characters (got {actual})"
+        )),
+        EntityApiErrorKind::MeetingUrlNotHttps => Some(
+            "meeting_url must be an https link with no spaces or control characters".to_string(),
+        ),
+        EntityApiErrorKind::OrganizationNameInvalid { message } => Some(message.clone()),
+        _ => None,
+    }
+}
+
 // This is where we translate errors from the `entity_api`` layer to the `domain`` layer.
 impl From<EntityApiError> for Error {
     fn from(err: EntityApiError) -> Self {
+        if let Some(message) = validation_message(&err.error_kind) {
+            return Error {
+                source: Some(Box::new(err)),
+                error_kind: DomainErrorKind::Validation(message),
+            };
+        }
         let entity_error_kind = match &err.error_kind {
-            // Value-range violation → 422 `validation_error` (distinct from
-            // `ValidationError` → 409, which is for entity-state conflicts
-            // like goal-limit caps). Returned directly from the match so the
-            // outer struct construction below is reserved for `Internal`
-            // mappings only.
-            EntityApiErrorKind::OutOfRange(out) => {
-                let message = out.to_string();
-                return Error {
-                    source: Some(Box::new(err)),
-                    error_kind: DomainErrorKind::Validation(message),
-                };
-            }
-            EntityApiErrorKind::WorkingHours(invalid) => {
-                let message = invalid.to_string();
-                return Error {
-                    source: Some(Box::new(err)),
-                    error_kind: DomainErrorKind::Validation(message),
-                };
-            }
-            EntityApiErrorKind::TopicReorderMismatch => {
-                return Error {
-                    source: Some(Box::new(err)),
-                    error_kind: DomainErrorKind::Validation(
-                        "Reorder id set does not match the coaching session's current topics."
-                            .to_string(),
-                    ),
-                };
-            }
-            // Over-long text field → 422 `validation_error`, same path as
-            // `OutOfRange`. The variant carries the bound and the offending
-            // length as context for the message.
-            EntityApiErrorKind::TitleTooLong { max, actual } => {
-                let message = format!("title must be at most {max} characters (got {actual})");
-                return Error {
-                    source: Some(Box::new(err)),
-                    error_kind: DomainErrorKind::Validation(message),
-                };
-            }
-            EntityApiErrorKind::OrganizationNameInvalid { message } => {
-                let message = message.clone();
-                return Error {
-                    source: Some(Box::new(err)),
-                    error_kind: DomainErrorKind::Validation(message),
-                };
-            }
             EntityApiErrorKind::PairAlreadyRelated { relationship_id } => {
                 let refusal = Error::conflict_because(
                     reason::PAIR_ALREADY_RELATED,

@@ -498,9 +498,12 @@ How to read the tables:
 | MEET-01 | GET /coaching_sessions/SR1-x (not yet hydrated) | COACHEE | 200, session with provider and `meeting_url` from COACH's connection | `web/src/extractors/coaching_session_access.rs:193`; `domain/src/coaching_session.rs:284` | Hydration always uses the coach's account, whoever reads first; the link creator recorded is COACH (SCHED-09) |
 | MEET-02 | POST /coaching_sessions with `provider` | caller per SES-09 to SES-14 | as SES-09 to SES-14; a link is attached only on SES-09 | `domain/src/coaching_session.rs:116` | [tightened] Link comes from the coach's account or a reused relationship link (`:648`) |
 | MEET-03 | PUT /coaching_sessions/S1 `{meeting_url, provider}` | COACH | 200 (204) | `web/src/extractors/coaching_session_access.rs:98` | Coach only; COACHEE 403 (SES-16) |
-| MEET-04 | POST /coaching_sessions/S1/meeting_recording `{meeting_url}` | COACHEE | 200 (201) | `web/src/extractors/coaching_session_access.rs:193` | URL is caller supplied; not tied to an account |
+| MEET-04 | POST /coaching_sessions/S1/meeting_recording `{meeting_url}` | COACHEE | 200 (201) | `web/src/extractors/coaching_session_access.rs:193` | The bot joins S1's stored link; a `meeting_url` in the body is ignored |
 | MEET-05 | GET /oauth/connections, GET/DELETE /oauth/connections/{provider} | any authenticated caller | 200, caller's own connections | `web/src/router.rs:802`, `:804` (auth only) | Self scoped, no relationship data. Listed so MEET-01 has its prerequisite |
 | MEET-06 | GET /oauth/{provider}/authorize, GET /oauth/connections, GET/DELETE /oauth/connections/{provider} | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | The provider's callback takes no session |
+| MEET-07 | POST /coaching_sessions and PUT /coaching_sessions/S1 with `meeting_url` `javascript:alert(1)`, then `http://meet.google.com/kum-quat-r1`, then `""` | COACH | 422, `error` `validation_error`, message `meeting_url must be an https link with no spaces or control characters`; no session created, S1's link unchanged | `entity_api/src/coaching_session.rs` `validate_meeting_url` | Omitting `meeting_url` or sending null is still allowed |
+| MEET-08 | POST /coaching_sessions/S1/meeting_recording `{meeting_url: "https://meet.google.com/abc-defg-hij"}`, first with no stored link on S1, then with S1's link set to `http://meet.google.com/abc-defg-hij` in the database | COACH | 422 `validation_error` both times: first with `details.reason` `no_meeting_link`, then with no `details`; no recording row, no bot sent | `domain/src/meeting_recording.rs` `start` | The body's link is never used |
+| MEET-09 | POST /coaching_sessions with `provider` `google` on R1, after S1's stored link is set to `javascript:alert(1)` in the database | COACH | 200 (201); the new session does not reuse S1's link | `domain/src/coaching_session.rs` `find_reusable_meeting_url` | A stored link from before the rule is never copied onto a new session |
 
 ### 4.10 Search (`SRCH`)
 
@@ -1098,6 +1101,9 @@ a frozen `domain` test, or by hand with the reason.
 | MEET-04 | `web/src/controller/coaching_session/meeting_recording_controller_sqlite_tests.rs::either_participant_starts_a_recording_bot` |
 | MEET-05 | `web/src/controller/oauth_controller_sqlite_tests.rs::every_caller_reaches_only_their_own_connections` |
 | MEET-06 | `web/src/controller/oauth_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_connections` |
+| MEET-07 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_meeting_link_that_is_not_https_is_refused` |
+| MEET-08 | `web/src/controller/coaching_session/meeting_recording_controller_sqlite_tests.rs::a_recording_bot_goes_only_to_the_sessions_stored_https_link` |
+| MEET-09 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_stored_link_that_is_not_https_is_not_reused` |
 | SRCH-01 | by hand: full-text search |
 | SRCH-02 | by hand: full-text search |
 | SRCH-03 | by hand: full-text search |

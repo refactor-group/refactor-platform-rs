@@ -98,10 +98,26 @@ pub fn validate_title_length(title: Option<&str>) -> Result<(), Error> {
 /// Absent key and explicit-null (clear) pass. Run after normalization so the
 /// bound applies to the trimmed value.
 pub fn validate_title_length_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
-    match update_map.get_value("title") {
-        Some(Value::String(Some(s))) => validate_title_length(Some(s.as_str())),
+    validate_title_length(update_map.get("title").ok().map(String::as_str))
+}
+
+/// Reject a meeting link that is not an https URL. `None` passes. A URL parser drops tabs and
+/// line breaks, but the link is stored as sent, so any whitespace or control character is refused.
+pub fn validate_meeting_url(meeting_url: Option<&str>) -> Result<(), Error> {
+    let is_https = |s: &str| url::Url::parse(s).is_ok_and(|u| u.scheme() == "https");
+    let is_plain = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    match meeting_url {
+        Some(s) if !(is_plain(s) && is_https(s)) => Err(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::MeetingUrlNotHttps,
+        }),
         _ => Ok(()),
     }
+}
+
+/// Validate the update-map `meeting_url` when a value is present.
+pub fn validate_meeting_url_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
+    validate_meeting_url(update_map.get("meeting_url").ok().map(String::as_str))
 }
 
 /// Empty or whitespace-only title normalizes to `None` (no empty titles stored).
@@ -138,6 +154,7 @@ pub async fn create(
     let duration = resolve_duration(db, owner_id, requested_duration).await?;
     let title = normalize_title(coaching_session_model.title);
     validate_title_length(title.as_deref())?;
+    validate_meeting_url(coaching_session_model.meeting_url.as_deref())?;
     let now = chrono::Utc::now();
 
     let coaching_session_active_model: ActiveModel = ActiveModel {
@@ -997,21 +1014,6 @@ pub async fn mark_hydrated(txn: &impl ConnectionTrait, target: &Model) -> Result
         meeting_url_created_by_user_id: Set(target.meeting_url_created_by_user_id),
     };
     Ok(active_model.update(txn).await?.try_into_model()?)
-}
-
-pub async fn update_meeting(
-    db: &DatabaseConnection,
-    id: Id,
-    meeting_url: String,
-    provider: Provider,
-) -> Result<Model, Error> {
-    let session = find_by_id(db, id).await?;
-    let mut active_model: ActiveModel = session.into();
-    active_model.meeting_url = Set(Some(meeting_url));
-    active_model.provider = Set(Some(provider));
-    active_model.updated_at = Set(chrono::Utc::now().into());
-
-    Ok(active_model.save(db).await?.try_into_model()?)
 }
 
 /// Bump a session's `ical_sequence` by 1 (RFC 5545 SEQUENCE for calendar updates).
