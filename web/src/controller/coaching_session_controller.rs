@@ -80,10 +80,9 @@ pub async fn read(
         coaching_session,
     )
     .await?;
-    let move_request =
-        MoveRequestApi::find_for_readers(app_state.db_conn_ref(), [&session], user.id)
-            .await?
-            .remove(&session.id);
+    let move_request = MoveRequestApi::find_shown_to(app_state.db_conn_ref(), user.id, [&session])
+        .await?
+        .remove(&session.id);
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),
         SessionWithOrganization {

@@ -169,6 +169,11 @@ impl Mailbox {
     }
 }
 
+/// The query result for a move that finds no pending move request on its sessions.
+pub(crate) fn no_pending_move_requests() -> Vec<crate::coaching_session_move_requests::Model> {
+    Vec::new()
+}
+
 /// A user with `email`, for fixtures whose recipients must be told apart.
 pub(crate) fn user_with_email(email: &str) -> crate::users::Model {
     let now = chrono::Utc::now();

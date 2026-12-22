@@ -704,7 +704,7 @@ where
     )
     .await?;
     let move_requests =
-        coaching_session_move_request::find_for_readers(db, &coaching_sessions, viewer_id).await?;
+        coaching_session_move_request::find_shown_to(db, viewer_id, &coaching_sessions).await?;
     Ok(coaching_sessions
         .into_iter()
         .map(|coaching_session| SessionWithDisplayTitle {
@@ -1472,7 +1472,7 @@ mod tests {
     use crate::test_utils::config::{composing, composing_with};
     use crate::test_utils::mock::{
         both_participants_are_members, exec_ok, members, membership_statements,
-        recording_publisher, user_with_email, Mailbox,
+        no_pending_move_requests, recording_publisher, user_with_email, Mailbox,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -1594,10 +1594,10 @@ mod tests {
         let db = db
             .append_query_results(vec![vec![updated.clone()]])
             .append_query_results(vec![vec![bumped]])
-            // A move looks for a pending move request; none here.
+            // Only a move looks for a pending move request.
             .append_query_results(match session.date == updated.date {
                 true => vec![],
-                false => vec![Vec::<crate::coaching_session_move_requests::Model>::new()],
+                false => vec![no_pending_move_requests()],
             })
             // record_change's upsert and undo check; unused by a title edit.
             .append_exec_results(vec![exec_ok(), exec_ok()])

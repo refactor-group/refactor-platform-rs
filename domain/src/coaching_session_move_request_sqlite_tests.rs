@@ -113,7 +113,7 @@ async fn seen_by(db: &DatabaseConnection, session_ids: &[Id], viewer_id: Id) -> 
             ..session
         })
         .collect();
-    coaching_session_move_request::find_for_readers(db, &upcoming, viewer_id)
+    coaching_session_move_request::find_shown_to(db, viewer_id, &upcoming)
         .await
         .expect("the requests read")
         .into_iter()
@@ -1463,7 +1463,7 @@ async fn cancelling_a_session_with_a_pending_request_removes_the_request() {
 }
 
 #[tokio::test]
-async fn readers_do_not_see_a_pending_request_once_its_session_started() {
+async fn nobody_is_shown_a_pending_request_once_its_session_started() {
     within_time_limit(async {
         let s = upcoming().await;
         s.ask_later(TimeDelta::hours(2)).await.expect("asked");
@@ -1473,7 +1473,7 @@ async fn readers_do_not_see_a_pending_request_once_its_session_started() {
         let seen = |session: &coaching_sessions::Model| {
             let (db, session) = (&s.db, session.clone());
             async move {
-                coaching_session_move_request::find_for_readers(db, [&session], s.coachee)
+                coaching_session_move_request::find_shown_to(db, s.coachee, [&session])
                     .await
                     .expect("the requests read")
                     .into_keys()
@@ -1504,7 +1504,7 @@ async fn an_unseen_accept_still_shows_its_requester_once_the_session_started() {
                 .expect("the session reads")
         };
 
-        let shown = coaching_session_move_request::find_for_readers(&db, [&started], requester_id)
+        let shown = coaching_session_move_request::find_shown_to(&db, requester_id, [&started])
             .await
             .expect("the requests read");
 

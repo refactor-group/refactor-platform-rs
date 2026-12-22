@@ -1304,8 +1304,8 @@ mod tests {
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
-        both_participants_are_members, exec_ok, members, membership_statements, user_with_email,
-        Mailbox,
+        both_participants_are_members, exec_ok, members, membership_statements,
+        no_pending_move_requests, user_with_email, Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1514,10 +1514,7 @@ mod tests {
             .append_query_results(vec![vec![bumped]])
             .append_query_results(vec![vec![moved[0].clone()]])
             .append_query_results(vec![vec![moved[1].clone()]])
-            // no pending move request on the moved sessions
-            .append_query_results(vec![
-                Vec::<crate::coaching_session_move_requests::Model>::new(),
-            ])
+            .append_query_results(vec![no_pending_move_requests()])
             // published sequences, then the re-read
             .append_query_results(vec![moved.clone()])
             .append_query_results(vec![moved.clone()])
@@ -2513,10 +2510,7 @@ mod tests {
             // move_to_slot × 2
             .append_query_results(vec![vec![moved_rows[0].clone()]])
             .append_query_results(vec![vec![moved_rows[1].clone()]])
-            // no pending move request on the moved sessions
-            .append_query_results(vec![
-                Vec::<crate::coaching_session_move_requests::Model>::new(),
-            ])
+            .append_query_results(vec![no_pending_move_requests()])
             // published sequences: the new series, the old one, then the re-read
             .append_query_results(vec![moved_rows.clone()])
             .append_query_results(vec![vec![sessions[0].clone()]])
@@ -2654,10 +2648,7 @@ mod tests {
             // move_to_slot × 2, then the extra slot's insert
             .append_query_results(vec![vec![moved_rows[0].clone()]])
             .append_query_results(vec![vec![moved_rows[1].clone()]])
-            // no pending move request on the moved sessions
-            .append_query_results(vec![
-                Vec::<crate::coaching_session_move_requests::Model>::new(),
-            ])
+            .append_query_results(vec![no_pending_move_requests()])
             .append_query_results(vec![vec![created_row.clone()]])
             // published sequences: the new series, the old one, then the re-read
             .append_query_results(vec![published.clone()])

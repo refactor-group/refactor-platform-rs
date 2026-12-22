@@ -1561,7 +1561,7 @@ async fn enrich(
 
     // Like the view markers, so `move_request` is present on every response.
     let move_requests =
-        crate::coaching_session_move_request::find_for_readers(db, &sessions, viewer_id).await?;
+        crate::coaching_session_move_request::find_shown_to(db, viewer_id, &sessions).await?;
 
     Ok(sessions
         .into_iter()

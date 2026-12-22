@@ -542,7 +542,7 @@ pub async fn shown_move_request(
         .await
         .expect("the session reads")
         .expect("the session exists");
-    entity_api::coaching_session_move_request::find_for_readers(db, [&session], viewer_id)
+    entity_api::coaching_session_move_request::find_shown_to(db, viewer_id, [&session])
         .await
         .expect("the requests read")
         .remove(&session_id)

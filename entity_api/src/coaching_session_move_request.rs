@@ -273,15 +273,15 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     Ok(())
 }
 
-/// The request `viewer_id` should see on each of `sessions`, by session id, in one query.
+/// For each of `sessions`, the request `viewer_id` should see, keyed by session id, in one query.
 ///
 /// A session's pending request, whoever made it, unless the session has started and nobody
 /// can answer it any more; otherwise `viewer_id`'s own latest request on it when it still
 /// tells them how it ended ([`Model::tells_requester`]). Sessions with neither are absent.
-pub async fn find_for_readers<'a>(
+pub async fn find_shown_to<'a>(
     db: &impl ConnectionTrait,
-    sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
     viewer_id: Id,
+    sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
 ) -> Result<HashMap<Id, Model>, Error> {
     let now = Utc::now().naive_utc();
     let sessions: HashMap<Id, &coaching_sessions::Model> = sessions

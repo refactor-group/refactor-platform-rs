@@ -21,7 +21,7 @@ use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::{coaching_sessions, users, Id};
 
-pub use entity_api::coaching_session_move_request::{find_for_readers, Model, MAX_NOTE_LEN};
+pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NOTE_LEN};
 
 /// Records `permit`'s user asking to move `session` to `requested_start`, truncated to the
 /// minute like every session start, replacing their pending request on it, if any, which
