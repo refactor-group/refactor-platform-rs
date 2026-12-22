@@ -101,10 +101,13 @@ pub fn validate_title_length_in_update_map(update_map: &UpdateMap) -> Result<(),
     validate_title_length(update_map.get("title").ok().map(String::as_str))
 }
 
-/// Reject a meeting link that is not an https URL. `None` passes.
+/// Reject a meeting link that is not an https URL. `None` passes. A URL parser drops tabs and
+/// line breaks, but the link is stored as sent, so any whitespace or control character is refused.
 pub fn validate_meeting_url(meeting_url: Option<&str>) -> Result<(), Error> {
+    let is_https = |s: &str| url::Url::parse(s).is_ok_and(|u| u.scheme() == "https");
+    let is_plain = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
     match meeting_url {
-        Some(s) if url::Url::parse(s).map_or(true, |u| u.scheme() != "https") => Err(Error {
+        Some(s) if !(is_plain(s) && is_https(s)) => Err(Error {
             source: None,
             error_kind: EntityApiErrorKind::MeetingUrlNotHttps,
         }),
@@ -991,7 +994,6 @@ fn advisory_lock_key(session_id: Id) -> i64 {
 /// hydrated state. `target` carries the desired final values for the lazy
 /// fields; immutable columns are preserved.
 pub async fn mark_hydrated(txn: &impl ConnectionTrait, target: &Model) -> Result<Model, Error> {
-    validate_meeting_url(target.meeting_url.as_deref())?;
     let now = chrono::Utc::now();
     let active_model = ActiveModel {
         id: Unchanged(target.id),

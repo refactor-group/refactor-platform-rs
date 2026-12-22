@@ -929,6 +929,27 @@ async fn mark_hydrated_stores_the_link_creator_and_keeps_the_scheduler() {
     .await;
 }
 
+/// A link stored before the https rule does not stop the session from hydrating.
+#[tokio::test]
+async fn mark_hydrated_keeps_a_stored_link_that_is_not_https() {
+    within_time_limit(async {
+        let db = database().await;
+        let rel = seed_relationship(&db).await;
+        let id = seed_session(&db, rel.id, days_from_around(1)).await;
+        let target = coaching_sessions::Model {
+            meeting_url: Some("http://meet.example/legacy".to_string()),
+            ..stored(&db, id).await
+        };
+
+        coaching_session::mark_hydrated(&db, &target)
+            .await
+            .expect("the session hydrates");
+
+        assert_eq!(stored(&db, id).await.meeting_url, target.meeting_url);
+    })
+    .await;
+}
+
 /// SCHED-17: a colleague session created with no duration takes the default of the colleague
 /// who scheduled it, not the coach seat's.
 #[tokio::test]

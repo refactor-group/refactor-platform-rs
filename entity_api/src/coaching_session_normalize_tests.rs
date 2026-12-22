@@ -140,6 +140,9 @@ fn validate_meeting_url_rejects_all_but_https() {
         "meet.google.com/abc-defg-hij",
         "https://",
         "",
+        "https://zoom.us/j/1\r\nATTENDEE:mailto:x@example.com",
+        "https://zoom.us/j/1\tx",
+        " https://zoom.us/j/1",
     ] {
         assert!(
             matches!(

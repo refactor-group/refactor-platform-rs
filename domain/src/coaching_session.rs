@@ -1242,6 +1242,7 @@ async fn maybe_attach_meeting_url(
                 credentials.external_account_id,
             )
             .await?;
+            coaching_session::validate_meeting_url(Some(&meeting_url))?;
             coaching_session_model.meeting_url = Some(meeting_url);
             coaching_session_model.meeting_url_created_by_user_id = Some(account_id);
         }
