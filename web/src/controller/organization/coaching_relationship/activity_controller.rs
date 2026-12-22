@@ -15,7 +15,8 @@ use crate::{controller::ApiResponse, AppState, Error};
 /// `user_id` is the other participant, or the caller themself in a self-coaching
 /// relationship. `last_active_at` is their last signed-in request, accurate to about a
 /// minute, and `null` when they were never seen or are no longer a member of the
-/// relationship's organization. No login time is returned.
+/// relationship's organization. No login time is returned. Reading it does not count as
+/// the caller's activity.
 #[utoipa::path(
     get,
     path = "/organizations/{organization_id}/coaching_relationships/{relationship_id}/activity",
@@ -52,4 +53,4 @@ pub(crate) async fn read(
 
 #[cfg(test)]
 #[path = "activity_controller_sqlite_tests.rs"]
-mod sqlite_tests;
+pub(crate) mod sqlite_tests;

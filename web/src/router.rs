@@ -302,7 +302,9 @@ pub fn define_routes(app_state: AppState) -> Router {
     Router::new()
         .merge(activity_routes(app_state.clone()))
         // An open event stream is not activity.
-        .merge(sse_routes(app_state))
+        .merge(sse_routes(app_state.clone()))
+        // Reading someone's last activity is not activity.
+        .merge(relationship_activity_routes(app_state))
         // **** FIXME: protect the OpenAPI web UI
         .merge(RapiDoc::with_openapi("/api-docs/openapi2.json", ApiDoc::openapi()).path("/rapidoc"))
 }
@@ -522,6 +524,12 @@ fn organization_coaching_relationship_routes(app_state: AppState) -> Router {
             "/organizations/{organization_id}/coaching_relationships/{relationship_id}/actions",
             get(organization::coaching_relationship::actions_controller::read),
         )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn relationship_activity_routes(app_state: AppState) -> Router {
+    Router::new()
         // GET /organizations/{organization_id}/coaching_relationships/{relationship_id}/activity
         // The other participant's last activity; CoachingRelationshipAccess handles participant auth
         .route(

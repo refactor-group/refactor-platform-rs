@@ -14,10 +14,10 @@ activity, and no one else can (section I):
 GET /organizations/{organization_id}/coaching_relationships/{relationship_id}/activity
 ```
 
-How it works, in short: every signed-in request except the `/sse` event stream notes the
-user as active, in memory; a password login also notes the login. The `user-activity` job
-writes what was noted every 60 seconds, one row per user in
-`refactor_platform.user_activity`. The values are platform-wide, not per organization.
+How it works, in short: every signed-in request except the `/sse` event stream and the
+relationship activity read notes the user as active, in memory; a password login also
+notes the login. The `user-activity` job writes what was noted every 60 seconds, one row
+per user in `refactor_platform.user_activity`. The values are platform-wide, not per organization.
 
 The section that matters most is **E (access)**: the endpoint shows when each member of an
 organization was last around, so anyone who is not an admin of that organization, or a
@@ -230,6 +230,7 @@ rel_activity() { curl -s -w '\n%{http_code}\n' -b "/tmp/$1.jar" -H "$VER" \
 | I12 | coach | `rel_activity coach $ORG_A $FAKE` | 404 |
 | I13 | signed out | `curl -s -w '\n%{http_code}\n' -H "$VER" "$BASE/organizations/$ORG_A/coaching_relationships/$REL/activity"` | 401 |
 | I14 | a_admin | Rerun E1, E2 and F3 | Unchanged: the admin list still carries `last_login_at` and is still admin-only |
+| I15 | coach | Note `row $U_COACH`; wait past a flush with no requests as james except `rel_activity coach $ORG_A $REL` calls; `row $U_COACH` again | `last_active_at` unchanged: reading the route does not count as activity |
 
 I10 restores `other_user`'s membership; run it even if I8 or I9 fails.
 

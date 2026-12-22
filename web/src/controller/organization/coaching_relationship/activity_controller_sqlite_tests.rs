@@ -17,7 +17,7 @@ use crate::test_utils::sqlite::{
 };
 
 /// The activity path of `relationship` under `organization_id`.
-fn path(organization_id: Id, relationship: Id) -> String {
+pub(crate) fn path(organization_id: Id, relationship: Id) -> String {
     format!("/organizations/{organization_id}/coaching_relationships/{relationship}/activity")
 }
 
