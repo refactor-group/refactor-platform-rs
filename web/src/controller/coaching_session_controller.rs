@@ -35,8 +35,9 @@ pub(crate) struct SessionWithOrganization {
     /// The organization that owns this session's coaching relationship.
     organization_id: Id,
     /// The request to move this session that the caller should see; null if none. A
-    /// `pending` request shows to both participants until the session starts; a `declined`
-    /// one shows only to its requester, until they mark it seen.
+    /// `pending` request shows to both participants until the session starts. Otherwise the
+    /// caller's own latest request shows, to them only, when it was `accepted` or `declined`
+    /// and they have not marked it seen, even after the session starts.
     move_request: Option<coaching_session_move_requests::Model>,
 }
 

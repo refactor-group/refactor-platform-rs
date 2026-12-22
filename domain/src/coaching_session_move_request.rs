@@ -25,7 +25,7 @@ use crate::{coaching_sessions, users, Id};
 pub use entity_api::coaching_session_move_request::{find_for_readers, Model, MAX_NOTE_LEN};
 
 /// Records `permit`'s user asking to move `session` to `requested_start`, replacing their
-/// pending request on it, if any, which becomes `withdrawn`.
+/// pending request on it, if any, which becomes `withdrawn`. A blank `note` is stored as null.
 ///
 /// Refuses: a permit for another relationship, or one that no longer holds once the
 /// relationship is locked (403); a session that has started (409 `session_started`); a coach
@@ -62,7 +62,7 @@ pub async fn ask(
     let coach = user::find_by_id_without_roles(&txn, coach_id).await?;
     ensure_outside_notice(&locked, coach.reschedule_notice_hours, now)?;
     for replaced in move_request::find_pending_for_update(&txn, &[locked.id]).await? {
-        move_request::set_status(&txn, replaced, Status::Withdrawn, None).await?;
+        move_request::withdraw(&txn, replaced).await?;
     }
     let request =
         move_request::create(&txn, locked.id, requester.id, requested_start, note).await?;
@@ -90,7 +90,7 @@ pub async fn withdraw(
     ensure_open(&locked, &request, Utc::now().naive_utc())?;
     let relationship =
         coaching_relationship::find_by_id(&txn, locked.coaching_relationship_id).await?;
-    let withdrawn = move_request::set_status(&txn, request, Status::Withdrawn, None).await?;
+    let withdrawn = move_request::withdraw(&txn, request).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, &relationship, &locked).await;
     Ok(withdrawn)
@@ -136,24 +136,25 @@ pub async fn accept(
     Ok(accepted)
 }
 
-/// Turns down request `request_id` on `session`, which stays where it is.
+/// Turns down request `request_id` on `session`, which stays where it is, with `note` for the
+/// requester. A blank `note` is stored as null.
 ///
 /// Refuses: a permit for another relationship (403); a request of another session (404); a
 /// request no longer pending (409 `move_request_not_pending`); a session that has started (409
-/// `session_started`).
+/// `session_started`); a note over [`MAX_NOTE_LEN`] characters (422).
 pub async fn decline(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
     session: &coaching_sessions::Model,
     request_id: Id,
+    note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     ensure_open(&locked, &request, Utc::now().naive_utc())?;
-    let declined =
-        move_request::set_status(&txn, request, Status::Declined, Some(permit.user_id())).await?;
+    let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -200,7 +201,7 @@ pub(crate) async fn settle_on_move(
                 new_starts.get(&request.coaching_session_id) == Some(&request.requested_start)
             });
     for request in met {
-        move_request::set_status(txn, request, Status::Accepted, actor).await?;
+        move_request::accept(txn, request, actor).await?;
     }
     if !missed.is_empty() {
         let missed_ids: Vec<Id> = missed
@@ -337,6 +338,7 @@ mod tests {
             status: Status::Pending,
             answered_by_user_id: None,
             answered_at: None,
+            answer_note: None,
             requester_seen_at: None,
             created_at: now.into(),
             updated_at: now.into(),

@@ -5,8 +5,9 @@ use crate::extractors::{
         CoachingSessionAccess, CoachingSessionMoveAccess, CoachingSessionSchedulingAccess,
     },
     compare_api_version::CompareApiVersion,
+    optional_json::OptionalJson,
 };
-use crate::params::coaching_session::move_request::AskParams;
+use crate::params::coaching_session::move_request::{AskParams, DeclineParams};
 use crate::{AppState, Error};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -149,8 +150,9 @@ pub async fn accept(
 
 /// POST decline a move request
 ///
-/// The session stays where it is. The requester sees the decline on the session until they
-/// mark it seen.
+/// The session stays where it is. The body is optional: a `note` tells the requester why, and
+/// is returned as `answer_note`. The requester sees the decline on the session until they mark
+/// it seen.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/decline",
@@ -159,12 +161,15 @@ pub async fn accept(
         ("coaching_session_id" = Uuid, Path, description = "Coaching session id"),
         ("move_request_id" = Uuid, Path, description = "Move request id"),
     ),
+    request_body(content = Option<DeclineParams>, description = "Optional: a note to the requester"),
     responses(
-        (status = 200, description = "The request, now `declined`", body = domain::coaching_session_move_requests::Model),
+        (status = 200, description = "The request, now `declined`, with the note as `answer_note`", body = domain::coaching_session_move_requests::Model),
+        (status = 400, description = "A malformed body"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller may not schedule the session"),
         (status = 404, description = "Coaching session not found, or the request is not one of this session's"),
         (status = 409, description = "`details.reason` is `move_request_not_pending` (already answered, withdrawn or lapsed, with `details.status`) or `session_started` (the session has started)"),
+        (status = 422, description = "`error` is `validation_error`: a `note` over 500 characters; it carries no `details`"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
     security(("cookie_auth" = []))
@@ -174,6 +179,7 @@ pub async fn decline(
     CoachingSessionSchedulingAccess(session, permit): CoachingSessionSchedulingAccess,
     State(app_state): State<AppState>,
     Path((_coaching_session_id, move_request_id)): Path<(Id, Id)>,
+    OptionalJson(params): OptionalJson<DeclineParams>,
 ) -> Result<impl IntoResponse, Error> {
     debug!("POST decline move request {move_request_id}");
 
@@ -183,6 +189,7 @@ pub async fn decline(
         &permit,
         &session,
         move_request_id,
+        params.and_then(|params| params.note),
     )
     .await?;
 
@@ -191,8 +198,8 @@ pub async fn decline(
 
 /// POST mark how a move request was answered as seen
 ///
-/// The requester's own declined request stops showing on the session's reads. Idempotent: the
-/// first time seen is kept.
+/// The requester's own answered request, accepted or declined, stops showing on the session's
+/// reads. Idempotent: the first time seen is kept.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/seen",

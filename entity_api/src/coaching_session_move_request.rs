@@ -9,9 +9,8 @@ use std::collections::HashMap;
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::sea_query::{Query, SimpleExpr};
 use sea_orm::{
-    entity::prelude::*,
-    ActiveValue::{NotSet, Set},
-    Condition, ConnectionTrait, EntityName, Order, QueryOrder, QuerySelect,
+    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, EntityName, Order,
+    QueryOrder, QuerySelect,
 };
 
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Status};
@@ -20,10 +19,11 @@ use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_move_requests::Model;
 
-/// Longest note a requester may write, in characters. Mirrors the `note VARCHAR(500)` bound.
+/// Longest note on a request or its decline, in characters. Mirrors the `VARCHAR(500)` bound.
 pub const MAX_NOTE_LEN: usize = 500;
 
 /// Records `requester_id`'s pending request to move `coaching_session_id` to `requested_start`.
+/// A blank `note` is stored as null.
 ///
 /// # Errors
 ///
@@ -36,8 +36,7 @@ pub async fn create(
     requested_start: NaiveDateTime,
     note: Option<String>,
 ) -> Result<Model, Error> {
-    note.as_deref()
-        .map_or(Ok(()), |note| check_text_length("note", note, MAX_NOTE_LEN))?;
+    let note = checked_note(note)?;
     let now = Utc::now();
     Ok(ActiveModel {
         id: Set(Id::new_v4()),
@@ -48,6 +47,7 @@ pub async fn create(
         status: Set(Status::Pending),
         answered_by_user_id: Set(None),
         answered_at: Set(None),
+        answer_note: Set(None),
         requester_seen_at: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
@@ -82,38 +82,100 @@ pub async fn find_pending_for_update(
         .await?)
 }
 
-/// Moves `request` to `status`. An accept or decline also records `answered_by` and when.
+/// Marks `request` `withdrawn`.
 ///
 /// # Errors
 ///
 /// `RecordNotFound` when the request no longer exists.
-pub async fn set_status(
+pub async fn withdraw(db: &impl ConnectionTrait, request: Model) -> Result<Model, Error> {
+    write(
+        db,
+        request.id,
+        ActiveModel {
+            status: Set(Status::Withdrawn),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Marks `request` `accepted` by `answered_by`, now.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists.
+pub async fn accept(
     db: &impl ConnectionTrait,
     request: Model,
-    status: Status,
     answered_by: Option<Id>,
 ) -> Result<Model, Error> {
-    let now: DateTimeWithTimeZone = Utc::now().into();
-    let (answered_by_user_id, answered_at) =
-        if matches!(status, Status::Accepted | Status::Declined) {
-            (Set(answered_by), Set(Some(now)))
-        } else {
-            (NotSet, NotSet)
-        };
+    write(db, request.id, answered(Status::Accepted, answered_by)).await
+}
+
+/// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
+/// null.
+///
+/// # Errors
+///
+/// `TextTooLong` when `note` is over `MAX_NOTE_LEN` characters; `RecordNotFound` when the
+/// request no longer exists.
+pub async fn decline(
+    db: &impl ConnectionTrait,
+    request: Model,
+    answered_by: Id,
+    note: Option<String>,
+) -> Result<Model, Error> {
+    let answer_note = checked_note(note)?;
+    let changes = ActiveModel {
+        answer_note: Set(answer_note),
+        ..answered(Status::Declined, Some(answered_by))
+    };
+    write(db, request.id, changes).await
+}
+
+/// The changes that answer a request with `status` by `answered_by`, now.
+fn answered(status: Status, answered_by: Option<Id>) -> ActiveModel {
+    ActiveModel {
+        status: Set(status),
+        answered_by_user_id: Set(answered_by),
+        answered_at: Set(Some(Utc::now().into())),
+        ..Default::default()
+    }
+}
+
+/// Writes `changes` to request `id`, stamping `updated_at`, and returns the row.
+async fn write(db: &impl ConnectionTrait, id: Id, changes: ActiveModel) -> Result<Model, Error> {
     Entity::update_many()
         .set(ActiveModel {
-            status: Set(status),
-            answered_by_user_id,
-            answered_at,
-            updated_at: Set(now),
-            ..Default::default()
+            updated_at: Set(Utc::now().into()),
+            ..changes
         })
-        .filter(Column::Id.eq(request.id))
+        .filter(Column::Id.eq(id))
         .exec_with_returning(db)
         .await?
         .into_iter()
         .next()
         .ok_or_else(not_found)
+}
+
+/// `note` as stored: null when blank, otherwise as sent.
+///
+/// # Errors
+///
+/// `TextTooLong` on `note` when it is over `MAX_NOTE_LEN` characters.
+fn checked_note(note: Option<String>) -> Result<Option<String>, Error> {
+    non_blank(note).map(check_note).transpose()
+}
+
+/// `note` unless it is blank or whitespace only.
+fn non_blank(note: Option<String>) -> Option<String> {
+    note.filter(|note| !note.trim().is_empty())
+}
+
+/// `note` when it is at most `MAX_NOTE_LEN` characters.
+fn check_note(note: String) -> Result<String, Error> {
+    check_text_length("note", &note, MAX_NOTE_LEN)?;
+    Ok(note)
 }
 
 /// Lapses the pending requests of `session_ids` and returns the rows it changed.
@@ -179,7 +241,8 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
 ///
 /// A session's pending request, whoever made it, unless the session has started and nobody
 /// can answer it any more; otherwise `viewer_id`'s own latest request on it when that was
-/// declined and they have not seen the answer. Sessions with neither are absent.
+/// answered, accepted or declined, and they have not seen the answer. Sessions with neither
+/// are absent.
 pub async fn find_for_readers<'a>(
     db: &impl ConnectionTrait,
     sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
@@ -212,16 +275,14 @@ pub async fn find_for_readers<'a>(
         .filter(|request| request.requester_id == viewer_id)
         .map(|request| (request.coaching_session_id, request.clone()))
         .collect();
-    let unseen_declines = latest_own.into_values().filter(|request| {
-        request.status == Status::Declined && request.requester_seen_at.is_none()
-    });
+    let unseen_answers = latest_own.into_values().filter(Model::is_unseen_answer);
     let answerable = rows.into_iter().filter(|request| {
         request.status == Status::Pending
             && started.get(&request.coaching_session_id) == Some(&false)
     });
 
-    // Pending comes last, so it wins over a decline on the same session.
-    Ok(unseen_declines
+    // Pending comes last, so it wins over an answer on the same session.
+    Ok(unseen_answers
         .chain(answerable)
         .map(|request| (request.coaching_session_id, request))
         .collect())

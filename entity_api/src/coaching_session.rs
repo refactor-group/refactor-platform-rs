@@ -1225,8 +1225,9 @@ pub struct EnrichedSession {
     /// The session's title, else its first topic, else its first goal's title; null if none.
     pub display_title: Option<String>,
     /// The request to move this session that the requesting user should see; null if none.
-    /// A `pending` request shows to both participants until the session starts; a `declined`
-    /// one shows only to its requester, until they mark it seen.
+    /// A `pending` request shows to both participants until the session starts. Otherwise the
+    /// user's own latest request shows, to them only, when it was `accepted` or `declined` and
+    /// they have not marked it seen, even after the session starts.
     pub move_request: Option<coaching_session_move_requests::Model>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<coaching_session_topics::Model>>,
@@ -2981,6 +2982,7 @@ mod tests {
                 status: coaching_session_move_requests::Status::Pending,
                 answered_by_user_id: None,
                 answered_at: None,
+                answer_note: None,
                 requester_seen_at: None,
                 created_at: now.into(),
                 updated_at: now.into(),

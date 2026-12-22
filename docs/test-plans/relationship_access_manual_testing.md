@@ -827,15 +827,18 @@ route answers a cancelled session's 410. `requested_start` is naive UTC like a s
 `date`.
 
 Each request is `{id, coaching_session_id, requester_id, requested_start, note, status,
-created_at}`. `GET /coaching_sessions/{id}`, `GET /users/{id}/coaching_sessions` and its
-`/nearest` carry `move_request` on every session, null when none: a `pending` request shows to
-both participants until the session starts, a `declined` one only to its requester until they
-mark it seen.
+answer_note, created_at}`. `note` is the requester's, `answer_note` the coach's when declining
+(null on every other status); each is at most 500 characters and a blank one is stored as null.
+Decline takes an optional body `{note}`. `GET /coaching_sessions/{id}`, `GET
+/users/{id}/coaching_sessions` and its `/nearest` carry `move_request` on every session, null
+when none: a `pending` request shows to both participants until the session starts; the
+requester's own latest request, once `accepted` or `declined`, shows only to them until they
+mark it seen, even after the session starts.
 
 Read the stored requests of a session:
 
 ```sql
-SELECT id, status, requested_start, answered_by_user_id, requester_seen_at
+SELECT id, status, requested_start, note, answer_note, answered_by_user_id, requester_seen_at
 FROM refactor_platform.coaching_session_move_requests
 WHERE coaching_session_id = '<session id>' ORDER BY created_at;
 ```
@@ -854,14 +857,14 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 
 | ID | Action | Caller | Expected | Enforced at | Notes |
 |---|---|---|---|---|---|
-| MOVE-01 | POST /coaching_sessions/S1/move_requests `{requested_start: START, note}` | COACHEE | 200 (201); `data` has exactly the seven fields above; `status` `pending`, `requester_id` COACHEE_ID, `requested_start` START | `CoachingSessionMoveAccess`; `domain::coaching_session_move_request::ask` | |
+| MOVE-01 | POST /coaching_sessions/S1/move_requests `{requested_start: START, note}` | COACHEE | 200 (201); `data` has exactly the eight fields above, `answer_note` null; `status` `pending`, `requester_id` COACHEE_ID, `requested_start` START | `CoachingSessionMoveAccess`; `domain::coaching_session_move_request::ask` | |
 | MOVE-02 | MOVE-01's request | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `CoachingSessionMoveAccess` (`MovePermit::verify`) | The coach moves the session with PUT /coaching_sessions/S1 |
 | MOVE-03 | MOVE-01's request with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `MovePermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
 | MOVE-04 | MOVE-01, then the same with START one day later | COACHEE | 200 (201) each, two ids; psql: the first `withdrawn`, the second `pending`; GET /coaching_sessions/S1 shows the second | `domain::coaching_session_move_request::ask` | Asking again replaces the pending request |
 | MOVE-05 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then MOVE-01 | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no new row | `domain::coaching_session_move_request::ask` (`ensure_outside_notice`) | S1 is three days out. Set the notice back to 24 afterwards; 0 allows asking until the start |
 | MOVE-06 | MOVE-01 with START in the past; with S1's own `date`; with a 501-character `note` | COACHEE | 422 each: `details.reason` `requested_start_in_past`; `requested_start_unchanged`; `error` `validation_error` with no reason | `domain::coaching_session_move_request::ask`; `entity_api::coaching_session_move_request::create` | |
 | MOVE-07 | POST /coaching_sessions/S1/move_requests/MR1/withdraw after MOVE-01; then again | COACH; COACHEE; COACHEE | 403; 200 `status` `withdrawn`; 409 `details.reason` `move_request_not_pending`, `details.status` `withdrawn` | `CoachingSessionAccess`; `domain::coaching_session_move_request::withdraw` | Withdrawing is allowed inside the notice period |
-| MOVE-08 | POST /coaching_sessions/S1/move_requests/MR1/accept after MOVE-01 | COACHEE; COACH | 403; 200 `status` `accepted`; GET /coaching_sessions/S1 `date` = START, `move_request` null; after the settle period both receive the reschedule email (MAIL-02) | `CoachingSessionSchedulingAccess`; `domain::coaching_session_move_request::accept` | The move is recorded as the coach's own (SCHED-04) |
+| MOVE-08 | POST /coaching_sessions/S1/move_requests/MR1/accept after MOVE-01 | COACHEE; COACH | 403; 200 `status` `accepted`; GET /coaching_sessions/S1 `date` = START, `move_request` null for COACH; after the settle period both receive the reschedule email (MAIL-02) | `CoachingSessionSchedulingAccess`; `domain::coaching_session_move_request::accept` | The move is recorded as the coach's own (SCHED-04) |
 | MOVE-09 | POST /coaching_sessions/S1/move_requests/MR1/decline after MOVE-01 | COACHEE; COACH | 403; 200 `status` `declined`; S1's `date` unchanged; no email | `CoachingSessionSchedulingAccess`; `domain::coaching_session_move_request::decline` | |
 | MOVE-10 | POST /coaching_sessions/S1/move_requests/MR1/seen after MOVE-09; then again | COACH; COACHEE; COACHEE | 403; 204; 204, psql `requester_seen_at` unchanged by the second | `CoachingSessionAccess`; `domain::coaching_session_move_request::mark_seen` | |
 | MOVE-11 | GET /coaching_sessions/S1, GET /users/{self}/coaching_sessions and its `/nearest` (SES-32), before MOVE-01, after it, after MOVE-09 and after MOVE-10 | COACH, COACHEE | `move_request` present on every session: null; MR1 `pending` for both; null for COACH and MR1 `declined` for COACHEE; null for both | `entity_api::coaching_session_move_request::find_for_readers`, called from `entity_api::coaching_session::enrich` and `coaching_session_controller::read` | The dashboard reads. One move-request query per list, however many sessions |
@@ -871,6 +874,10 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 | MOVE-15 | After MOVE-01, KIND-29 switches R1 to colleague | ADMIN | psql: the request `lapsed`; COACH and COACHEE get `coaching_sessions_changed` naming S1 on their event streams | `domain::coaching_relationship::kind_switch` | Requests in other relationships stay pending. Switch R1 back afterwards |
 | MOVE-16 | MOVE-01 on S4, then DELETE /coaching_sessions/S4 (SES-21) | COACHEE, then COACH | 200 (201); 200 (204); psql: S4's request gone; MOVE-13 then answers 410 | the foreign key's `ON DELETE CASCADE` | [cancelled] |
 | MOVE-17 | After MOVE-01: psql `UPDATE ... SET requested_start = now() - interval '1 hour' WHERE id = MR1`, then accept; MOVE-01 on a session of R1 that started; remove COACH from O1 (ORG-04), then MOVE-01 | COACH; COACHEE; COACHEE | 409 each, `details.reason` `requested_time_passed`; `session_started`; `participant_not_a_member` with `details.user_id` COACH_ID | `domain::coaching_session_move_request::{accept, ask}` | Re-add COACH afterwards |
+| MOVE-18 | POST /coaching_sessions/S1/move_requests/MR1/decline `{note: "kumquat: can't that week"}` after MOVE-01; then GET /coaching_sessions/S1 | COACH; COACHEE | 200 `status` `declined`, `answer_note` the note; COACHEE's `move_request` is MR1 with that `answer_note`, COACH's null | `domain::coaching_session_move_request::decline`; `entity_api::coaching_session_move_request::decline` | |
+| MOVE-19 | MOVE-09 sent three ways: no body and no `content-type`; `content-type: application/json` and an empty body; `{}` | COACH | 200 each, `answer_note` null | `web/src/extractors/optional_json.rs` | Ask again between rows |
+| MOVE-20 | MOVE-18 with a 501-character `note`; then with `note` `"   "` and MOVE-01 with `note` `"   "` | COACH; COACH and COACHEE | 422 `error` `validation_error`, psql: MR1 still `pending`; then 200, psql: `note` and `answer_note` null | `entity_api::coaching_session_move_request::{create, decline}` (`checked_note`) | A non-blank note is stored as sent, untrimmed |
+| MOVE-21 | GET /coaching_sessions/S1 and GET /users/{self}/coaching_sessions after MOVE-08, then POST .../MR1/seen twice, then the GETs again | COACHEE, COACH | COACHEE: MR1 `accepted`, then 204 twice, then null; COACH: null throughout. MOVE-14's direct move to START shows the same to COACHEE | `entity_api::coaching_session_move_request::find_for_readers` | Only the latest request shows: an accept followed by a new request that is withdrawn reads null |
 
 ## 5. Background jobs and emails
 
@@ -1396,3 +1403,7 @@ a frozen `domain` test, or by hand with the reason.
 | MOVE-15 | `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_lapses_its_relationships_pending_move_requests_only` |
 | MOVE-16 | `domain/src/coaching_session_move_request_sqlite_tests.rs::cancelling_a_session_with_a_pending_request_removes_the_request` |
 | MOVE-17 | `web/src/controller/coaching_session/move_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason` |
+| MOVE-18 | `web/src/controller/coaching_session/move_request_controller_sqlite_tests.rs::the_coach_declines_with_a_note_the_coachee_reads`, `domain/src/coaching_session_move_request_sqlite_tests.rs::answering_records_who_and_when_and_withdrawing_does_not` |
+| MOVE-19 | `web/src/controller/coaching_session/move_request_controller_sqlite_tests.rs::a_decline_needs_no_body` |
+| MOVE-20 | `web/src/controller/coaching_session/move_request_controller_sqlite_tests.rs::a_decline_note_over_500_characters_is_refused`, `domain/src/coaching_session_move_request_sqlite_tests.rs::an_answer_note_may_be_500_characters_but_not_501`, `domain/src/coaching_session_move_request_sqlite_tests.rs::blank_notes_are_stored_as_null_and_others_as_sent` |
+| MOVE-21 | `web/src/controller/coaching_session/move_request_controller_sqlite_tests.rs::the_requester_sees_an_accept_until_they_mark_it_seen`, `domain/src/coaching_session_move_request_sqlite_tests.rs::an_unseen_answer_shows_only_to_its_requester`, `domain/src/coaching_session_move_request_sqlite_tests.rs::a_seen_answer_no_longer_shows`, `domain/src/coaching_session_move_request_sqlite_tests.rs::a_direct_move_to_the_requested_start_accepts_the_request`, `domain/src/coaching_session_move_request_sqlite_tests.rs::an_older_accept_hides_behind_a_newer_withdrawn_request_from_its_requester`, `domain/src/coaching_session_move_request_sqlite_tests.rs::an_unseen_accept_still_shows_its_requester_once_the_session_started` |

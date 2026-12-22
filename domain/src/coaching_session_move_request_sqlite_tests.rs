@@ -73,6 +73,7 @@ async fn seed_request(
         status: Set(status),
         answered_by_user_id: Set(None),
         answered_at: Set(None),
+        answer_note: Set(None),
         requester_seen_at: Set(None),
         created_at: Set(created_at.into()),
         updated_at: Set(created_at.into()),
@@ -145,42 +146,47 @@ async fn a_pending_request_shows_to_any_reader() {
 }
 
 #[tokio::test]
-async fn an_unseen_decline_shows_only_to_its_requester() {
+async fn an_unseen_answer_shows_only_to_its_requester() {
     within_time_limit(async {
         let db = database().await;
-        let (session_id, requester_id) = seed_coaching_session(&db).await;
         let other_reader = seed_user(&db).await;
-        let declined =
-            seed_request(&db, session_id, requester_id, Status::Declined, minute(0)).await;
+        for status in [Status::Declined, Status::Accepted] {
+            let (session_id, requester_id) = seed_coaching_session(&db).await;
+            let answered = seed_request(&db, session_id, requester_id, status, minute(0)).await;
 
-        assert_eq!(
-            seen_by(&db, &[session_id], requester_id).await,
-            BTreeMap::from([(session_id, declined.id)])
-        );
-        assert_eq!(
-            seen_by(&db, &[session_id], other_reader).await,
-            BTreeMap::new()
-        );
+            assert_eq!(
+                seen_by(&db, &[session_id], requester_id).await,
+                BTreeMap::from([(session_id, answered.id)]),
+                "{status:?}"
+            );
+            assert_eq!(
+                seen_by(&db, &[session_id], other_reader).await,
+                BTreeMap::new(),
+                "{status:?}"
+            );
+        }
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_seen_decline_no_longer_shows() {
+async fn a_seen_answer_no_longer_shows() {
     within_time_limit(async {
         let db = database().await;
-        let (session_id, requester_id) = seed_coaching_session(&db).await;
-        let declined =
-            seed_request(&db, session_id, requester_id, Status::Declined, minute(0)).await;
+        for status in [Status::Declined, Status::Accepted] {
+            let (session_id, requester_id) = seed_coaching_session(&db).await;
+            let answered = seed_request(&db, session_id, requester_id, status, minute(0)).await;
 
-        coaching_session_move_request::mark_seen(&db, declined.id)
-            .await
-            .expect("the answer is marked seen");
+            coaching_session_move_request::mark_seen(&db, answered.id)
+                .await
+                .expect("the answer is marked seen");
 
-        assert_eq!(
-            seen_by(&db, &[session_id], requester_id).await,
-            BTreeMap::new()
-        );
+            assert_eq!(
+                seen_by(&db, &[session_id], requester_id).await,
+                BTreeMap::new(),
+                "{status:?}"
+            );
+        }
     })
     .await;
 }
@@ -221,6 +227,22 @@ async fn an_older_decline_hides_behind_a_newer_request_from_its_requester() {
         let db = database().await;
         let (session_id, requester_id) = seed_coaching_session(&db).await;
         seed_request(&db, session_id, requester_id, Status::Declined, minute(0)).await;
+        seed_request(&db, session_id, requester_id, Status::Withdrawn, minute(5)).await;
+
+        assert_eq!(
+            seen_by(&db, &[session_id], requester_id).await,
+            BTreeMap::new()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_older_accept_hides_behind_a_newer_withdrawn_request_from_its_requester() {
+    within_time_limit(async {
+        let db = database().await;
+        let (session_id, requester_id) = seed_coaching_session(&db).await;
+        seed_request(&db, session_id, requester_id, Status::Accepted, minute(0)).await;
         seed_request(&db, session_id, requester_id, Status::Withdrawn, minute(5)).await;
 
         assert_eq!(
@@ -395,10 +417,10 @@ async fn answering_records_who_and_when_and_withdrawing_does_not() {
         };
         let (decline_id, withdraw_id) = (to_decline.id, to_withdraw.id);
 
-        coaching_session_move_request::set_status(&db, to_decline, Status::Declined, Some(user_id))
+        coaching_session_move_request::decline(&db, to_decline, user_id, Some("No".into()))
             .await
             .expect("the request is declined");
-        coaching_session_move_request::set_status(&db, to_withdraw, Status::Withdrawn, None)
+        coaching_session_move_request::withdraw(&db, to_withdraw)
             .await
             .expect("the request is withdrawn");
 
@@ -406,11 +428,13 @@ async fn answering_records_who_and_when_and_withdrawing_does_not() {
         assert_eq!(declined.status, Status::Declined);
         assert_eq!(declined.answered_by_user_id, Some(user_id));
         assert!(declined.answered_at.is_some());
+        assert_eq!(declined.answer_note.as_deref(), Some("No"));
 
         let withdrawn = read(withdraw_id).await;
         assert_eq!(withdrawn.status, Status::Withdrawn);
         assert_eq!(withdrawn.answered_by_user_id, None);
         assert_eq!(withdrawn.answered_at, None);
+        assert_eq!(withdrawn.answer_note, None);
     })
     .await;
 }
@@ -468,6 +492,82 @@ async fn a_note_may_be_500_characters_but_not_501() {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, accepted.id);
         assert_eq!(stored[0].note, Some(at_cap));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_note_may_be_500_characters_but_not_501() {
+    within_time_limit(async {
+        let db = database().await;
+        let (session_id, requester_id) = seed_coaching_session(&db).await;
+        let request = seed_request(&db, session_id, requester_id, Status::Pending, minute(0)).await;
+
+        let refused = coaching_session_move_request::decline(
+            &db,
+            request.clone(),
+            requester_id,
+            Some("é".repeat(MAX_NOTE_LEN + 1)),
+        )
+        .await
+        .expect_err("a 501-character note is refused");
+        assert_eq!(
+            refused.error_kind,
+            EntityApiErrorKind::TextTooLong {
+                field: "note",
+                max: 500,
+                actual: 501,
+            }
+        );
+        assert_eq!(read_request(&db, request.id).await.status, Status::Pending);
+
+        let at_cap = "é".repeat(MAX_NOTE_LEN);
+        coaching_session_move_request::decline(
+            &db,
+            request.clone(),
+            requester_id,
+            Some(at_cap.clone()),
+        )
+        .await
+        .expect("a 500-character note is accepted");
+        assert_eq!(
+            read_request(&db, request.id).await.answer_note,
+            Some(at_cap)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn blank_notes_are_stored_as_null_and_others_as_sent() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let session = s.session().await;
+        let asked = ask(
+            &s.db,
+            &EventPublisher::new(),
+            &s.move_permit().await,
+            &session,
+            session.date + TimeDelta::hours(2),
+            Some("   ".into()),
+        )
+        .await
+        .expect("asked");
+        s.decline(asked.id, Some(" \n\t ".into()))
+            .await
+            .expect("declined");
+
+        let row = read_request(&s.db, asked.id).await;
+        assert_eq!((row.note, row.answer_note), (None, None));
+
+        let (other_session, _) = seed_coaching_session(&s.db).await;
+        let padded = create(&s.db, other_session, s.coachee, Some(" Friday? ".into()))
+            .await
+            .expect("asked");
+        assert_eq!(
+            read_request(&s.db, padded.id).await.note.as_deref(),
+            Some(" Friday? ")
+        );
     })
     .await;
 }
@@ -572,6 +672,19 @@ impl Scene {
             &session,
             session.date + later,
             None,
+        )
+        .await
+    }
+
+    /// The coach declines request `request_id` with `note`.
+    async fn decline(&self, request_id: Id, note: Option<String>) -> Result<Model, Error> {
+        decline(
+            &self.db,
+            &EventPublisher::new(),
+            &self.scheduling_permit().await,
+            &self.session().await,
+            request_id,
+            note,
         )
         .await
     }
@@ -877,7 +990,8 @@ async fn an_answered_request_cannot_be_answered_again() {
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
         let permit = s.scheduling_permit().await;
 
-        let declined = decline(&s.db, &EventPublisher::new(), &permit, &session, request.id)
+        let declined = s
+            .decline(request.id, None)
             .await
             .expect("the request is declined");
         assert_eq!(declined.status, Status::Declined);
@@ -892,9 +1006,7 @@ async fn an_answered_request_cannot_be_answered_again() {
             reason(accepted),
             (409, "move_request_not_pending".to_string())
         );
-        let declined_again = decline(&s.db, &EventPublisher::new(), &permit, &session, request.id)
-            .await
-            .expect_err("refused");
+        let declined_again = s.decline(request.id, None).await.expect_err("refused");
         assert_eq!(
             reason(declined_again),
             (409, "move_request_not_pending".to_string())
@@ -923,7 +1035,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
 
         for err in [
             accept(&s.db, &publisher, &permit, &session, request.id).await,
-            decline(&s.db, &publisher, &permit, &session, request.id).await,
+            decline(&s.db, &publisher, &permit, &session, request.id, None).await,
             withdraw(
                 &s.db,
                 &publisher,
@@ -1022,7 +1134,7 @@ async fn a_request_of_another_session_is_not_found() {
 
         for err in [
             accept(&s.db, &publisher, &permit, &other, request.id).await,
-            decline(&s.db, &publisher, &permit, &other, request.id).await,
+            decline(&s.db, &publisher, &permit, &other, request.id, None).await,
             withdraw(&s.db, &publisher, &coachee, &other, request.id).await,
         ] {
             assert_eq!(refusal(err.expect_err("refused")).0, 404);
@@ -1045,15 +1157,9 @@ async fn the_requester_marks_an_answer_seen_once() {
         let s = upcoming().await;
         let session = s.session().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-        decline(
-            &s.db,
-            &EventPublisher::new(),
-            &s.scheduling_permit().await,
-            &session,
-            request.id,
-        )
-        .await
-        .expect("the request is declined");
+        s.decline(request.id, None)
+            .await
+            .expect("the request is declined");
 
         let by_coach = mark_seen(&s.db, &s.user(s.coach).await, &session, request.id)
             .await
@@ -1113,6 +1219,14 @@ async fn a_direct_move_to_the_requested_start_accepts_the_request() {
         let row = read_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Accepted);
         assert_eq!(row.answered_by_user_id, Some(s.coach));
+        assert_eq!(
+            seen_by(&s.db, &[s.session_id], s.coachee).await,
+            BTreeMap::from([(s.session_id, request.id)])
+        );
+        assert_eq!(
+            seen_by(&s.db, &[s.session_id], s.coach).await,
+            BTreeMap::new()
+        );
     })
     .await;
 }
@@ -1243,6 +1357,32 @@ async fn readers_do_not_see_a_pending_request_once_its_session_started() {
             BTreeSet::from([s.session_id])
         );
         assert_eq!(seen(&started).await, BTreeSet::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unseen_accept_still_shows_its_requester_once_the_session_started() {
+    within_time_limit(async {
+        let db = database().await;
+        let (session_id, requester_id) = seed_coaching_session(&db).await;
+        let accepted =
+            seed_request(&db, session_id, requester_id, Status::Accepted, minute(0)).await;
+        let started = coaching_sessions::Model {
+            date: Utc::now().naive_utc() - TimeDelta::minutes(1),
+            ..entity_api::coaching_session::find_by_id(&db, session_id)
+                .await
+                .expect("the session reads")
+        };
+
+        let shown = coaching_session_move_request::find_for_readers(&db, [&started], requester_id)
+            .await
+            .expect("the requests read");
+
+        assert_eq!(
+            shown.get(&session_id).map(|request| request.id),
+            Some(accepted.id)
+        );
     })
     .await;
 }

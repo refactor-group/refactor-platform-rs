@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use chrono::{TimeDelta, Utc};
 use domain::test_utils::sqlite::fixture::{
@@ -54,8 +55,19 @@ async fn coachee_asks(app: &mut TestApp) -> Id {
 
 /// `caller` applies `action` to `request` on S1.
 async fn act(app: &mut TestApp, caller: Caller, request: Id, action: &str) -> (StatusCode, Value) {
+    act_with(app, caller, request, action, None).await
+}
+
+/// `caller` applies `action` to `request` on S1, sending `body`.
+async fn act_with(
+    app: &mut TestApp,
+    caller: Caller,
+    request: Id,
+    action: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let path = request_path(app.fixture.s1, request, action);
-    let reply = app.send(caller, Method::POST, &path, None).await;
+    let reply = app.send(caller, Method::POST, &path, body).await;
     (reply.status, reply.body)
 }
 
@@ -136,6 +148,7 @@ async fn the_coachee_asks_to_move_a_session() {
                 "requested_start",
                 "note",
                 "status",
+                "answer_note",
                 "created_at",
             ])
         );
@@ -144,6 +157,7 @@ async fn the_coachee_asks_to_move_a_session() {
         assert_eq!(request["requested_start"], body["requested_start"]);
         assert_eq!(request["note"], body["note"]);
         assert_eq!(request["status"], "pending");
+        assert_eq!(request["answer_note"], Value::Null);
     })
     .await;
 }
@@ -339,6 +353,103 @@ async fn the_reads_show_each_participant_the_request_they_should_see() {
         assert_eq!(shown["status"], "declined");
 
         act(&mut app, Caller::Coachee, request, "seen").await;
+        assert_eq!(shown_to(&mut app, Caller::Coachee).await, None);
+    })
+    .await;
+}
+
+/// MOVE-18: a decline note reaches the response and the requester's reads.
+#[tokio::test]
+async fn the_coach_declines_with_a_note_the_coachee_reads() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let request = coachee_asks(&mut app).await;
+
+        let note = json!({ "note": "Can't that week" });
+        let (status, body) =
+            act_with(&mut app, Caller::Coach, request, "decline", Some(note)).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["answer_note"], "Can't that week");
+        let shown = read_move_request(&mut app, Caller::Coachee).await;
+        assert_eq!(shown["answer_note"], "Can't that week");
+        assert_eq!(shown_to(&mut app, Caller::Coachee).await, Some(request));
+        assert_eq!(shown_to(&mut app, Caller::Coach).await, None);
+    })
+    .await;
+}
+
+/// MOVE-19: no body, an empty JSON body and `{}` each decline with no note.
+#[tokio::test]
+async fn a_decline_needs_no_body() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+
+        let json: &[(&str, &str)] = &[("content-type", "application/json")];
+        for (send, headers, body) in [
+            ("no body", &[][..], ""),
+            ("empty body", json, ""),
+            ("{}", json, "{}"),
+        ] {
+            let request = coachee_asks(&mut app).await;
+            let path = request_path(app.fixture.s1, request, "decline");
+            let reply = app
+                .send_with(
+                    Caller::Coach,
+                    Method::POST,
+                    &path,
+                    headers,
+                    Body::from(body),
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{send}: {}", reply.body);
+            assert_eq!(reply.body["data"]["status"], "declined", "{send}");
+            assert_eq!(reply.body["data"]["answer_note"], Value::Null, "{send}");
+        }
+    })
+    .await;
+}
+
+/// MOVE-20: a decline note over 500 characters is refused and the request stays pending.
+#[tokio::test]
+async fn a_decline_note_over_500_characters_is_refused() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let request = coachee_asks(&mut app).await;
+
+        let note = json!({ "note": "k".repeat(501) });
+        let (status, body) =
+            act_with(&mut app, Caller::Coach, request, "decline", Some(note)).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"], "validation_error");
+        assert_eq!(shown_to(&mut app, Caller::Coach).await, Some(request));
+        let shown = read_move_request(&mut app, Caller::Coach).await;
+        assert_eq!(shown["status"], "pending");
+    })
+    .await;
+}
+
+/// MOVE-21: an accept shows only to the requester, until they mark it seen.
+#[tokio::test]
+async fn the_requester_sees_an_accept_until_they_mark_it_seen() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let request = coachee_asks(&mut app).await;
+
+        let (status, body) = act(&mut app, Caller::Coach, request, "accept").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        assert_eq!(shown_to(&mut app, Caller::Coachee).await, Some(request));
+        let shown = read_move_request(&mut app, Caller::Coachee).await;
+        assert_eq!(shown["status"], "accepted");
+        assert_eq!(shown["answer_note"], Value::Null);
+        assert_eq!(shown_to(&mut app, Caller::Coach).await, None);
+
+        for _ in 0..2 {
+            let (status, body) = act(&mut app, Caller::Coachee, request, "seen").await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        }
         assert_eq!(shown_to(&mut app, Caller::Coachee).await, None);
     })
     .await;

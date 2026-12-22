@@ -38,6 +38,7 @@ impl MigrationTrait for Migration {
                 answered_by_user_id UUID
                     REFERENCES refactor_platform.users(id) ON DELETE SET NULL,
                 answered_at TIMESTAMPTZ,
+                answer_note VARCHAR(500),
                 requester_seen_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()

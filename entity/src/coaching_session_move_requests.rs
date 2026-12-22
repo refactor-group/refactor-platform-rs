@@ -36,6 +36,13 @@ pub enum Status {
     Lapsed,
 }
 
+impl Status {
+    /// Whether the coach answered: `accepted` or `declined`.
+    pub fn is_answer(self) -> bool {
+        matches!(self, Self::Accepted | Self::Declined)
+    }
+}
+
 #[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(as = entity::coaching_session_move_requests::Model)]
@@ -52,7 +59,7 @@ pub struct Model {
     pub requester_id: Id,
     /// The start asked for, naive UTC like the session's own `date`.
     pub requested_start: DateTime,
-    /// What the requester wrote, at most 500 characters.
+    /// What the requester wrote, at most 500 characters; null when none or blank.
     pub note: Option<String>,
     /// One of `pending`, `accepted`, `declined`, `withdrawn` or `lapsed`.
     pub status: Status,
@@ -60,6 +67,9 @@ pub struct Model {
     pub answered_by_user_id: Option<Id>,
     #[serde(skip_serializing)]
     pub answered_at: Option<DateTimeWithTimeZone>,
+    /// What the coach wrote when declining, at most 500 characters; null when none or blank,
+    /// and on every other status.
+    pub answer_note: Option<String>,
     /// When the requester saw how their request was answered.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
@@ -88,6 +98,13 @@ pub struct Model {
         on_delete = "Cascade"
     )]
     pub requester: BelongsTo<super::users::Entity>,
+}
+
+impl Model {
+    /// Whether the coach answered and the requester has not yet marked the answer seen.
+    pub fn is_unseen_answer(&self) -> bool {
+        self.status.is_answer() && self.requester_seen_at.is_none()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

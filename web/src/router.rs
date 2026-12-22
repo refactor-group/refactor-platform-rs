@@ -168,6 +168,7 @@ use utoipa_rapidoc::RapiDoc;
                 crate::controller::coaching_session::meeting_recording_controller::StartRecordingParams,
                 crate::controller::coaching_session_controller::SessionWithOrganization,
                 crate::params::coaching_session::move_request::AskParams,
+                crate::params::coaching_session::move_request::DeclineParams,
                 crate::controller::coaching_session_series_controller::SeriesWithSessions,
                 crate::controller::coaching_session::topic_controller::CreateParams,
                 crate::controller::coaching_session::topic_controller::UpdateParams,
