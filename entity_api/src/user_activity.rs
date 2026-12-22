@@ -96,10 +96,10 @@ pub struct MemberActivity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[schema(as = domain::user_activity::ParticipantActivity)]
 pub struct ParticipantActivity {
-    /// The other participant.
+    /// The other participant, or the caller themself in a self-coaching relationship.
     pub user_id: Id,
-    /// Their last signed-in request; null when they have never been seen or are no longer a
-    /// member of the relationship's organization.
+    /// Their last signed-in request anywhere on the platform; null when they have never been
+    /// seen or are no longer a member of the relationship's organization.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_active_at: Option<DateTimeWithTimeZone>,
 }

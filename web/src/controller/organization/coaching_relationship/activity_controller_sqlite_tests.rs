@@ -261,6 +261,23 @@ async fn a_malformed_relationship_id_is_a_bad_request() {
     .await;
 }
 
+/// An organization id that is not a UUID is not found.
+#[tokio::test]
+async fn a_malformed_organization_id_is_not_found() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let path = format!(
+            "/organizations/not-a-uuid/coaching_relationships/{}/activity",
+            app.fixture.r1
+        );
+
+        let reply = app.send(Caller::Coach, Method::GET, &path, None).await;
+
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
 /// A request for an API version the server does not serve is a bad request.
 #[tokio::test]
 async fn an_unknown_api_version_is_a_bad_request() {

@@ -54,11 +54,12 @@ impl Recorder {
 }
 
 /// The last activity of `caller_id`'s other participant in `relationship`, hidden once they
-/// leave its organization.
+/// leave its organization. The caller must already be authorized for `relationship`, as
+/// `CoachingRelationshipAccess` does.
 ///
 /// # Errors
 ///
-/// `Forbidden` when `caller_id` is not a participant; otherwise as `find_by_member`.
+/// `Forbidden` only when `caller_id` holds neither seat; otherwise as `find_by_member`.
 pub async fn of_other_participant(
     db: &impl ConnectionTrait,
     relationship: &coaching_relationships::Model,
