@@ -3,7 +3,6 @@
 //! Each test signs in as one kind of person, calls one of this module's routes against a
 //! real database, and checks that the right people get through and everyone else is refused
 //! with nothing changed.
-//! How the routes behave once allowed is tested in the tests in `meeting_recording_controller.rs`.
 //! `web/src/test_utils/README.md` describes the people and the database.
 
 use axum::http::{Method, StatusCode};
@@ -96,6 +95,37 @@ async fn the_recording_says_why_its_call_ended() {
             "{}",
             known.body
         );
+    })
+    .await;
+}
+
+/// MEET-08
+#[tokio::test]
+async fn a_recording_bot_is_never_sent_to_a_link_that_is_not_https() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let s1 = app.fixture.s1;
+        let path = format!("/coaching_sessions/{s1}/meeting_recording");
+        let before = session_recordings(app.db(), s1).await;
+
+        for link in [
+            "javascript:alert(1)",
+            "http://meet.google.com/abc-defg-hij",
+            "",
+        ] {
+            let reply = app
+                .send(
+                    Caller::Coach,
+                    Method::POST,
+                    &path,
+                    Some(json!({ "meeting_url": link })),
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{link}");
+            assert_eq!(reply.body["error"], "validation_error", "{link}");
+        }
+        assert_eq!(app.take_bot_requests(), vec![]);
+        assert_eq!(session_recordings(app.db(), s1).await, before);
     })
     .await;
 }

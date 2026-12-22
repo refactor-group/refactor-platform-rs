@@ -1450,6 +1450,7 @@ dependencies = [
  "sha2 0.10.9",
  "slugify",
  "tokio",
+ "url",
  "utoipa",
  "utoipa-config",
 ]

@@ -372,6 +372,14 @@ impl From<EntityApiError> for Error {
                     error_kind: DomainErrorKind::Validation(message),
                 };
             }
+            EntityApiErrorKind::MeetingUrlNotHttps => {
+                return Error {
+                    source: Some(Box::new(err)),
+                    error_kind: DomainErrorKind::Validation(
+                        "meeting_url must be an https link".to_string(),
+                    ),
+                };
+            }
             EntityApiErrorKind::OrganizationNameInvalid { message } => {
                 let message = message.clone();
                 return Error {

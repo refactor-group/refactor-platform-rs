@@ -63,6 +63,7 @@ pub(crate) struct UpdateParams {
     /// (PG `SMALLINT` ↔ sqlx-postgres `i16`) and the newtype's inner
     /// representation, so no conversion is needed at any layer.
     pub(crate) duration_minutes: Option<i16>,
+    /// Must be an https link; anything else, empty included, is a 422.
     pub(crate) meeting_url: Option<String>,
     pub(crate) provider: Option<Provider>,
     /// Absent -> leave unchanged. Explicit null -> clear. Value -> set.
@@ -140,6 +141,7 @@ pub(crate) struct CreateParams {
     /// `default_coaching_session_duration_minutes` of the coach, or of the caller in a
     /// colleague relationship.
     pub(crate) duration_minutes: Option<i16>,
+    /// Must be an https link; anything else, empty included, is a 422.
     pub(crate) meeting_url: Option<String>,
     /// The provider to make a meeting link with. Omitted with no `meeting_url` in a colleague
     /// session whose scheduler has no meeting connection, it is filled from the other

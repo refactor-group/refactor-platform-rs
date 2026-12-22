@@ -709,6 +709,7 @@ async fn apply_update(
     coaching_session::validate_duration_in_update_map(&update_map, "duration_minutes")?;
     coaching_session::normalize_title_in_update_map(&mut update_map);
     coaching_session::validate_title_length_in_update_map(&update_map)?;
+    coaching_session::validate_meeting_url_in_update_map(&update_map)?;
 
     // The edit, its SEQUENCE bump and its pending reschedule commit together: a bump that
     // failed on its own would leave the row mutated behind a failed request, and the next
@@ -1264,7 +1265,8 @@ async fn find_reusable_meeting_url(
         coaching_relationship_id,
         *provider,
     )
-    .await?;
+    .await?
+    .filter(|reused| coaching_session::validate_meeting_url(Some(&reused.url)).is_ok());
 
     debug!(
         "Reusable {} meeting URL for coaching relationship {}: {:?}",

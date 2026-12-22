@@ -104,6 +104,25 @@ pub fn validate_title_length_in_update_map(update_map: &UpdateMap) -> Result<(),
     }
 }
 
+/// Reject a meeting link that is not an https URL. `None` passes.
+pub fn validate_meeting_url(meeting_url: Option<&str>) -> Result<(), Error> {
+    match meeting_url {
+        Some(s) if url::Url::parse(s).map_or(true, |u| u.scheme() != "https") => Err(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::MeetingUrlNotHttps,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Validate the update-map `meeting_url` when a value is present.
+pub fn validate_meeting_url_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
+    match update_map.get_value("meeting_url") {
+        Some(Value::String(Some(s))) => validate_meeting_url(Some(s.as_str())),
+        _ => Ok(()),
+    }
+}
+
 /// Empty or whitespace-only title normalizes to `None` (no empty titles stored).
 pub fn normalize_title(title: Option<String>) -> Option<String> {
     title
@@ -138,6 +157,7 @@ pub async fn create(
     let duration = resolve_duration(db, owner_id, requested_duration).await?;
     let title = normalize_title(coaching_session_model.title);
     validate_title_length(title.as_deref())?;
+    validate_meeting_url(coaching_session_model.meeting_url.as_deref())?;
     let now = chrono::Utc::now();
 
     let coaching_session_active_model: ActiveModel = ActiveModel {
@@ -977,6 +997,7 @@ fn advisory_lock_key(session_id: Id) -> i64 {
 /// hydrated state. `target` carries the desired final values for the lazy
 /// fields; immutable columns are preserved.
 pub async fn mark_hydrated(txn: &impl ConnectionTrait, target: &Model) -> Result<Model, Error> {
+    validate_meeting_url(target.meeting_url.as_deref())?;
     let now = chrono::Utc::now();
     let active_model = ActiveModel {
         id: Unchanged(target.id),
@@ -997,21 +1018,6 @@ pub async fn mark_hydrated(txn: &impl ConnectionTrait, target: &Model) -> Result
         meeting_url_created_by_user_id: Set(target.meeting_url_created_by_user_id),
     };
     Ok(active_model.update(txn).await?.try_into_model()?)
-}
-
-pub async fn update_meeting(
-    db: &DatabaseConnection,
-    id: Id,
-    meeting_url: String,
-    provider: Provider,
-) -> Result<Model, Error> {
-    let session = find_by_id(db, id).await?;
-    let mut active_model: ActiveModel = session.into();
-    active_model.meeting_url = Set(Some(meeting_url));
-    active_model.provider = Set(Some(provider));
-    active_model.updated_at = Set(chrono::Utc::now().into());
-
-    Ok(active_model.save(db).await?.try_into_model()?)
 }
 
 /// Bump a session's `ical_sequence` by 1 (RFC 5545 SEQUENCE for calendar updates).

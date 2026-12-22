@@ -501,6 +501,9 @@ How to read the tables:
 | MEET-04 | POST /coaching_sessions/S1/meeting_recording `{meeting_url}` | COACHEE | 200 (201) | `web/src/extractors/coaching_session_access.rs:193` | URL is caller supplied; not tied to an account |
 | MEET-05 | GET /oauth/connections, GET/DELETE /oauth/connections/{provider} | any authenticated caller | 200, caller's own connections | `web/src/router.rs:802`, `:804` (auth only) | Self scoped, no relationship data. Listed so MEET-01 has its prerequisite |
 | MEET-06 | GET /oauth/{provider}/authorize, GET /oauth/connections, GET/DELETE /oauth/connections/{provider} | not signed in | 401 | `web/src/middleware/auth.rs:25`; `web/src/extractors/authenticated_user.rs:28` | The provider's callback takes no session |
+| MEET-07 | POST /coaching_sessions and PUT /coaching_sessions/S1 with `meeting_url` `javascript:alert(1)`, then `http://meet.google.com/kum-quat-r1`, then `""` | COACH | 422, `error` `validation_error`, message `meeting_url must be an https link`; no session created, S1's link unchanged | `entity_api/src/coaching_session.rs` `validate_meeting_url` | Omitting `meeting_url` or sending null is still allowed |
+| MEET-08 | POST /coaching_sessions/S1/meeting_recording `{meeting_url}` with `javascript:alert(1)`, `http://...` or `""` | COACH | 422 `validation_error`; no recording row, no bot sent | `domain/src/meeting_recording.rs` `start` | An empty link was a 400 before |
+| MEET-09 | POST /coaching_sessions with `provider` `google` on R1, after S1's stored link is set to `javascript:alert(1)` in the database | COACH | 200 (201); the new session does not reuse S1's link | `domain/src/coaching_session.rs` `find_reusable_meeting_url` | A stored link from before the rule is never copied onto a new session |
 
 ### 4.10 Search (`SRCH`)
 
@@ -1098,6 +1101,9 @@ a frozen `domain` test, or by hand with the reason.
 | MEET-04 | `web/src/controller/coaching_session/meeting_recording_controller_sqlite_tests.rs::either_participant_starts_a_recording_bot` |
 | MEET-05 | `web/src/controller/oauth_controller_sqlite_tests.rs::every_caller_reaches_only_their_own_connections` |
 | MEET-06 | `web/src/controller/oauth_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_connections` |
+| MEET-07 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_meeting_link_that_is_not_https_is_refused` |
+| MEET-08 | `web/src/controller/coaching_session/meeting_recording_controller_sqlite_tests.rs::a_recording_bot_is_never_sent_to_a_link_that_is_not_https` |
+| MEET-09 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_stored_link_that_is_not_https_is_not_reused` |
 | SRCH-01 | by hand: full-text search |
 | SRCH-02 | by hand: full-text search |
 | SRCH-03 | by hand: full-text search |

@@ -67,6 +67,7 @@ pub async fn start(
     relationship: &coaching_relationships::Model,
     meeting_url: &str,
 ) -> Result<Model, Error> {
+    entity_api::coaching_session::validate_meeting_url(Some(meeting_url))?;
     let provider = provider.ok_or_else(|| {
         warn!("Recording bot provider not configured");
         Error {
