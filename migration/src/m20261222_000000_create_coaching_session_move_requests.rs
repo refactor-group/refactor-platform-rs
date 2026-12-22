@@ -22,6 +22,14 @@ impl MigrationTrait for Migration {
         )
         .await?;
 
+        // Session starts are stored on the minute.
+        db.execute_unprepared(
+            "UPDATE refactor_platform.coaching_sessions
+             SET date = date_trunc('minute', date)
+             WHERE date <> date_trunc('minute', date)",
+        )
+        .await?;
+
         // A participant's request for a session to start at a new time.
         db.execute_unprepared(
             "CREATE TABLE IF NOT EXISTS refactor_platform.coaching_session_move_requests (
@@ -75,6 +83,7 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
+        // Session starts stay on the minute: the seconds `up` dropped are gone, and no code needs them.
         db.execute_unprepared(
             "DROP TABLE IF EXISTS refactor_platform.coaching_session_move_requests",
         )

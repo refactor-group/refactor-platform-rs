@@ -119,6 +119,11 @@ pub(crate) fn not_found() -> Error {
     }
 }
 
+/// The one row an update returned, or `RecordNotFound` when it matched none.
+pub(crate) fn only_updated<T>(rows: Vec<T>) -> Result<T, Error> {
+    rows.into_iter().next().ok_or_else(not_found)
+}
+
 /// Refuses `text` longer than `max` characters as `TextTooLong` on `field`. Counts characters,
 /// not bytes, as a `VARCHAR(n)` bound does.
 pub fn check_text_length(field: &'static str, text: &str, max: usize) -> Result<(), Error> {

@@ -206,9 +206,7 @@ pub(crate) async fn settle_on_move(
                     .get(&request.coaching_session_id)
                     .is_some_and(|session| session.to == request.requested_start)
             });
-    for request in met {
-        move_request::accept(txn, request, actor).await?;
-    }
+    move_request::accept_all(txn, met, actor).await?;
     let (started, upcoming): (Vec<Pending>, Vec<Pending>) =
         missed.into_iter().partition(|request| {
             sessions

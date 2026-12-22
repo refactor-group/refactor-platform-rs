@@ -1,9 +1,10 @@
-use super::error::{EntityApiErrorKind, Error};
+use super::error::{only_updated, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session_series;
 pub use entity::coaching_session_series::Model;
 use entity::coaching_session_series::{ActiveModel, Column, Entity};
 use entity::Id;
 use log::debug;
+use sea_orm::sea_query::LockType;
 use sea_orm::{
     entity::prelude::*, ActiveValue::Set, ConnectionTrait, ExprTrait, QueryOrder, TryIntoModel,
 };
@@ -37,9 +38,13 @@ pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Erro
 }
 
 /// Reads a series and locks its row until the transaction ends, so its rule cannot change
-/// under a caller planning from it.
-pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    crate::query::find_by_id_for_update::<Entity>(db, id).await
+/// under a caller planning from it. The lock is `FOR NO KEY UPDATE`: it serializes writers
+/// of the series but not a session write whose foreign key check shares the series key.
+pub async fn find_by_id_for_no_key_update(
+    db: &impl ConnectionTrait,
+    id: Id,
+) -> Result<Model, Error> {
+    crate::query::find_by_id_locked::<Entity>(db, id, LockType::NoKeyUpdate).await
 }
 
 /// Returns every series owned by the given coaching relationship, most-recently
@@ -76,13 +81,9 @@ pub async fn update_rule(
         )
         .filter(Column::Id.eq(id))
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// Bump a series' `ical_sequence` by 1 without touching its rule.
@@ -95,13 +96,9 @@ pub async fn increment_ical_sequence(db: &impl ConnectionTrait, id: Id) -> Resul
         .col_expr(Column::IcalSequence, Expr::col(Column::IcalSequence).add(1))
         .filter(Column::Id.eq(id))
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// Deletes a series and records it as cancelled. Returns whether there was one to delete.

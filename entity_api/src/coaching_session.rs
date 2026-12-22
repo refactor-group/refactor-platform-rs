@@ -1,4 +1,4 @@
-use super::error::{check_text_length, EntityApiErrorKind, Error};
+use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session;
 use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
 use crate::duration::Duration;
@@ -272,12 +272,25 @@ pub async fn find_by_series_id(
     db: &impl ConnectionTrait,
     series_id: Id,
 ) -> Result<Vec<Model>, Error> {
-    Ok(Entity::find()
+    Ok(in_series(series_id).all(db).await?)
+}
+
+/// [`find_by_series_id`], each row locked until the transaction ends. Rows are locked in id
+/// order, so two callers locking overlapping sessions cannot deadlock. An action, agreement
+/// or topic added meanwhile takes a key lock on its session, so it waits for the transaction
+/// instead of landing between a check of the rows' content and their deletion.
+pub async fn find_by_series_id_for_update(
+    db: &impl ConnectionTrait,
+    series_id: Id,
+) -> Result<Vec<Model>, Error> {
+    let mut sessions = Entity::find()
         .filter(Column::CoachingSessionSeriesId.eq(series_id))
-        .order_by_asc(Column::Date)
         .order_by_asc(Column::Id)
+        .lock_exclusive()
         .all(db)
-        .await?)
+        .await?;
+    sessions.sort_by_key(|session| (session.date, session.id));
+    Ok(sessions)
 }
 
 /// Returns sessions for the given series whose `date` is greater than or
@@ -288,12 +301,18 @@ pub async fn find_future_sessions_by_series_id(
     series_id: Id,
     boundary: chrono::NaiveDateTime,
 ) -> Result<Vec<Model>, Error> {
-    Ok(Entity::find()
-        .filter(Column::CoachingSessionSeriesId.eq(series_id))
+    Ok(in_series(series_id)
         .filter(Column::Date.gte(boundary))
-        .order_by_asc(Column::Date)
         .all(db)
         .await?)
+}
+
+/// The sessions of series `series_id`, by date, ties by id.
+fn in_series(series_id: Id) -> Select<Entity> {
+    Entity::find()
+        .filter(Column::CoachingSessionSeriesId.eq(series_id))
+        .order_by_asc(Column::Date)
+        .order_by_asc(Column::Id)
 }
 
 /// Bulk-deletes coaching sessions by id and records each one deleted as gone for `reason`.
@@ -362,31 +381,9 @@ pub async fn move_to_slot(
     };
     update
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
-}
-
-/// Locks the session rows `ids` until the transaction ends. An action, agreement or topic
-/// added meanwhile takes a key lock on its session, so it waits for the transaction
-/// instead of landing between a check of the rows' content and their deletion.
-pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<(), Error> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .filter(Column::Id.is_in(ids.iter().copied()))
-        .lock_exclusive()
-        .into_tuple::<Id>()
-        .all(db)
-        .await?;
-    Ok(())
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// The sessions among `ids` holding something a delete would lose: an action, agreement,
@@ -1010,13 +1007,9 @@ pub async fn increment_ical_sequence(db: &impl ConnectionTrait, id: Id) -> Resul
         .col_expr(Column::IcalSequence, Expr::col(Column::IcalSequence).add(1))
         .filter(Column::Id.eq(id))
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// Raise every session in a series to at least `floor`.

@@ -1,5 +1,6 @@
 use crate::error::{not_found, Error};
 use entity::Id;
+use sea_orm::sea_query::LockType;
 use sea_orm::strum::IntoEnumIterator;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, Order, PrimaryKeyTrait,
@@ -162,8 +163,25 @@ where
     E: EntityTrait,
     Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
 {
+    find_by_id_locked::<E>(db, id, LockType::Update).await
+}
+
+/// Reads row `id` of `E` and holds a `lock` on it until the caller's transaction ends.
+///
+/// # Errors
+///
+/// `RecordNotFound` when there is none.
+pub async fn find_by_id_locked<E>(
+    db: &impl ConnectionTrait,
+    id: Id,
+    lock: LockType,
+) -> Result<E::Model, Error>
+where
+    E: EntityTrait,
+    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
     E::find_by_id(id)
-        .lock_exclusive()
+        .lock(lock)
         .one(db)
         .await?
         .ok_or_else(not_found)

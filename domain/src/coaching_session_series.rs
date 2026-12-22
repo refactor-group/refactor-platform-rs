@@ -616,12 +616,15 @@ pub(crate) async fn reschedule_following(
         false => with_empty_notes(db, config, &draft.leftovers).await?,
     };
 
-    // Session locks first, then the series row: the order the other series writes take.
+    // Session locks first, then the series row: the order the other series writes take, and
+    // the order an accept or edit takes, whose session write key-shares the series row. The
+    // plan reads the locked rows, so an accept or edit in flight lands first or waits.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     entity_api::coaching_session::acquire_advisory_locks(&txn, draft.affected_ids()).await?;
-    let existing = coaching_session_series::find_by_id_for_update(&txn, series_id).await?;
+    let sessions =
+        entity_api::coaching_session::find_by_series_id_for_update(&txn, series_id).await?;
+    let existing = coaching_session_series::find_by_id_for_no_key_update(&txn, series_id).await?;
     let existing_rule = rule_of(&existing)?;
-    let sessions = entity_api::coaching_session::find_by_series_id(&txn, series_id).await?;
     let plan = plan_following(&existing_rule, &sessions, &request, owner_zone, now)?;
     ensure_planned_as_drafted(&draft, &plan)?;
 
@@ -638,7 +641,6 @@ pub(crate) async fn reschedule_following(
     ensure_required_participants_are_members(&relationship, &member_ids)?;
 
     let leftover_ids = plan.leftover_ids();
-    entity_api::coaching_session::lock_for_update(&txn, &leftover_ids).await?;
     let with_content =
         entity_api::coaching_session::find_ids_with_content(&txn, &leftover_ids, &empty_notes)
             .await?;
@@ -1458,7 +1460,7 @@ mod tests {
             .iter()
             .rposition(|stmt| stmt.sql.contains("pg_advisory_xact_lock($1)"))
             .expect("session locks");
-        let series_lock = at(r#""coaching_session_series"."id" = $1 LIMIT $2 FOR UPDATE"#);
+        let series_lock = at(r#""coaching_session_series"."id" = $1 LIMIT $2 FOR NO KEY UPDATE"#);
         let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
         let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
         assert!(
@@ -1507,9 +1509,9 @@ mod tests {
         let db = invite_loads(db, p.relationship.organization_id, &p.coach, &p.coachee)
             // the moved session's goals
             .append_query_results::<entity::goals::Model, _, _>(vec![vec![]])
-            // the series, locked, then its sessions
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             // update_rule in place, then move_to_slot × 2
             .append_query_results(vec![vec![bumped]])
             .append_query_results(vec![vec![moved[0].clone()]])
@@ -2240,9 +2242,9 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![members(&[relationship.coach_id])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             .into_connection();
 
         let err = reschedule_following(
@@ -2282,9 +2284,9 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![members(&[])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             .into_connection();
 
         let rescheduled = reschedule_following(
@@ -2354,9 +2356,9 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![members(&[])])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             .into_connection();
 
         let rescheduled = reschedule_following(
@@ -2399,11 +2401,10 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
-            // the leftovers, locked, then the content UNION
-            .append_query_results(vec![vec![noted(sessions[1].id), noted(with_note)]])
+            .append_query_results(vec![vec![series.clone()]])
+            // the content UNION
             .append_query_results(vec![vec![noted(with_note)]])
             .into_connection();
 
@@ -2438,28 +2439,27 @@ mod tests {
         let sql = written_sql(db);
         assert!(writes(&sql).is_empty(), "a refusal must not write: {sql:?}");
 
-        // Session locks, then the series row, then the leftovers, then their content: the
-        // rule is read locked, and nothing can land on a leftover after it is checked.
+        // Session locks, then the series' session rows, then the series row, then the
+        // leftovers' content: the rule is read locked, and nothing can land on a leftover after
+        // it is checked.
         let position = |needle: &str| first(&sql, needle);
         let last_advisory_lock = sql
             .iter()
             .rposition(|s| s.contains("pg_advisory_xact_lock"))
             .expect("session locks");
-        let series_lock = position(
-            r#"FROM "refactor_platform"."coaching_session_series" WHERE "coaching_session_series"."id" = $1 LIMIT $2 FOR UPDATE"#,
+        let sessions_lock = position(
+            r#"WHERE "coaching_sessions"."coaching_session_series_id" = $1 ORDER BY "coaching_sessions"."id" ASC FOR UPDATE"#,
         );
-        let leftover_lock = position(
-            r#"SELECT "coaching_sessions"."id" FROM "refactor_platform"."coaching_sessions" WHERE "coaching_sessions"."id" IN"#,
+        let series_lock = position(
+            r#"FROM "refactor_platform"."coaching_session_series" WHERE "coaching_session_series"."id" = $1 LIMIT $2 FOR NO KEY UPDATE"#,
         );
         let content_check = position(r#"FROM "refactor_platform"."actions""#);
-        assert!(last_advisory_lock < series_lock, "{sql:?}");
-        assert!(series_lock < leftover_lock, "{sql:?}");
         assert!(
-            sql[leftover_lock].ends_with("FOR UPDATE"),
-            "{}",
-            sql[leftover_lock]
+            last_advisory_lock < sessions_lock
+                && sessions_lock < series_lock
+                && series_lock < content_check,
+            "{sql:?}"
         );
-        assert!(leftover_lock < content_check, "{sql:?}");
     }
 
     #[tokio::test]
@@ -2501,9 +2501,9 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             // update_rule on the old series, then the new series' insert
             .append_query_results(vec![vec![shortened.clone()]])
             .append_query_results(vec![vec![new_series.clone()]])
@@ -2587,6 +2587,82 @@ mod tests {
         Ok(())
     }
 
+    /// The sessions a reschedule moves are read under a row lock, in id order, before the
+    /// series row and before any write, so an accept or edit in flight lands first or waits.
+    /// The series row takes a no-key lock, which a session write's foreign key check shares.
+    #[tokio::test]
+    async fn reschedule_following_locks_the_sessions_it_moves_before_the_series_and_any_write(
+    ) -> Result<(), Error> {
+        let (series, _, sessions) = following_fixture(2);
+        let new_start = sessions[0].date + chrono::Duration::hours(1);
+        let moved: Vec<_> = sessions
+            .iter()
+            .enumerate()
+            .map(|(week, session)| {
+                let slot = new_start + chrono::Duration::weeks(week as i64);
+                coaching_sessions::Model {
+                    date: slot,
+                    ical_recurrence_id: Some(slot),
+                    ..session.clone()
+                }
+            })
+            .collect();
+        let relationship = member_relationship(series.coaching_relationship_id);
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results(vec![vec![series.clone()]])
+            .append_query_results(vec![vec![relationship.clone()]])
+            .append_query_results(vec![vec![coach_row("UTC")]])
+            .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![both_participants_are_members(&relationship)])
+            // the sessions, locked, then the series
+            .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
+            // update_rule in place, then move_to_slot × 2
+            .append_query_results(vec![vec![series.clone()]])
+            .append_query_results(vec![vec![moved[0].clone()]])
+            .append_query_results(vec![vec![moved[1].clone()]])
+            .append_query_results(vec![no_pending_move_requests()])
+            // published sequences, then the re-read
+            .append_query_results(vec![moved.clone()])
+            .append_query_results(vec![moved.clone()])
+            .append_exec_results((0..10).map(|_| exec_ok()))
+            .into_connection();
+
+        reschedule_following(
+            &db,
+            &test_config(),
+            &MemoryRecorder::default(),
+            series.id,
+            relationship.coach_id,
+            FollowingReschedule {
+                coaching_session_id: sessions[0].id,
+                start_at: new_start,
+                duration: None,
+                recurrence: None,
+            },
+        )
+        .await?;
+
+        let statements = statements(db);
+        let sessions_lock = position(
+            &statements,
+            r#"FROM "refactor_platform"."coaching_sessions" WHERE "coaching_sessions"."coaching_session_series_id" = $1 ORDER BY "coaching_sessions"."id" ASC FOR UPDATE"#,
+        );
+        let series_lock = position(
+            &statements,
+            r#""coaching_session_series"."id" = $1 LIMIT $2 FOR NO KEY UPDATE"#,
+        );
+        let first_write = statements
+            .iter()
+            .position(|stmt| stmt.sql.starts_with("UPDATE") || stmt.sql.starts_with("INSERT"))
+            .expect("the reschedule writes");
+        assert!(
+            sessions_lock < series_lock && series_lock < first_write,
+            "{statements:?}"
+        );
+        Ok(())
+    }
+
     /// SQLite cannot take the advisory locks, so the scheduler is checked in the writes: the
     /// rescheduled anchor and the new session carry the acting user, while a session that
     /// only takes a new slot and the one left behind on the old series keep theirs.
@@ -2639,9 +2715,9 @@ mod tests {
             // the participants' membership
             .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_exec_results(vec![exec_ok(), exec_ok(), exec_ok()])
-            // the series, locked
-            .append_query_results(vec![vec![series.clone()]])
+            // the sessions, locked, then the series
             .append_query_results(vec![sessions.clone()])
+            .append_query_results(vec![vec![series.clone()]])
             // update_rule on the old series, then the new series' insert
             .append_query_results(vec![vec![series.clone()]])
             .append_query_results(vec![vec![new_series.clone()]])

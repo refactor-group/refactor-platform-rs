@@ -14,7 +14,7 @@ use sea_orm::{
 };
 
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Status};
-use crate::error::{check_text_length, not_found, Error};
+use crate::error::{check_text_length, only_updated, Error};
 use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_move_requests::{Model, Pending};
@@ -103,17 +103,14 @@ pub async fn withdraw(db: &impl ConnectionTrait, request: Pending) -> Result<Mod
     .await
 }
 
-/// Marks `request` `accepted` by `answered_by`, now.
-///
-/// # Errors
-///
-/// `RecordNotFound` when the request no longer exists or is no longer pending.
-pub async fn accept(
+/// Marks `requests` `accepted` by `answered_by`, now, in one write, and returns the rows it
+/// changed.
+pub async fn accept_all(
     db: &impl ConnectionTrait,
-    request: Pending,
+    requests: Vec<Pending>,
     answered_by: Option<Id>,
-) -> Result<Model, Error> {
-    write(db, request, answered(Status::Accepted, answered_by)).await
+) -> Result<Vec<Model>, Error> {
+    end_each(db, requests, answered(Status::Accepted, answered_by)).await
 }
 
 /// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
@@ -157,11 +154,27 @@ async fn write(
     request: Pending,
     changes: ActiveModel,
 ) -> Result<Model, Error> {
-    end_pending(db, Column::Id.eq(request.id), changes)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(not_found)
+    end_each(db, vec![request], changes)
+        .await
+        .and_then(only_updated)
+}
+
+/// Writes `changes` to each of `requests` still pending, in one write, and returns the rows it
+/// changed.
+async fn end_each(
+    db: &impl ConnectionTrait,
+    requests: Vec<Pending>,
+    changes: ActiveModel,
+) -> Result<Vec<Model>, Error> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    end_pending(
+        db,
+        Column::Id.is_in(requests.iter().map(|request| request.id)),
+        changes,
+    )
+    .await
 }
 
 /// Writes `changes` to the requests `which` selects that are still pending, in one write,
@@ -211,15 +224,7 @@ pub async fn lapse(
     requests: Vec<Pending>,
     lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    lapse_pending(
-        db,
-        Column::Id.is_in(requests.iter().map(|request| request.id)),
-        lapse,
-    )
-    .await
+    end_each(db, requests, lapsed(lapse)).await
 }
 
 /// Silently lapses the pending requests on every session of `coaching_relationship_id` and
@@ -233,26 +238,21 @@ pub async fn lapse_pending_for_relationship(
         .from(coaching_sessions::Entity.table_ref())
         .and_where(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
         .to_owned();
-    lapse_pending(
+    end_pending(
         db,
         Column::CoachingSessionId.in_subquery(sessions),
-        Lapse::Silent,
+        lapsed(Lapse::Silent),
     )
     .await
 }
 
-/// Lapses the pending requests `which` selects, marking them seen now when `lapse` is silent.
-async fn lapse_pending(
-    db: &impl ConnectionTrait,
-    which: SimpleExpr,
-    lapse: Lapse,
-) -> Result<Vec<Model>, Error> {
-    let changes = ActiveModel {
+/// The changes that lapse a request, marking it seen now when `lapse` is silent.
+fn lapsed(lapse: Lapse) -> ActiveModel {
+    ActiveModel {
         status: Set(Status::Lapsed),
         requester_seen_at: Set((lapse == Lapse::Silent).then_some(Utc::now().into())),
         ..Default::default()
-    };
-    end_pending(db, which, changes).await
+    }
 }
 
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
