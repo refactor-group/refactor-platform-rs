@@ -343,9 +343,9 @@ fn validation_message(kind: &EntityApiErrorKind) -> Option<String> {
         EntityApiErrorKind::TitleTooLong { max, actual } => Some(format!(
             "title must be at most {max} characters (got {actual})"
         )),
-        EntityApiErrorKind::MeetingUrlNotHttps => {
-            Some("meeting_url must be an https link".to_string())
-        }
+        EntityApiErrorKind::MeetingUrlNotHttps => Some(
+            "meeting_url must be an https link with no spaces or control characters".to_string(),
+        ),
         EntityApiErrorKind::OrganizationNameInvalid { message } => Some(message.clone()),
         _ => None,
     }

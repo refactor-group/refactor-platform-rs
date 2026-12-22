@@ -61,7 +61,7 @@ pub async fn read(
         (status = 201, description = "Recording bot created and joined meeting"),
         (status = 401, description = "Unauthorized"),
         (status = 409, description = "An active recording already exists for this session (`details.reason` is `recording_already_active`), or the session's organization is archived (`error` is `organization_archived`, no `details`)"),
-        (status = 422, description = "`error` is `validation_error`, and no bot is sent: the session has no meeting link (`details.reason` is `no_meeting_link`), or its stored link is not https (no `details`)"),
+        (status = 422, description = "`error` is `validation_error`, and no bot is sent: the session has no meeting link (`details.reason` is `no_meeting_link`), or its stored link is not an https link with no spaces or control characters (no `details`)"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
