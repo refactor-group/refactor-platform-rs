@@ -165,7 +165,6 @@ use utoipa_rapidoc::RapiDoc;
             schemas(
                 crate::controller::action_controller::ActionRequest,
                 crate::controller::action_controller::ReviewRequest,
-                crate::controller::coaching_session::meeting_recording_controller::StartRecordingParams,
                 crate::controller::coaching_session_controller::SessionWithOrganization,
                 crate::params::coaching_session::move_request::AskParams,
                 crate::params::coaching_session::move_request::DeclineParams,

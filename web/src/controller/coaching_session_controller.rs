@@ -187,7 +187,7 @@ pub async fn index(
     request_body = CreateParams,
     responses(
         (status = 201, description = "Successfully Created a new Coaching Session", body = domain::coaching_sessions::Model),
-        (status= 422, description = "Unprocessable Entity"),
+        (status = 422, description = "`error` is `validation_error`: `duration_minutes` is out of range, `title` is longer than 500 characters, or `meeting_url` is not an https link with no spaces or control characters"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching relationship not found"),
@@ -252,6 +252,7 @@ pub async fn create(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 409, description = "A new `date` or `duration_minutes` while a participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
+        (status = 422, description = "`error` is `validation_error`: `duration_minutes` is out of range, `title` is longer than 500 characters, or `meeting_url` is not an https link with no spaces or control characters"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),

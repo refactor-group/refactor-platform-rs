@@ -197,19 +197,15 @@ async fn start_to(
     bot: &Arc<CountingBot>,
     session_id: Id,
 ) -> Result<Model, Error> {
-    let (_, relationship) =
+    let (session, relationship) =
         entity_api::coaching_session::find_by_id_with_coaching_relationship(db, session_id)
             .await
             .expect("the session reads");
-    start(
-        db,
-        publisher,
-        Some(bot.clone()),
-        session_id,
-        &relationship,
-        MEETING_URL,
-    )
-    .await
+    let session = coaching_sessions::Model {
+        meeting_url: Some(MEETING_URL.to_string()),
+        ..session
+    };
+    start(db, publisher, Some(bot.clone()), &session, &relationship).await
 }
 
 /// Whether the error is the 409 saying the session already has an active recording.

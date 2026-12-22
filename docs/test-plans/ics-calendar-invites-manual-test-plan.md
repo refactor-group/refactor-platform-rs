@@ -171,7 +171,7 @@ above. Watch for: exactly one `BEGIN:VTIMEZONE` (before `BEGIN:VEVENT`), `DTSTAR
    log shows a timezone-fallback warning; there is no crash and no missing email.
 
 ### S2: No meeting URL
-1. Create a session with `meeting_url` empty/null.
+1. Create a session with no `meeting_url` (omitted or null; an empty string is a 422).
 2. **Expect:** the `.ics` has no `LOCATION`/`URL`/`CONFERENCE` (no Join button), but imports fine.
 
 ### S3: Empty description sections

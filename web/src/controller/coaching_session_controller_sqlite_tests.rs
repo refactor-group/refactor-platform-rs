@@ -271,6 +271,73 @@ async fn a_coach_sets_the_sessions_meeting_link() {
     .await;
 }
 
+/// A meeting link that is not https.
+const UNSAFE_LINK: &str = "javascript:alert(1)";
+
+/// MEET-07
+#[tokio::test]
+async fn a_meeting_link_that_is_not_https_is_refused() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (r1, s1) = (app.fixture.r1, app.fixture.s1);
+        let (date, _) = session_schedule(app.db(), s1).await.expect("S1 is seeded");
+        let sessions = relationship_sessions(app.db(), r1).await;
+        let link = session_meeting_url(app.db(), s1).await;
+
+        let mut create = create_body(r1);
+        create["meeting_url"] = json!(UNSAFE_LINK);
+        let reply = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                "/coaching_sessions",
+                Some(create),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "POST");
+        assert_eq!(reply.body["error"], "validation_error", "POST");
+        assert_eq!(relationship_sessions(app.db(), r1).await, sessions, "POST");
+
+        let reply = app
+            .send(
+                Caller::Coach,
+                Method::PUT,
+                &format!("/coaching_sessions/{s1}"),
+                Some(json!({ "date": date, "meeting_url": "http://meet.google.com/kum-quat-r1" })),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "PUT");
+        assert_eq!(reply.body["error"], "validation_error", "PUT");
+        assert_eq!(session_meeting_url(app.db(), s1).await, link, "PUT");
+    })
+    .await;
+}
+
+/// MEET-09
+#[tokio::test]
+async fn a_stored_link_that_is_not_https_is_not_reused() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let (r1, s1) = (app.fixture.r1, app.fixture.s1);
+        set_google_meeting_url(app.db(), s1, UNSAFE_LINK).await;
+
+        let reply = app
+            .send(
+                Caller::Coach,
+                Method::POST,
+                "/coaching_sessions",
+                Some(create_with_provider(r1)),
+            )
+            .await;
+
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(reply.body["status_code"], 201);
+        let session = created_id(&reply);
+        assert_eq!(session_meeting_url(app.db(), session).await, Some(None));
+    })
+    .await;
+}
+
 /// SES-01
 #[tokio::test]
 async fn participants_list_the_relationships_sessions() {
