@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use domain::meeting_recording::{self, EndReason, MeetingRecordingStatus};
 use domain::organization;
 use domain::test_utils::sqlite::fixture::{
-    archive_organization, make_colleagues, seed_active_recording,
+    archive_organization, make_colleagues, seed_active_recording, set_google_meeting_url,
 };
 use domain::test_utils::sqlite::read_back::{recording_state, session_recordings};
 use domain::test_utils::sqlite::{within_time_limit, Caller};
@@ -19,6 +19,13 @@ use serde_json::json;
 use crate::test_utils::sqlite::{created_id, BotRequest, TestApp, NON_PARTICIPANTS};
 
 const MEETING_URL: &str = "https://meet.google.com/abc-defg-hij";
+
+/// The fixture app, with S1's meeting link stored as `MEETING_URL`.
+async fn app_with_link() -> TestApp {
+    let app = TestApp::new().await;
+    set_google_meeting_url(app.db(), app.fixture.s1, MEETING_URL).await;
+    app
+}
 
 /// Asserts each caller is refused every recording route on `session`, with no recording
 /// written. The POST is refused before any bot is sent.
@@ -101,29 +108,29 @@ async fn the_recording_says_why_its_call_ended() {
 
 /// MEET-08
 #[tokio::test]
-async fn a_recording_bot_is_never_sent_to_a_link_that_is_not_https() {
+async fn a_recording_bot_goes_only_to_the_sessions_stored_https_link() {
     within_time_limit(async {
         let mut app = TestApp::new().await;
         let s1 = app.fixture.s1;
         let path = format!("/coaching_sessions/{s1}/meeting_recording");
         let before = session_recordings(app.db(), s1).await;
+        let start = Some(json!({ "meeting_url": MEETING_URL }));
 
-        for link in [
-            "javascript:alert(1)",
-            "http://meet.google.com/abc-defg-hij",
-            "",
-        ] {
-            let reply = app
-                .send(
-                    Caller::Coach,
-                    Method::POST,
-                    &path,
-                    Some(json!({ "meeting_url": link })),
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{link}");
-            assert_eq!(reply.body["error"], "validation_error", "{link}");
-        }
+        let reply = app
+            .send(Caller::Coach, Method::POST, &path, start.clone())
+            .await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "no link");
+        assert_eq!(
+            reply.body["details"]["reason"], "no_meeting_link",
+            "{}",
+            reply.body
+        );
+
+        set_google_meeting_url(app.db(), s1, "http://meet.google.com/abc-defg-hij").await;
+        let reply = app.send(Caller::Coach, Method::POST, &path, start).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "http link");
+        assert_eq!(reply.body["error"], "validation_error", "{}", reply.body);
+
         assert_eq!(app.take_bot_requests(), vec![]);
         assert_eq!(session_recordings(app.db(), s1).await, before);
     })
@@ -136,7 +143,7 @@ async fn either_participant_starts_a_recording_bot() {
     within_time_limit(async {
         for caller in [Caller::Coach, Caller::Coachee] {
             // A fresh app each: a second start on the same session answers 409.
-            let mut app = TestApp::new().await;
+            let mut app = app_with_link().await;
             let s1 = app.fixture.s1;
             let path = format!("/coaching_sessions/{s1}/meeting_recording");
             let before = session_recordings(app.db(), s1).await;
@@ -146,7 +153,7 @@ async fn either_participant_starts_a_recording_bot() {
                     caller,
                     Method::POST,
                     &path,
-                    Some(json!({ "meeting_url": MEETING_URL })),
+                    Some(json!({ "meeting_url": "https://elsewhere.example/j/1" })),
                 )
                 .await;
 
@@ -185,7 +192,7 @@ async fn either_participant_starts_a_recording_bot() {
 #[tokio::test]
 async fn a_colleagues_start_is_refused_while_the_others_bot_is_active() {
     within_time_limit(async {
-        let mut app = TestApp::new().await;
+        let mut app = app_with_link().await;
         let (r1, s1) = (app.fixture.r1, app.fixture.s1);
         make_colleagues(app.db(), r1).await;
         seed_active_recording(app.db(), s1).await;
@@ -218,7 +225,7 @@ async fn a_colleagues_start_is_refused_while_the_others_bot_is_active() {
 #[tokio::test]
 async fn a_start_during_dispatch_sees_the_claim_and_sends_no_second_bot() {
     within_time_limit(async {
-        let mut app = TestApp::new().await;
+        let mut app = app_with_link().await;
         let (r1, s1) = (app.fixture.r1, app.fixture.s1);
         make_colleagues(app.db(), r1).await;
         let path = format!("/coaching_sessions/{s1}/meeting_recording");
@@ -266,7 +273,7 @@ async fn a_start_during_dispatch_sees_the_claim_and_sends_no_second_bot() {
 #[tokio::test]
 async fn a_start_in_an_archived_organization_is_refused() {
     within_time_limit(async {
-        let mut app = TestApp::new().await;
+        let mut app = app_with_link().await;
         let (o1, s1) = (app.fixture.o1, app.fixture.s1);
         archive_organization(app.db(), o1, app.fixture.user(Caller::Admin)).await;
         let path = format!("/coaching_sessions/{s1}/meeting_recording");
@@ -297,7 +304,7 @@ async fn a_start_in_an_archived_organization_is_refused() {
 #[tokio::test]
 async fn a_start_succeeds_once_the_organization_is_unarchived() {
     within_time_limit(async {
-        let mut app = TestApp::new().await;
+        let mut app = app_with_link().await;
         let (o1, s1) = (app.fixture.o1, app.fixture.s1);
         archive_organization(app.db(), o1, app.fixture.user(Caller::Admin)).await;
         organization::unarchive(app.db(), o1)

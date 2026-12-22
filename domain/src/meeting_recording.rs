@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::TimeDelta;
-use entity::{coaching_relationships, Id};
+use entity::{coaching_relationships, coaching_sessions, Id};
 use entity_api::meeting_recording as recording_api;
 use entity_api::organization;
 use events::{DomainEvent, EventPublisher};
@@ -49,7 +49,9 @@ const RECORDING_EXPIRED: &str = "recording_expired";
 const PROVIDER_RETENTION: TimeDelta =
     TimeDelta::hours(crate::gateway::recall_ai::RETENTION_HOURS as i64);
 
-/// Claims the session for one recording, then sends the recording bot.
+/// Claims the session for one recording, then sends the recording bot to the session's stored
+/// meeting link. A session with no link is refused with reason `no_meeting_link`, and one whose
+/// link is not https with a validation error, before anything is written or sent.
 ///
 /// The claim is committed before the bot is sent, so of two concurrent starts exactly one
 /// sends a bot; the other gets a 409 with reason `recording_already_active`. A failed send
@@ -63,10 +65,13 @@ pub async fn start(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     provider: Option<Arc<dyn recording_bot::Provider>>,
-    session_id: Id,
+    session: &coaching_sessions::Model,
     relationship: &coaching_relationships::Model,
-    meeting_url: &str,
 ) -> Result<Model, Error> {
+    let session_id = session.id;
+    let meeting_url = session.meeting_url.as_deref().ok_or_else(|| {
+        Error::invalid_because(reason::NO_MEETING_LINK, "This session has no meeting link.")
+    })?;
     entity_api::coaching_session::validate_meeting_url(Some(meeting_url))?;
     let provider = provider.ok_or_else(|| {
         warn!("Recording bot provider not configured");
