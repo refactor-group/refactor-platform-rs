@@ -37,9 +37,12 @@ pub enum Status {
 }
 
 impl Status {
-    /// Whether the coach answered: `accepted` or `declined`.
+    /// The statuses a coach's answer leaves: `accepted` and `declined`.
+    pub const ANSWERS: [Self; 2] = [Self::Accepted, Self::Declined];
+
+    /// Whether the coach answered: one of [`Status::ANSWERS`].
     pub fn is_answer(self) -> bool {
-        matches!(self, Self::Accepted | Self::Declined)
+        Self::ANSWERS.contains(&self)
     }
 }
 

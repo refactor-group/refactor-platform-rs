@@ -60,6 +60,9 @@ const JSON: (&str, &str) = ("content-type", "application/json");
 /// The key Recall webhooks are signed with.
 const WEBHOOK_KEY: &[u8] = b"access-test-webhook-key";
 
+/// A `from_date`/`to_date` query wide enough to hold every seeded session.
+pub(crate) const DATE_RANGE: &str = "from_date=2000-01-01&to_date=2100-01-01";
+
 /// The matrix's "non-participants" for R1 and S1 data, all members of O1 except OUTSIDER.
 pub(crate) const NON_PARTICIPANTS: [Caller; 5] = [
     Caller::Member,
@@ -333,10 +336,10 @@ pub(crate) async fn seed_activity(app: &TestApp, activities: &[Activity]) {
         .expect("the activity is recorded");
 }
 
-/// `days` from now, as the routes take a start.
+/// `days` from now, on the minute, as the routes take a start.
 pub(crate) fn start_in(days: i64) -> String {
     (Utc::now() + TimeDelta::days(days))
-        .format("%Y-%m-%dT%H:%M:%S")
+        .format("%Y-%m-%dT%H:%M:00")
         .to_string()
 }
 

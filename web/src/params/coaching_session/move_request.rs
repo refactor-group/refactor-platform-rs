@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 #[schema(as = params::coaching_session::move_request::AskParams)]
 pub(crate) struct AskParams {
-    /// The start asked for, naive UTC like the session's own `date`.
+    /// The start asked for, naive UTC like the session's own `date`; seconds are dropped.
     pub(crate) requested_start: NaiveDateTime,
     /// A note to the coach, at most 500 characters; a blank note is stored as null.
     pub(crate) note: Option<String>,

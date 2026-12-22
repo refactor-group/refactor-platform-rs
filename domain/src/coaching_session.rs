@@ -294,11 +294,12 @@ impl Gone for cancelled_coaching_sessions::Model {
     }
 }
 
+/// A session start, truncated to the minute.
 #[derive(Debug, Clone)]
-struct SessionDate(NaiveDateTime);
+pub(crate) struct SessionDate(NaiveDateTime);
 
 impl SessionDate {
-    fn new(date: NaiveDateTime) -> Result<Self, Error> {
+    pub(crate) fn new(date: NaiveDateTime) -> Result<Self, Error> {
         let truncated = date.duration_trunc(TimeDelta::minutes(1)).map_err(|err| {
             warn!("Failed to truncate date_time: {err:?}");
             Error {
@@ -311,7 +312,7 @@ impl SessionDate {
         Ok(Self(truncated))
     }
 
-    fn into_inner(self) -> NaiveDateTime {
+    pub(crate) fn into_inner(self) -> NaiveDateTime {
         self.0
     }
 }
@@ -673,13 +674,14 @@ where
     Ok(coaching_sessions)
 }
 
-/// [`find_by`] plus a per-session `display_title`. Distinct from the stored
-/// `title` column (a user-set name, often null): `display_title` is the
-/// server-composed fallback `title -> first topic body -> first goal title`
-/// (null when none), so list surfaces render a consistent name without deriving it.
+/// [`find_by`] plus a per-session `display_title` and the `move_request` `viewer_id` should
+/// see. Distinct from the stored `title` column (a user-set name, often null): `display_title`
+/// is the server-composed fallback `title -> first topic body -> first goal title` (null when
+/// none), so list surfaces render a consistent name without deriving it.
 pub async fn find_by_with_display_title<P>(
     db: &DatabaseConnection,
     params: P,
+    viewer_id: Id,
 ) -> Result<Vec<SessionWithDisplayTitle>, Error>
 where
     P: IntoQueryFilterMap + QuerySort<coaching_sessions::Column>,
@@ -690,14 +692,14 @@ where
         &coaching_sessions,
     )
     .await?;
+    let move_requests =
+        coaching_session_move_request::find_for_readers(db, &coaching_sessions, viewer_id).await?;
     Ok(coaching_sessions
         .into_iter()
-        .map(|coaching_session| {
-            let display_title = display_titles.get(&coaching_session.id).cloned().flatten();
-            SessionWithDisplayTitle {
-                session: coaching_session,
-                display_title,
-            }
+        .map(|coaching_session| SessionWithDisplayTitle {
+            display_title: display_titles.get(&coaching_session.id).cloned().flatten(),
+            move_request: move_requests.get(&coaching_session.id).cloned(),
+            session: coaching_session,
         })
         .collect())
 }

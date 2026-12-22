@@ -217,7 +217,8 @@ async fn lapse_pending(
         .await?)
 }
 
-/// Records that the requester saw how request `id` was answered. Keeps the first time seen.
+/// Records that the requester saw how request `id` was answered. Keeps the first time seen;
+/// changes nothing unless the request was accepted or declined.
 pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     let now: DateTimeWithTimeZone = Utc::now().into();
     Entity::update_many()
@@ -227,6 +228,7 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
             ..Default::default()
         })
         .filter(Column::Id.eq(id))
+        .filter(Column::Status.is_in(Status::ANSWERS))
         .filter(Column::RequesterSeenAt.is_null())
         .exec(db)
         .await?;

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, DurationRound, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
@@ -1152,6 +1152,32 @@ async fn the_requester_marks_an_answer_seen_once() {
 }
 
 #[tokio::test]
+async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        s.mark_seen(s.coachee, request.id)
+            .await
+            .expect("a pending request marks seen as a no-op");
+        s.decline(request.id, Some("That week is full".to_string()))
+            .await
+            .expect("the request is declined");
+
+        let shown =
+            coaching_session_move_request::find_for_readers(&s.db, [&s.session().await], s.coachee)
+                .await
+                .expect("the requests read");
+
+        let decline = shown.get(&s.session_id).expect("the decline shows");
+        assert_eq!(
+            (decline.id, decline.status, decline.answer_note.as_deref()),
+            (request.id, Status::Declined, Some("That week is full"))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_direct_move_elsewhere_lapses_the_request() {
     within_time_limit(async {
         let s = upcoming().await;
@@ -1163,6 +1189,32 @@ async fn a_direct_move_elsewhere_lapses_the_request() {
         let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Lapsed);
         assert_eq!(row.answered_by_user_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_requested_start_is_stored_on_the_minute_so_a_direct_move_there_accepts_it() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let date = s.session().await.date;
+        let on_the_minute = (date + TimeDelta::hours(2))
+            .duration_trunc(TimeDelta::minutes(1))
+            .expect("truncates");
+        let asked = on_the_minute + TimeDelta::seconds(30);
+
+        let request = s.ask_later(asked - date).await.expect("asked");
+        assert_eq!(request.requested_start, on_the_minute);
+        assert_eq!(
+            move_request(&s.db, request.id).await.requested_start,
+            on_the_minute
+        );
+
+        coach_edits(&s, set("date", Value::ChronoDateTime(Some(on_the_minute)))).await;
+        assert_eq!(
+            move_request(&s.db, request.id).await.status,
+            Status::Accepted
+        );
     })
     .await;
 }

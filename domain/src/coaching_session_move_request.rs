@@ -16,7 +16,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, Transact
 use crate::coaching_relationship::{ensure_permits, participant_not_a_member};
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{MovePermit, SchedulingPermit};
-use crate::coaching_session::{publish_session_changed, update_locked};
+use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
 use crate::coaching_session_move_requests::Status;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
@@ -24,8 +24,9 @@ use crate::{coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_move_request::{find_for_readers, Model, MAX_NOTE_LEN};
 
-/// Records `permit`'s user asking to move `session` to `requested_start`, replacing their
-/// pending request on it, if any, which becomes `withdrawn`. A blank `note` is stored as null.
+/// Records `permit`'s user asking to move `session` to `requested_start`, truncated to the
+/// minute like every session start, replacing their pending request on it, if any, which
+/// becomes `withdrawn`. A blank `note` is stored as null.
 ///
 /// Refuses: a permit for another relationship, or one that no longer holds once the
 /// relationship is locked (403); a session that has started (409 `session_started`); a coach
@@ -41,6 +42,7 @@ pub async fn ask(
     requested_start: NaiveDateTime,
     note: Option<String>,
 ) -> Result<Model, Error> {
+    let requested_start = SessionDate::new(requested_start)?.into_inner();
     ensure_permits(permit, session.coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     // The pair lock a kind switch holds, so a switch in flight lands before the recheck.
@@ -155,7 +157,8 @@ pub async fn decline(
 }
 
 /// Records that `caller` saw how their request `request_id` on `session` was answered,
-/// keeping the first time. Nobody else's page changes, so nobody is told.
+/// keeping the first time; changes nothing unless it was accepted or declined. Nobody else's
+/// page changes, so nobody is told.
 ///
 /// Refuses: a request of another session (404); a caller who didn't make it (403).
 pub async fn mark_seen(

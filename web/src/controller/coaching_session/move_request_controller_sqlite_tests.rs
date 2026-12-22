@@ -21,7 +21,8 @@ use domain::Id;
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
-    cancelled_session, created_id, field_names, start_in, Reply, TestApp, NON_PARTICIPANTS,
+    cancelled_session, created_id, field_names, start_in, Reply, TestApp, DATE_RANGE,
+    NON_PARTICIPANTS,
 };
 
 /// The path that asks to move `session`.
@@ -82,27 +83,35 @@ async fn read_move_request(app: &mut TestApp, caller: Caller) -> Value {
         .unwrap_or_else(|| panic!("`move_request` is always present: {}", reply.body))
 }
 
-/// The `move_request` that S1 carries in `caller`'s own session list.
-async fn listed_move_request(app: &mut TestApp, caller: Caller) -> Value {
-    let (user, s1) = (app.fixture.user(caller), app.fixture.s1.to_string());
-    let path = format!("/users/{user}/coaching_sessions");
-    let reply = app.send(caller, Method::GET, &path, None).await;
+/// The `move_request` that S1 carries in the session list `caller` reads at `path`.
+async fn listed_move_request(app: &mut TestApp, caller: Caller, path: &str) -> Value {
+    let s1 = app.fixture.s1.to_string();
+    let reply = app.send(caller, Method::GET, path, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let listed = reply.body["data"]
         .as_array()
         .and_then(|sessions| sessions.iter().find(|session| session["id"] == s1.as_str()))
-        .unwrap_or_else(|| panic!("S1 is listed: {}", reply.body));
+        .unwrap_or_else(|| panic!("S1 is listed at {path}: {}", reply.body));
     listed
         .get("move_request")
         .cloned()
-        .unwrap_or_else(|| panic!("`move_request` is always present: {listed}"))
+        .unwrap_or_else(|| panic!("`move_request` is always present at {path}: {listed}"))
 }
 
-/// The id of the request each read of S1 shows `caller`, or `None` when both show null.
+/// The id of the request each read of S1 shows `caller`, or `None` when all show null.
 async fn shown_to(app: &mut TestApp, caller: Caller) -> Option<Id> {
     let read = read_move_request(app, caller).await;
-    let listed = listed_move_request(app, caller).await;
-    assert_eq!(read, listed, "{caller:?}: the two reads agree");
+    let lists = [
+        format!("/users/{}/coaching_sessions", app.fixture.user(caller)),
+        format!(
+            "/coaching_sessions?coaching_relationship_id={}&{DATE_RANGE}",
+            app.fixture.r1
+        ),
+    ];
+    for path in lists {
+        let listed = listed_move_request(app, caller, &path).await;
+        assert_eq!(read, listed, "{caller:?}: {path} agrees with the read");
+    }
     (!read.is_null()).then(|| {
         read["id"]
             .as_str()
@@ -325,7 +334,8 @@ async fn a_request_named_under_another_session_is_not_found() {
     .await;
 }
 
-/// MOVE-11: both participants see a pending request on the session read and their own list;
+/// MOVE-11: both participants see a pending request on the session read, their own list and
+/// the relationship's list;
 /// a decline shows only to the requester, until they mark it seen.
 #[tokio::test]
 async fn the_reads_show_each_participant_the_request_they_should_see() {

@@ -151,7 +151,7 @@ pub async fn view(
 pub async fn index(
     CoachingRelationshipQueryAccess(relationship): CoachingRelationshipQueryAccess,
     CompareApiVersion(_v): CompareApiVersion,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Query(params): Query<IndexParams>,
 ) -> Result<impl IntoResponse, Error> {
@@ -164,7 +164,8 @@ pub async fn index(
     IndexParams::apply_sort_defaults(&mut params.sort_by, &mut params.sort_order, SortField::Date);
 
     let coaching_sessions =
-        CoachingSessionApi::find_by_with_display_title(app_state.db_conn_ref(), params).await?;
+        CoachingSessionApi::find_by_with_display_title(app_state.db_conn_ref(), params, user.id)
+            .await?;
 
     debug!("Found Coaching Sessions: {coaching_sessions:?}");
 

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_relationship_kind::Kind;
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
@@ -165,7 +165,7 @@ pub async fn seed_fixture(db: &DatabaseConnection) -> Fixture {
     let r2 = seed_relationship(db, o1, id(Caller::OtherCoach), id(Caller::Coachee)).await;
     let r3 = seed_relationship(db, o1, id(Caller::Coach), id(Caller::Removed)).await;
 
-    let soon = whole_seconds(Utc::now() + TimeDelta::days(3));
+    let soon = on_the_minute(Utc::now() + TimeDelta::days(3));
     let s1 = seed_session(db, r1, None, soon).await;
     let s2 = seed_session(db, r2, None, soon).await;
     let s3 = seed_session(db, r3, None, soon).await;
@@ -250,19 +250,19 @@ pub async fn seed_content_free_session(db: &DatabaseConnection, relationship_id:
         db,
         relationship_id,
         None,
-        whole_seconds(Utc::now() + TimeDelta::days(4)),
+        on_the_minute(Utc::now() + TimeDelta::days(4)),
     )
     .await
 }
 
-/// A session of `relationship_id` starting `after` from now, with no actions or agreements.
-/// Seed it per test so list rows never see it.
+/// A session of `relationship_id` starting `after` from now, on the minute as every stored
+/// start is, with no actions or agreements. Seed it per test so list rows never see it.
 pub async fn seed_session_starting_in(
     db: &DatabaseConnection,
     relationship_id: Id,
     after: TimeDelta,
 ) -> Id {
-    seed_session(db, relationship_id, None, whole_seconds(Utc::now() + after)).await
+    seed_session(db, relationship_id, None, on_the_minute(Utc::now() + after)).await
 }
 
 /// A session of `relationship_id` as a series creates or reschedules it: never opened, so it
@@ -515,8 +515,11 @@ pub async fn password_hash() -> String {
     .clone()
 }
 
-fn whole_seconds(at: chrono::DateTime<Utc>) -> NaiveDateTime {
-    at.naive_utc().with_nanosecond(0).expect("whole seconds")
+/// `at` as a stored session start: on the minute.
+fn on_the_minute(at: chrono::DateTime<Utc>) -> NaiveDateTime {
+    at.naive_utc()
+        .duration_trunc(TimeDelta::minutes(1))
+        .expect("on the minute")
 }
 
 async fn seed_person(db: &DatabaseConnection, caller: Caller) -> Id {
@@ -592,7 +595,7 @@ pub async fn seed_session(
 
 /// A weekly series of two sessions, starting next week.
 async fn seed_series(db: &DatabaseConnection, relationship_id: Id, creator: Id) -> (Id, [Id; 2]) {
-    let start = whole_seconds(Utc::now() + TimeDelta::weeks(1));
+    let start = on_the_minute(Utc::now() + TimeDelta::weeks(1));
     let now = Utc::now();
     let series_id = Id::new_v4();
     coaching_session_series::ActiveModel {

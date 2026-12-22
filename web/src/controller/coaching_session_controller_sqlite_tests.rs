@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::test_utils::sqlite::{
     assert_removed_coach_resend_refused, assert_removed_coachee_not_a_member,
     assert_resend_mails_both, assert_signed_out_refused, cancelled_session, created_id, ids,
-    TestApp, NON_PARTICIPANTS,
+    TestApp, DATE_RANGE, NON_PARTICIPANTS,
 };
 
 /// S1's invite resend path.
@@ -174,9 +174,6 @@ async fn assert_resend_refused(
     }
     assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
-
-/// Wide enough to hold every seeded session.
-const DATE_RANGE: &str = "from_date=2000-01-01&to_date=2100-01-01";
 
 /// MAIL-04
 #[tokio::test]
