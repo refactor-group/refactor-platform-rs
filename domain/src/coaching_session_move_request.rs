@@ -180,44 +180,45 @@ pub(crate) struct Moved<'a> {
     pub to: NaiveDateTime,
 }
 
-/// Settles on `txn` the pending request of each of `moved`. A session that had started lapses
-/// its request silently, since nobody could answer it any more. Otherwise a session that moved
-/// to the start its request asks for has it `accepted` by `actor`, and one that moved anywhere
-/// else has it lapsed and told to its requester. A session whose start stayed put keeps its
-/// request.
+/// Settles on `txn` the pending request of each of `moved`. A session that moved to the start
+/// its request asks for has it `accepted` by `actor`, even if it had started, since the move
+/// may be an accept whose session started while it ran. Otherwise a session that had started
+/// lapses its request silently, since nobody could answer it any more, and one still upcoming
+/// has it lapsed and told to its requester. A session whose start stayed put keeps its request.
 pub(crate) async fn settle_on_move(
     txn: &impl ConnectionTrait,
     moved: &[Moved<'_>],
     actor: Option<Id>,
 ) -> Result<(), Error> {
     let now = Utc::now().naive_utc();
-    let (started, upcoming): (Vec<&Moved>, Vec<&Moved>) = moved
+    let sessions: HashMap<Id, &Moved> = moved
         .iter()
         .filter(|session| session.before.date != session.to)
-        .partition(|session| session.before.has_started(now));
-    let started_ids: Vec<Id> = started.iter().map(|session| session.before.id).collect();
-    move_request::lapse_pending_for_sessions(txn, &started_ids, Lapse::Silent).await?;
-
-    let new_starts: HashMap<Id, NaiveDateTime> = upcoming
-        .iter()
-        .map(|session| (session.before.id, session.to))
+        .map(|session| (session.before.id, session))
         .collect();
-    let session_ids: Vec<Id> = new_starts.keys().copied().collect();
+    let session_ids: Vec<Id> = sessions.keys().copied().collect();
     let (met, missed): (Vec<Model>, Vec<Model>) =
         move_request::find_pending_for_update(txn, &session_ids)
             .await?
             .into_iter()
             .partition(|request| {
-                new_starts.get(&request.coaching_session_id) == Some(&request.requested_start)
+                sessions
+                    .get(&request.coaching_session_id)
+                    .is_some_and(|session| session.to == request.requested_start)
             });
     for request in met {
         move_request::accept(txn, request.id, actor).await?;
     }
-    let missed_ids: Vec<Id> = missed
+    let (started_ids, upcoming_ids): (Vec<Id>, Vec<Id>) = missed
         .iter()
         .map(|request| request.coaching_session_id)
-        .collect();
-    move_request::lapse_pending_for_sessions(txn, &missed_ids, Lapse::Told).await?;
+        .partition(|id| {
+            sessions
+                .get(id)
+                .is_some_and(|session| session.before.has_started(now))
+        });
+    move_request::lapse_pending_for_sessions(txn, &started_ids, Lapse::Silent).await?;
+    move_request::lapse_pending_for_sessions(txn, &upcoming_ids, Lapse::Told).await?;
     Ok(())
 }
 

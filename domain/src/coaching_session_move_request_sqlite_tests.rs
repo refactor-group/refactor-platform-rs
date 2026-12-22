@@ -1235,6 +1235,31 @@ async fn moving_a_started_session_lapses_its_request_without_telling_the_request
 }
 
 #[tokio::test]
+async fn moving_a_started_session_to_its_requested_start_accepts_the_request() {
+    within_time_limit(async {
+        let s = scene(-TimeDelta::hours(1)).await;
+        let started = s.session().await.date;
+        let request = request_move(
+            &s.db,
+            s.session_id,
+            s.coachee,
+            started + TimeDelta::days(1),
+            None,
+        )
+        .await
+        .expect("asked");
+
+        s.coach_moves_to(request.requested_start).await;
+
+        assert_eq!(
+            move_request(&s.db, request.id).await.status,
+            Status::Accepted
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_move_undone_back_to_the_asked_start_shows_the_requester_nothing() {
     within_time_limit(async {
         let s = upcoming().await;

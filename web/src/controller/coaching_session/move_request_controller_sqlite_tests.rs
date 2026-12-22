@@ -21,8 +21,8 @@ use domain::Id;
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
-    cancelled_session, created_id, field_names, start_in, Reply, TestApp, DATE_RANGE,
-    NON_PARTICIPANTS,
+    assert_signed_out_refused, cancelled_session, created_id, field_names, start_in, Reply,
+    TestApp, DATE_RANGE, NON_PARTICIPANTS,
 };
 
 /// The path that asks to move `session`.
@@ -598,5 +598,21 @@ async fn each_refusal_reaches_the_wire_with_its_reason() {
             (StatusCode::CONFLICT, "participant_not_a_member".into())
         );
     })
+    .await;
+}
+
+/// Signed out, every move request route is refused before it looks up the request.
+#[tokio::test]
+async fn signed_out_callers_cannot_reach_move_requests() {
+    within_time_limit(assert_signed_out_refused(|app| {
+        let (s1, request) = (app.fixture.s1, Id::new_v4());
+        vec![
+            (Method::POST, requests_path(s1)),
+            (Method::POST, request_path(s1, request, "withdraw")),
+            (Method::POST, request_path(s1, request, "accept")),
+            (Method::POST, request_path(s1, request, "decline")),
+            (Method::POST, request_path(s1, request, "seen")),
+        ]
+    }))
     .await;
 }
