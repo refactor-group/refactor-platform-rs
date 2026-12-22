@@ -98,10 +98,7 @@ pub fn validate_title_length(title: Option<&str>) -> Result<(), Error> {
 /// Absent key and explicit-null (clear) pass. Run after normalization so the
 /// bound applies to the trimmed value.
 pub fn validate_title_length_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
-    match update_map.get_value("title") {
-        Some(Value::String(Some(s))) => validate_title_length(Some(s.as_str())),
-        _ => Ok(()),
-    }
+    validate_title_length(update_map.get("title").ok().map(String::as_str))
 }
 
 /// Reject a meeting link that is not an https URL. `None` passes.
@@ -117,10 +114,7 @@ pub fn validate_meeting_url(meeting_url: Option<&str>) -> Result<(), Error> {
 
 /// Validate the update-map `meeting_url` when a value is present.
 pub fn validate_meeting_url_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
-    match update_map.get_value("meeting_url") {
-        Some(Value::String(Some(s))) => validate_meeting_url(Some(s.as_str())),
-        _ => Ok(()),
-    }
+    validate_meeting_url(update_map.get("meeting_url").ok().map(String::as_str))
 }
 
 /// Empty or whitespace-only title normalizes to `None` (no empty titles stored).
