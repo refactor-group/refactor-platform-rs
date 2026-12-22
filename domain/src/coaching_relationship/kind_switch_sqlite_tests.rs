@@ -2,15 +2,15 @@
 //! what it does to pending move requests.
 
 use entity_api::coaching_session_move_request;
-use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
 
 use super::*;
-use crate::coaching_session_move_requests::{self, Status};
+use crate::coaching_session_move_requests::Status;
 use crate::error::EntityErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::{make_colleagues, seed_session_starting_in};
 use crate::test_utils::sqlite::read_back::{
-    pending_invites, relationship_row, reminders_sent, session_schedule,
+    move_request, pending_invites, relationship_row, reminders_sent, session_schedule,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller, Fixture,
@@ -65,7 +65,7 @@ async fn a_switch_starts_from_the_relationship_as_it_stands_under_the_lock() {
         let (coach, coachee) = (fixture.user(Caller::Coach), fixture.user(Caller::Coachee));
         make_colleagues(&db, fixture.r1).await;
 
-        let (before, after, _) = apply(
+        let Switched { before, after, .. } = apply(
             &db,
             &Config::from_args(["test"]),
             &MemoryRecorder::default(),
@@ -169,7 +169,7 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
         let in_r1 = ask(fixture.s1).await.expect("asked in R1");
         let in_r2 = ask(fixture.s2).await.expect("asked in R2");
 
-        let (_, _, lapsed) = apply(
+        let switched = apply(
             &db,
             &Config::from_args(["test"]),
             &MemoryRecorder::default(),
@@ -181,20 +181,9 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
         .expect("the switch applies")
         .expect("the switch changes the relationship");
 
-        assert_eq!(lapsed, vec![fixture.s1]);
-        let status = |id: Id| {
-            let db = &db;
-            async move {
-                coaching_session_move_requests::Entity::find_by_id(id)
-                    .one(db)
-                    .await
-                    .expect("the request reads")
-                    .expect("the request exists")
-                    .status
-            }
-        };
-        assert_eq!(status(in_r1.id).await, Status::Lapsed);
-        assert_eq!(status(in_r2.id).await, Status::Pending);
+        assert_eq!(switched.lapsed_session_ids, vec![fixture.s1]);
+        assert_eq!(move_request(&db, in_r1.id).await.status, Status::Lapsed);
+        assert_eq!(move_request(&db, in_r2.id).await.status, Status::Pending);
     })
     .await;
 }

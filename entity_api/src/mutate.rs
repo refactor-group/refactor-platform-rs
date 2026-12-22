@@ -92,6 +92,11 @@ impl UpdateMap {
         Self::default()
     }
 
+    /// A map that sets `column` to `value` and nothing else.
+    pub fn set(column: &str, value: Value) -> Self {
+        std::iter::once((column.to_string(), Some(value))).collect()
+    }
+
     /// Inserts a key-value pair into the map.
     ///
     /// If the key already exists, the value will be overwritten.

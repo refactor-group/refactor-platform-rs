@@ -52,7 +52,7 @@ impl IntoUpdateMap for Params {
 
 /// Params setting `column` to `value`.
 pub fn set(column: &str, value: Value) -> Params {
-    Params(std::iter::once((column.to_string(), Some(value))).collect())
+    Params(UpdateMap::set(column, value))
 }
 
 /// The status a refused request answers with, and its `details` (`null` for a 403 or 404).

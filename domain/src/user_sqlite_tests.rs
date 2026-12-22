@@ -124,17 +124,8 @@ async fn a_start_after_the_stored_end_writes_nothing() {
 }
 
 /// An update setting only `reschedule_notice_hours`.
-struct NoticeHours(i16);
-
-impl IntoUpdateMap for NoticeHours {
-    fn into_update_map(self) -> UpdateMap {
-        [(
-            "reschedule_notice_hours".to_string(),
-            Some(Value::SmallInt(Some(self.0))),
-        )]
-        .into_iter()
-        .collect()
-    }
+fn notice_hours(hours: i16) -> sqlite::Params {
+    sqlite::set("reschedule_notice_hours", Value::SmallInt(Some(hours)))
 }
 
 #[tokio::test]
@@ -153,7 +144,7 @@ async fn reschedule_notice_stays_within_0_and_720_hours() {
         let before = stored().await;
 
         for hours in [-1, 721] {
-            let err = update(&db, user_id, NoticeHours(hours))
+            let err = update(&db, user_id, notice_hours(hours))
                 .await
                 .expect_err("an out-of-range notice is refused");
             assert_eq!(
@@ -166,7 +157,7 @@ async fn reschedule_notice_stays_within_0_and_720_hours() {
         }
 
         for hours in [0, 720] {
-            let updated = update(&db, user_id, NoticeHours(hours)).await?;
+            let updated = update(&db, user_id, notice_hours(hours)).await?;
             assert_eq!(updated.reschedule_notice_hours, hours);
             assert_eq!(stored().await, hours);
         }

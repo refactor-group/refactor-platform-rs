@@ -62,7 +62,7 @@ pub async fn ask(
     let coach = user::find_by_id_without_roles(&txn, coach_id).await?;
     ensure_outside_notice(&locked, coach.reschedule_notice_hours, now)?;
     for replaced in move_request::find_pending_for_update(&txn, &[locked.id]).await? {
-        move_request::withdraw(&txn, replaced).await?;
+        move_request::withdraw(&txn, replaced.id).await?;
     }
     let request =
         move_request::create(&txn, locked.id, requester.id, requested_start, note).await?;
@@ -90,7 +90,7 @@ pub async fn withdraw(
     ensure_open(&locked, &request, Utc::now().naive_utc())?;
     let relationship =
         coaching_relationship::find_by_id(&txn, locked.coaching_relationship_id).await?;
-    let withdrawn = move_request::withdraw(&txn, request).await?;
+    let withdrawn = move_request::withdraw(&txn, request.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, &relationship, &locked).await;
     Ok(withdrawn)
@@ -116,18 +116,12 @@ pub async fn accept(
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let now = Utc::now().naive_utc();
     ensure_open(&locked, &request, now)?;
-    if request.requested_start <= now {
-        return Err(Error::conflict_because(
-            reason::REQUESTED_TIME_PASSED,
-            "The time this request asks for has passed.",
-            serde_json::json!({}),
-        ));
-    }
+    ensure_requested_time_ahead(&request, now)?;
     let moved = update_locked(
         &txn,
         locked,
         Some(permit.user_id()),
-        start_at(request.requested_start),
+        mutate::UpdateMap::set("date", request.requested_start.into()),
     )
     .await?;
     let accepted = move_request::find_by_id_for_update(&txn, request.id).await?;
@@ -154,7 +148,7 @@ pub async fn decline(
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     ensure_open(&locked, &request, Utc::now().naive_utc())?;
-    let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
+    let declined = move_request::decline(&txn, request.id, permit.user_id(), note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -178,19 +172,25 @@ pub async fn mark_seen(
     Ok(())
 }
 
-/// Settles on `txn` the pending request of each of `moved`, a session id with its start
-/// before and after a write that holds its row lock. A session that moved to the start its
-/// request asks for has it `accepted` by `actor`; one that moved anywhere else has it
+/// A session's start before and after a write that holds its row lock.
+pub(crate) struct Moved {
+    pub session_id: Id,
+    pub from: NaiveDateTime,
+    pub to: NaiveDateTime,
+}
+
+/// Settles on `txn` the pending request of each of `moved`. A session that moved to the start
+/// its request asks for has it `accepted` by `actor`; one that moved anywhere else has it
 /// `lapsed`. A session whose start stayed put keeps its request.
 pub(crate) async fn settle_on_move(
     txn: &impl ConnectionTrait,
-    moved: &[(Id, NaiveDateTime, NaiveDateTime)],
+    moved: &[Moved],
     actor: Option<Id>,
 ) -> Result<(), Error> {
     let new_starts: HashMap<Id, NaiveDateTime> = moved
         .iter()
-        .filter(|(_, old, new)| old != new)
-        .map(|&(session_id, _, new)| (session_id, new))
+        .filter(|session| session.from != session.to)
+        .map(|session| (session.session_id, session.to))
         .collect();
     let session_ids: Vec<Id> = new_starts.keys().copied().collect();
     let (met, missed): (Vec<Model>, Vec<Model>) =
@@ -201,15 +201,13 @@ pub(crate) async fn settle_on_move(
                 new_starts.get(&request.coaching_session_id) == Some(&request.requested_start)
             });
     for request in met {
-        move_request::accept(txn, request, actor).await?;
+        move_request::accept(txn, request.id, actor).await?;
     }
-    if !missed.is_empty() {
-        let missed_ids: Vec<Id> = missed
-            .iter()
-            .map(|request| request.coaching_session_id)
-            .collect();
-        move_request::lapse_pending_for_sessions(txn, &missed_ids).await?;
-    }
+    let missed_ids: Vec<Id> = missed
+        .iter()
+        .map(|request| request.coaching_session_id)
+        .collect();
+    move_request::lapse_pending_for_sessions(txn, &missed_ids).await?;
     Ok(())
 }
 
@@ -252,14 +250,26 @@ fn ensure_open(
 
 /// Refuses (409) a session that has started by `now`.
 fn ensure_not_started(session: &coaching_sessions::Model, now: NaiveDateTime) -> Result<(), Error> {
-    match session.has_started(now) {
-        true => Err(Error::conflict_because(
+    if session.has_started(now) {
+        return Err(Error::conflict_because(
             reason::SESSION_STARTED,
             "This session has already started.",
             serde_json::json!({}),
-        )),
-        false => Ok(()),
+        ));
     }
+    Ok(())
+}
+
+/// Refuses (409) a request whose requested start has passed by `now`.
+fn ensure_requested_time_ahead(request: &Model, now: NaiveDateTime) -> Result<(), Error> {
+    if request.requested_start <= now {
+        return Err(Error::conflict_because(
+            reason::REQUESTED_TIME_PASSED,
+            "The time this request asks for has passed.",
+            serde_json::json!({}),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses (422) a requested start that has passed by `now` or is `session`'s own.
@@ -297,11 +307,6 @@ fn ensure_outside_notice(
         ));
     }
     Ok(())
-}
-
-/// The edit that moves a session to `start`, its length unchanged.
-fn start_at(start: NaiveDateTime) -> mutate::UpdateMap {
-    std::iter::once(("date".to_string(), Some(start.into()))).collect()
 }
 
 #[cfg(test)]

@@ -1557,20 +1557,19 @@ async fn enrich(
         super::coaching_session_display_title::batch_load_display_titles(db, &sessions).await?;
 
     // Like the view markers, so `move_request` is present on every response.
-    let mut move_requests =
+    let move_requests =
         crate::coaching_session_move_request::find_for_readers(db, &sessions, viewer_id).await?;
 
     Ok(sessions
         .into_iter()
         .map(|session| {
-            let move_request = move_requests.remove(&session.id);
             assemble_enriched_session(
                 session,
                 &related_data,
                 includes,
                 &views,
                 &display_titles,
-                move_request,
+                &move_requests,
             )
         })
         .collect())
@@ -1873,7 +1872,7 @@ fn assemble_enriched_session(
     includes: IncludeOptions,
     views: &HashMap<Id, DateTimeWithTimeZone>,
     display_titles: &HashMap<Id, Option<String>>,
-    move_request: Option<coaching_session_move_requests::Model>,
+    move_requests: &HashMap<Id, coaching_session_move_requests::Model>,
 ) -> EnrichedSession {
     let relationship = related
         .relationships
@@ -1902,6 +1901,8 @@ fn assemble_enriched_session(
     let viewer_last_viewed_at = views.get(&session.id).copied();
 
     let display_title = display_titles.get(&session.id).cloned().flatten();
+
+    let move_request = move_requests.get(&session.id).cloned();
 
     let topics = if includes.topics {
         Some(related.topics.get(&session.id).cloned().unwrap_or_default())
@@ -2963,6 +2964,14 @@ mod tests {
         ])
     }
 
+    /// `db` with no display-title sources (topics, goals) and no move requests queued, the
+    /// reads that close every list enrichment.
+    fn with_no_enrichment(db: MockDatabase) -> MockDatabase {
+        db.append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
+            .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
+    }
+
     /// The list read loads move requests in one statement however many sessions it lists, and
     /// puts each on its own session.
     #[tokio::test]
@@ -3138,13 +3147,14 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![
+                    vec![],
+                ]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3204,13 +3214,12 @@ mod tests {
         };
 
         // Populated case: a marker row maps to the session.
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results(vec![vec![view.clone()]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results(vec![vec![view.clone()]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3224,13 +3233,12 @@ mod tests {
         assert_eq!(results[0].viewer_last_viewed_at, Some(viewed_at));
 
         // Empty case: no marker row leaves the field None.
-        let db_empty = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db_empty = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results_empty = find_by_user_with_includes(
             &db_empty,
@@ -3273,13 +3281,12 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3325,13 +3332,14 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![
+                    vec![],
+                ]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3596,8 +3604,15 @@ mod tests {
 
         let views = HashMap::new();
         let display_titles = HashMap::new();
-        let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles, None);
+        let move_requests = HashMap::new();
+        let enriched = assemble_enriched_session(
+            session,
+            &related,
+            includes,
+            &views,
+            &display_titles,
+            &move_requests,
+        );
 
         // Must be Some(empty vec), not None — otherwise the frontend
         // can't distinguish "no goals" from "data not loaded yet".
@@ -3631,8 +3646,15 @@ mod tests {
 
         let views = HashMap::new();
         let display_titles = HashMap::new();
-        let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles, None);
+        let move_requests = HashMap::new();
+        let enriched = assemble_enriched_session(
+            session,
+            &related,
+            includes,
+            &views,
+            &display_titles,
+            &move_requests,
+        );
 
         assert!(enriched.goals.is_none());
     }
@@ -3882,20 +3904,19 @@ mod tests {
         let second = series_session(Some(series_id), d2);
         let one_off = series_session(None, d1);
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![first.clone(), second.clone(), one_off.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![vec![std::collections::BTreeMap::from([
-                (
-                    "coaching_session_series_id".to_string(),
-                    Value::from(series_id),
-                ),
-                ("last_session_date".to_string(), Value::from(last)),
-            ])]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![first.clone(), second.clone(), one_off.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
+                .append_query_results(vec![vec![std::collections::BTreeMap::from([
+                    (
+                        "coaching_session_series_id".to_string(),
+                        Value::from(series_id),
+                    ),
+                    ("last_session_date".to_string(), Value::from(last)),
+                ])]]),
+        )
+        .into_connection();
 
         let includes = IncludeOptions {
             series: true,
@@ -3932,13 +3953,12 @@ mod tests {
         let session = series_session(Some(series_id), naive("2026-11-02 15:00:00"));
 
         // No series result is queued: a series query would consume the topics result and fail.
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3973,7 +3993,7 @@ mod tests {
                 includes,
                 &HashMap::new(),
                 &HashMap::new(),
-                None,
+                &HashMap::new(),
             ))
             .unwrap()
         };

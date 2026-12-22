@@ -12,7 +12,7 @@ use crate::coaching_session_hydration::{
     run_coaching_session_hydration_tasks, CoachingSessionHydrationContext,
 };
 use crate::coaching_session_image;
-use crate::coaching_session_move_request;
+use crate::coaching_session_move_request::{self, Moved};
 use crate::coaching_sessions::Model;
 use crate::emails::{
     self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
@@ -802,7 +802,11 @@ pub(crate) async fn update_locked(
     }
     coaching_session_move_request::settle_on_move(
         txn,
-        &[(id, old.date, updated.date)],
+        &[Moved {
+            session_id: id,
+            from: old.date,
+            to: updated.date,
+        }],
         acting_user,
     )
     .await?;

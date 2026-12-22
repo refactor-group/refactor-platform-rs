@@ -16,7 +16,7 @@ use crate::coaching_relationships;
 use crate::coaching_session;
 use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
-use crate::coaching_session_move_request;
+use crate::coaching_session_move_request::{self, Moved};
 use crate::coaching_sessions;
 use crate::duration::Duration;
 use crate::emails;
@@ -709,11 +709,15 @@ pub(crate) async fn reschedule_following(
         })
         .try_collect()
         .await?;
-    let shifts: Vec<_> = plan
+    let shifts: Vec<Moved> = plan
         .moves
         .iter()
         .zip(&moved)
-        .map(|(landing, row)| (row.id, landing.session.date, row.date))
+        .map(|(landing, row)| Moved {
+            session_id: row.id,
+            from: landing.session.date,
+            to: row.date,
+        })
         .collect();
     coaching_session_move_request::settle_on_move(&txn, &shifts, Some(acting_user_id)).await?;
     let created = coaching_session::bulk_create_recurring(

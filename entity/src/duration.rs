@@ -95,10 +95,10 @@ impl fmt::Display for Duration {
     }
 }
 
-/// Error returned when constructing a `Duration` with an out-of-range value.
+/// The range error for any bounded `i16` column, such as a `Duration` or a coach's
+/// reschedule notice hours.
 ///
-/// Lives in the entity layer alongside the type it constrains. Higher layers
-/// (entity_api, etc.) map this to their own error kinds at the boundary.
+/// Higher layers (entity_api, etc.) map this to their own error kinds at the boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct OutOfRange {
     pub got: i16,

@@ -134,7 +134,11 @@ pub async fn switch_for_caller(
                 consequences(db, &relationship, &switched).await?,
             ));
         }
-        if let Some((before, after, lapsed_session_ids)) = apply(
+        if let Some(Switched {
+            before,
+            after,
+            lapsed_session_ids,
+        }) = apply(
             db,
             config,
             reporters.recorder,
@@ -285,12 +289,20 @@ fn needs_confirmation(consequences: Consequences) -> Error {
     }
 }
 
+/// A switch [`apply`] made: the relationship before and after, and the sessions whose move
+/// request lapsed.
+#[derive(Debug, PartialEq)]
+struct Switched {
+    before: Model,
+    after: Model,
+    lapsed_session_ids: Vec<Id>,
+}
+
 /// Under the pair's lock, switches `relationship` as it now stands to what `request` asks,
 /// marks as sent the reminders the switch newly owes for sessions inside the reminder window,
 /// owes both participants the invite of every upcoming session and series, lapses every pending
-/// move request, and records the switch as `actor`'s, in one transaction. Returns the
-/// relationship before and after and the sessions whose request lapsed, or `None` when it
-/// already was what `request` asks, writing nothing.
+/// move request, and records the switch as `actor`'s, in one transaction. Returns `None` when
+/// it already was what `request` asks, writing nothing.
 async fn apply(
     db: &DatabaseConnection,
     config: &Config,
@@ -298,7 +310,7 @@ async fn apply(
     actor: Actor,
     relationship: &Model,
     request: Request,
-) -> Result<Option<(Model, Model, Vec<Id>)>, Error> {
+) -> Result<Option<Switched>, Error> {
     // An out-of-range lead turns the sweep off, so there is nothing to suppress.
     let lead = TimeDelta::from_std(config.session_reminder_lead()).unwrap_or_default();
     let now = Utc::now().naive_utc();
@@ -332,7 +344,11 @@ async fn apply(
         )
         .await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
-    Ok(Some((current, switched, lapsed_session_ids)))
+    Ok(Some(Switched {
+        before: current,
+        after: switched,
+        lapsed_session_ids,
+    }))
 }
 
 /// The invites that announced `sessions`: a series member's is its series', any other

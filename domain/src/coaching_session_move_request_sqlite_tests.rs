@@ -29,7 +29,7 @@ use crate::test_utils::sqlite::fixture::{
     make_colleagues, remove_roles, seed_content_free_session, seed_relationship,
     seed_session_starting_in,
 };
-use crate::test_utils::sqlite::read_back::session_relationship;
+use crate::test_utils::sqlite::read_back::{move_request, session_relationship};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, refusal, seed_coaching_session, seed_membership,
     seed_organization, seed_user, set, within_time_limit, Params,
@@ -405,32 +405,21 @@ async fn answering_records_who_and_when_and_withdrawing_does_not() {
         let (second, _) = seed_coaching_session(&db).await;
         let to_decline = seed_request(&db, first, user_id, Status::Pending, minute(0)).await;
         let to_withdraw = seed_request(&db, second, user_id, Status::Pending, minute(0)).await;
-        let read = |id: Id| {
-            let db = &db;
-            async move {
-                coaching_session_move_requests::Entity::find_by_id(id)
-                    .one(db)
-                    .await
-                    .expect("the request reads")
-                    .expect("the request exists")
-            }
-        };
-        let (decline_id, withdraw_id) = (to_decline.id, to_withdraw.id);
 
-        coaching_session_move_request::decline(&db, to_decline, user_id, Some("No".into()))
+        coaching_session_move_request::decline(&db, to_decline.id, user_id, Some("No".into()))
             .await
             .expect("the request is declined");
-        coaching_session_move_request::withdraw(&db, to_withdraw)
+        coaching_session_move_request::withdraw(&db, to_withdraw.id)
             .await
             .expect("the request is withdrawn");
 
-        let declined = read(decline_id).await;
+        let declined = move_request(&db, to_decline.id).await;
         assert_eq!(declined.status, Status::Declined);
         assert_eq!(declined.answered_by_user_id, Some(user_id));
         assert!(declined.answered_at.is_some());
         assert_eq!(declined.answer_note.as_deref(), Some("No"));
 
-        let withdrawn = read(withdraw_id).await;
+        let withdrawn = move_request(&db, to_withdraw.id).await;
         assert_eq!(withdrawn.status, Status::Withdrawn);
         assert_eq!(withdrawn.answered_by_user_id, None);
         assert_eq!(withdrawn.answered_at, None);
@@ -505,7 +494,7 @@ async fn an_answer_note_may_be_500_characters_but_not_501() {
 
         let refused = coaching_session_move_request::decline(
             &db,
-            request.clone(),
+            request.id,
             requester_id,
             Some("é".repeat(MAX_NOTE_LEN + 1)),
         )
@@ -519,19 +508,14 @@ async fn an_answer_note_may_be_500_characters_but_not_501() {
                 actual: 501,
             }
         );
-        assert_eq!(read_request(&db, request.id).await.status, Status::Pending);
+        assert_eq!(move_request(&db, request.id).await.status, Status::Pending);
 
         let at_cap = "é".repeat(MAX_NOTE_LEN);
-        coaching_session_move_request::decline(
-            &db,
-            request.clone(),
-            requester_id,
-            Some(at_cap.clone()),
-        )
-        .await
-        .expect("a 500-character note is accepted");
+        coaching_session_move_request::decline(&db, request.id, requester_id, Some(at_cap.clone()))
+            .await
+            .expect("a 500-character note is accepted");
         assert_eq!(
-            read_request(&db, request.id).await.answer_note,
+            move_request(&db, request.id).await.answer_note,
             Some(at_cap)
         );
     })
@@ -557,7 +541,7 @@ async fn blank_notes_are_stored_as_null_and_others_as_sent() {
             .await
             .expect("declined");
 
-        let row = read_request(&s.db, asked.id).await;
+        let row = move_request(&s.db, asked.id).await;
         assert_eq!((row.note, row.answer_note), (None, None));
 
         let (other_session, _) = seed_coaching_session(&s.db).await;
@@ -565,7 +549,7 @@ async fn blank_notes_are_stored_as_null_and_others_as_sent() {
             .await
             .expect("asked");
         assert_eq!(
-            read_request(&s.db, padded.id).await.note.as_deref(),
+            move_request(&s.db, padded.id).await.note.as_deref(),
             Some(" Friday? ")
         );
     })
@@ -676,6 +660,18 @@ impl Scene {
         .await
     }
 
+    /// The coach accepts request `request_id`.
+    async fn accept(&self, request_id: Id) -> Result<Model, Error> {
+        accept(
+            &self.db,
+            &EventPublisher::new(),
+            &self.scheduling_permit().await,
+            &self.session().await,
+            request_id,
+        )
+        .await
+    }
+
     /// The coach declines request `request_id` with `note`.
     async fn decline(&self, request_id: Id, note: Option<String>) -> Result<Model, Error> {
         decline(
@@ -685,6 +681,29 @@ impl Scene {
             &self.session().await,
             request_id,
             note,
+        )
+        .await
+    }
+
+    /// User `by` withdraws request `request_id`.
+    async fn withdraw(&self, by: Id, request_id: Id) -> Result<Model, Error> {
+        withdraw(
+            &self.db,
+            &EventPublisher::new(),
+            &self.user(by).await,
+            &self.session().await,
+            request_id,
+        )
+        .await
+    }
+
+    /// User `by` marks the answer to request `request_id` seen.
+    async fn mark_seen(&self, by: Id, request_id: Id) -> Result<(), Error> {
+        mark_seen(
+            &self.db,
+            &self.user(by).await,
+            &self.session().await,
+            request_id,
         )
         .await
     }
@@ -700,15 +719,6 @@ impl Scene {
         .await
         .expect("the notice is set");
     }
-}
-
-/// Request `id` as stored.
-async fn read_request(db: &DatabaseConnection, id: Id) -> Model {
-    coaching_session_move_requests::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .expect("the request reads")
-        .expect("the request exists")
 }
 
 /// The status and `details.reason` of a refusal.
@@ -743,7 +753,7 @@ async fn asking_records_a_pending_request_and_asking_again_replaces_it() {
             .ask_later(TimeDelta::hours(2))
             .await
             .expect("the ask succeeds");
-        let first_row = read_request(&s.db, first.id).await;
+        let first_row = move_request(&s.db, first.id).await;
         assert_eq!(first_row.status, Status::Pending);
         assert_eq!(first_row.requester_id, s.coachee);
         assert_eq!(first_row.requested_start, start + TimeDelta::hours(2));
@@ -754,10 +764,10 @@ async fn asking_records_a_pending_request_and_asking_again_replaces_it() {
             .expect("the ask replaces");
         assert_ne!(second.id, first.id);
         assert_eq!(
-            read_request(&s.db, first.id).await.status,
+            move_request(&s.db, first.id).await.status,
             Status::Withdrawn
         );
-        let second_row = read_request(&s.db, second.id).await;
+        let second_row = move_request(&s.db, second.id).await;
         assert_eq!(second_row.status, Status::Pending);
         assert_eq!(second_row.requested_start, start + TimeDelta::hours(3));
     })
@@ -810,7 +820,7 @@ async fn a_coach_with_no_notice_can_be_asked_until_the_session_starts() {
             .ask_later(TimeDelta::hours(1))
             .await
             .expect("the ask succeeds");
-        assert_eq!(read_request(&s.db, asked.id).await.status, Status::Pending);
+        assert_eq!(move_request(&s.db, asked.id).await.status, Status::Pending);
     })
     .await;
 }
@@ -920,22 +930,14 @@ async fn accepting_moves_the_session_and_records_the_reschedule_like_a_direct_mo
         let before = s.session().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
 
-        let accepted = accept(
-            &s.db,
-            &EventPublisher::new(),
-            &s.scheduling_permit().await,
-            &before,
-            request.id,
-        )
-        .await
-        .expect("the request is accepted");
+        let accepted = s.accept(request.id).await.expect("the request is accepted");
 
         let after = s.session().await;
         assert_eq!(after.date, request.requested_start);
         assert_eq!(after.duration_minutes, before.duration_minutes);
         assert_eq!(after.scheduled_by_user_id, s.coach);
         assert_eq!(accepted.status, Status::Accepted);
-        let row = read_request(&s.db, request.id).await;
+        let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Accepted);
         assert_eq!(row.answered_by_user_id, Some(s.coach));
         let pending = coaching_session_pending_reschedule::find(&s.db, s.session_id)
@@ -962,20 +964,12 @@ async fn accepting_a_request_whose_time_passed_is_refused() {
         .await
         .expect("the request is seeded");
 
-        let err = accept(
-            &s.db,
-            &EventPublisher::new(),
-            &s.scheduling_permit().await,
-            &before,
-            request.id,
-        )
-        .await
-        .expect_err("refused");
+        let err = s.accept(request.id).await.expect_err("refused");
 
         assert_eq!(reason(err), (409, "requested_time_passed".to_string()));
         assert_eq!(s.session().await.date, before.date);
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Pending
         );
     })
@@ -988,20 +982,17 @@ async fn an_answered_request_cannot_be_answered_again() {
         let s = upcoming().await;
         let session = s.session().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-        let permit = s.scheduling_permit().await;
 
         let declined = s
             .decline(request.id, None)
             .await
             .expect("the request is declined");
         assert_eq!(declined.status, Status::Declined);
-        let row = read_request(&s.db, request.id).await;
+        let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Declined);
         assert_eq!(row.answered_by_user_id, Some(s.coach));
 
-        let accepted = accept(&s.db, &EventPublisher::new(), &permit, &session, request.id)
-            .await
-            .expect_err("refused");
+        let accepted = s.accept(request.id).await.expect_err("refused");
         assert_eq!(
             reason(accepted),
             (409, "move_request_not_pending".to_string())
@@ -1030,20 +1021,11 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
         )
         .await
         .expect("the request is seeded");
-        let permit = s.scheduling_permit().await;
-        let publisher = EventPublisher::new();
 
         for err in [
-            accept(&s.db, &publisher, &permit, &session, request.id).await,
-            decline(&s.db, &publisher, &permit, &session, request.id, None).await,
-            withdraw(
-                &s.db,
-                &publisher,
-                &s.user(s.coachee).await,
-                &session,
-                request.id,
-            )
-            .await,
+            s.accept(request.id).await,
+            s.decline(request.id, None).await,
+            s.withdraw(s.coachee, request.id).await,
         ] {
             assert_eq!(
                 reason(err.expect_err("refused")),
@@ -1051,7 +1033,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
             );
         }
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Pending
         );
     })
@@ -1062,32 +1044,23 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
 async fn only_the_requester_withdraws_and_only_while_pending() {
     within_time_limit(async {
         let s = upcoming().await;
-        let session = s.session().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-        let publisher = EventPublisher::new();
 
-        let by_coach = withdraw(
-            &s.db,
-            &publisher,
-            &s.user(s.coach).await,
-            &session,
-            request.id,
-        )
-        .await
-        .expect_err("refused");
+        let by_coach = s.withdraw(s.coach, request.id).await.expect_err("refused");
         assert_eq!(refusal(by_coach).0, 403);
 
-        let coachee = s.user(s.coachee).await;
-        let withdrawn = withdraw(&s.db, &publisher, &coachee, &session, request.id)
+        let withdrawn = s
+            .withdraw(s.coachee, request.id)
             .await
             .expect("the request is withdrawn");
         assert_eq!(withdrawn.status, Status::Withdrawn);
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Withdrawn
         );
 
-        let again = withdraw(&s.db, &publisher, &coachee, &session, request.id)
+        let again = s
+            .withdraw(s.coachee, request.id)
             .await
             .expect_err("refused");
         assert_eq!(reason(again), (409, "move_request_not_pending".to_string()));
@@ -1102,18 +1075,12 @@ async fn withdrawing_inside_the_notice_is_allowed() {
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
         s.set_coach_notice(48).await;
 
-        withdraw(
-            &s.db,
-            &EventPublisher::new(),
-            &s.user(s.coachee).await,
-            &s.session().await,
-            request.id,
-        )
-        .await
-        .expect("the request is withdrawn");
+        s.withdraw(s.coachee, request.id)
+            .await
+            .expect("the request is withdrawn");
 
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Withdrawn
         );
     })
@@ -1144,7 +1111,7 @@ async fn a_request_of_another_session_is_not_found() {
             .expect_err("refused");
         assert_eq!(refusal(seen).0, 404);
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Pending
         );
     })
@@ -1155,33 +1122,29 @@ async fn a_request_of_another_session_is_not_found() {
 async fn the_requester_marks_an_answer_seen_once() {
     within_time_limit(async {
         let s = upcoming().await;
-        let session = s.session().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
         s.decline(request.id, None)
             .await
             .expect("the request is declined");
 
-        let by_coach = mark_seen(&s.db, &s.user(s.coach).await, &session, request.id)
-            .await
-            .expect_err("refused");
+        let by_coach = s.mark_seen(s.coach, request.id).await.expect_err("refused");
         assert_eq!(refusal(by_coach).0, 403);
         assert_eq!(
-            read_request(&s.db, request.id).await.requester_seen_at,
+            move_request(&s.db, request.id).await.requester_seen_at,
             None
         );
 
-        let coachee = s.user(s.coachee).await;
-        mark_seen(&s.db, &coachee, &session, request.id)
+        s.mark_seen(s.coachee, request.id)
             .await
             .expect("marked seen");
-        let first_seen = read_request(&s.db, request.id).await.requester_seen_at;
+        let first_seen = move_request(&s.db, request.id).await.requester_seen_at;
         assert!(first_seen.is_some());
 
-        mark_seen(&s.db, &coachee, &session, request.id)
+        s.mark_seen(s.coachee, request.id)
             .await
             .expect("marked seen again");
         assert_eq!(
-            read_request(&s.db, request.id).await.requester_seen_at,
+            move_request(&s.db, request.id).await.requester_seen_at,
             first_seen
         );
     })
@@ -1197,7 +1160,7 @@ async fn a_direct_move_elsewhere_lapses_the_request() {
 
         coach_edits(&s, set("date", Value::ChronoDateTime(Some(elsewhere)))).await;
 
-        let row = read_request(&s.db, request.id).await;
+        let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Lapsed);
         assert_eq!(row.answered_by_user_id, None);
     })
@@ -1216,7 +1179,7 @@ async fn a_direct_move_to_the_requested_start_accepts_the_request() {
         )
         .await;
 
-        let row = read_request(&s.db, request.id).await;
+        let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Accepted);
         assert_eq!(row.answered_by_user_id, Some(s.coach));
         assert_eq!(
@@ -1241,7 +1204,7 @@ async fn changing_only_the_length_keeps_the_request_pending() {
 
         assert_eq!(s.session().await.duration_minutes, 45);
         assert_eq!(
-            read_request(&s.db, request.id).await.status,
+            move_request(&s.db, request.id).await.status,
             Status::Pending
         );
     })
@@ -1304,8 +1267,8 @@ async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() 
         .await
         .expect("the sessions move");
 
-        assert_eq!(read_request(&s.db, kept.id).await.status, Status::Pending);
-        assert_eq!(read_request(&s.db, moved.id).await.status, Status::Lapsed);
+        assert_eq!(move_request(&s.db, kept.id).await.status, Status::Pending);
+        assert_eq!(move_request(&s.db, moved.id).await.status, Status::Lapsed);
     })
     .await;
 }

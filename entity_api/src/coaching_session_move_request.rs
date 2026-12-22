@@ -82,15 +82,15 @@ pub async fn find_pending_for_update(
         .await?)
 }
 
-/// Marks `request` `withdrawn`.
+/// Marks request `id` `withdrawn`.
 ///
 /// # Errors
 ///
 /// `RecordNotFound` when the request no longer exists.
-pub async fn withdraw(db: &impl ConnectionTrait, request: Model) -> Result<Model, Error> {
+pub async fn withdraw(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
     write(
         db,
-        request.id,
+        id,
         ActiveModel {
             status: Set(Status::Withdrawn),
             ..Default::default()
@@ -99,20 +99,20 @@ pub async fn withdraw(db: &impl ConnectionTrait, request: Model) -> Result<Model
     .await
 }
 
-/// Marks `request` `accepted` by `answered_by`, now.
+/// Marks request `id` `accepted` by `answered_by`, now.
 ///
 /// # Errors
 ///
 /// `RecordNotFound` when the request no longer exists.
 pub async fn accept(
     db: &impl ConnectionTrait,
-    request: Model,
+    id: Id,
     answered_by: Option<Id>,
 ) -> Result<Model, Error> {
-    write(db, request.id, answered(Status::Accepted, answered_by)).await
+    write(db, id, answered(Status::Accepted, answered_by)).await
 }
 
-/// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
+/// Marks request `id` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
 /// null.
 ///
 /// # Errors
@@ -121,7 +121,7 @@ pub async fn accept(
 /// request no longer exists.
 pub async fn decline(
     db: &impl ConnectionTrait,
-    request: Model,
+    id: Id,
     answered_by: Id,
     note: Option<String>,
 ) -> Result<Model, Error> {
@@ -130,7 +130,7 @@ pub async fn decline(
         answer_note: Set(answer_note),
         ..answered(Status::Declined, Some(answered_by))
     };
-    write(db, request.id, changes).await
+    write(db, id, changes).await
 }
 
 /// The changes that answer a request with `status` by `answered_by`, now.
@@ -164,18 +164,11 @@ async fn write(db: &impl ConnectionTrait, id: Id, changes: ActiveModel) -> Resul
 ///
 /// `TextTooLong` on `note` when it is over `MAX_NOTE_LEN` characters.
 fn checked_note(note: Option<String>) -> Result<Option<String>, Error> {
-    non_blank(note).map(check_note).transpose()
-}
-
-/// `note` unless it is blank or whitespace only.
-fn non_blank(note: Option<String>) -> Option<String> {
-    note.filter(|note| !note.trim().is_empty())
-}
-
-/// `note` when it is at most `MAX_NOTE_LEN` characters.
-fn check_note(note: String) -> Result<String, Error> {
+    let Some(note) = note.filter(|note| !note.trim().is_empty()) else {
+        return Ok(None);
+    };
     check_text_length("note", &note, MAX_NOTE_LEN)?;
-    Ok(note)
+    Ok(Some(note))
 }
 
 /// Lapses the pending requests of `session_ids` and returns the rows it changed.
@@ -183,6 +176,9 @@ pub async fn lapse_pending_for_sessions(
     db: &impl ConnectionTrait,
     session_ids: &[Id],
 ) -> Result<Vec<Model>, Error> {
+    if session_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     lapse_pending(
         db,
         Column::CoachingSessionId.is_in(session_ids.iter().copied()),
@@ -249,16 +245,16 @@ pub async fn find_for_readers<'a>(
     viewer_id: Id,
 ) -> Result<HashMap<Id, Model>, Error> {
     let now = Utc::now().naive_utc();
-    let started: HashMap<Id, bool> = sessions
+    let sessions: HashMap<Id, &coaching_sessions::Model> = sessions
         .into_iter()
-        .map(|session| (session.id, session.has_started(now)))
+        .map(|session| (session.id, session))
         .collect();
-    if started.is_empty() {
+    if sessions.is_empty() {
         return Ok(HashMap::new());
     }
 
     let rows = Entity::find()
-        .filter(Column::CoachingSessionId.is_in(started.keys().copied()))
+        .filter(Column::CoachingSessionId.is_in(sessions.keys().copied()))
         .filter(
             Condition::any()
                 .add(Column::Status.eq(Status::Pending))
@@ -278,7 +274,9 @@ pub async fn find_for_readers<'a>(
     let unseen_answers = latest_own.into_values().filter(Model::is_unseen_answer);
     let answerable = rows.into_iter().filter(|request| {
         request.status == Status::Pending
-            && started.get(&request.coaching_session_id) == Some(&false)
+            && sessions
+                .get(&request.coaching_session_id)
+                .is_some_and(|session| !session.has_started(now))
     });
 
     // Pending comes last, so it wins over an answer on the same session.

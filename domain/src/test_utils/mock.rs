@@ -44,7 +44,6 @@ pub(crate) fn both_participants_are_members(
     members(&[relationship.coach_id, relationship.coachee_id])
 }
 
-/// Mock rows for the organization-membership filter, keeping exactly `user_ids`.
 /// An exec result for a write that changed one row.
 pub(crate) fn exec_ok() -> MockExecResult {
     MockExecResult {
@@ -91,6 +90,7 @@ pub(crate) fn session_in(id: Id, relationship_id: Id) -> crate::coaching_session
     }
 }
 
+/// Mock rows for the organization-membership filter, keeping exactly `user_ids`.
 pub(crate) fn members(user_ids: &[Id]) -> Vec<BTreeMap<String, Value>> {
     user_ids
         .iter()
