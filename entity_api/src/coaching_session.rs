@@ -1,4 +1,4 @@
-use super::error::{EntityApiErrorKind, Error};
+use super::error::{check_text_length, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session;
 use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
 use crate::duration::Duration;
@@ -68,10 +68,7 @@ pub fn validate_duration_in_update_map(
     update_map: &UpdateMap,
     key: &str,
 ) -> Result<Option<Duration>, Error> {
-    let Some(Value::SmallInt(Some(n))) = update_map.get_value(key) else {
-        return Ok(None);
-    };
-    Duration::try_from(*n).map(Some).map_err(Error::from)
+    update_map.check_small_int(key, Duration::try_from)
 }
 
 /// Maximum length of a human-authored session title, in characters. Mirrors the
@@ -82,16 +79,9 @@ pub const MAX_TITLE_LEN: usize = 500;
 /// Reject a title longer than `MAX_TITLE_LEN` characters. `None` and shorter
 /// titles pass. Counts characters (not bytes) to match the `VARCHAR(n)` bound.
 pub fn validate_title_length(title: Option<&str>) -> Result<(), Error> {
-    match title {
-        Some(s) if s.chars().count() > MAX_TITLE_LEN => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::TitleTooLong {
-                max: MAX_TITLE_LEN,
-                actual: s.chars().count(),
-            },
-        }),
-        _ => Ok(()),
-    }
+    title.map_or(Ok(()), |title| {
+        check_text_length("title", title, MAX_TITLE_LEN)
+    })
 }
 
 /// Validate the update-map `title` length when a non-null value is present.
@@ -255,14 +245,7 @@ pub async fn find_by_transcript_analysis_id(
 
 /// Reads a session and locks its row until the transaction ends.
 pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id)
-        .lock_exclusive()
-        .one(db)
-        .await?
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+    crate::query::find_by_id_for_update::<Entity>(db, id).await
 }
 
 /// Returns every coaching session linked to the given series, ordered by date ascending,

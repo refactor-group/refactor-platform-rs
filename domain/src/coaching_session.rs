@@ -3382,6 +3382,10 @@ mod notice_sqlite_tests;
 mod pending_invite_sqlite_tests;
 
 #[cfg(test)]
+#[path = "coaching_session_move_request_sqlite_tests.rs"]
+mod move_request_sqlite_tests;
+
+#[cfg(test)]
 #[path = "coaching_session_pending_reschedule_sqlite_tests.rs"]
 mod pending_reschedule_sqlite_tests;
 

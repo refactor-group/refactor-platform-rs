@@ -105,6 +105,9 @@ pub struct UpdateParams {
     /// Validated in entity_api via the `Duration` newtype. `i16` matches
     /// both the storage type and the newtype's inner representation.
     pub default_coaching_session_duration_minutes: Option<i16>,
+    /// How many hours before a session with the caller as coach a coachee may still ask to
+    /// move it (0..=720).
+    pub reschedule_notice_hours: Option<i16>,
     /// Start of the working day, local `"HH:MM"` on a 30-minute step; null is refused.
     #[serde(default, deserialize_with = "deserialize_clearable")]
     #[schema(value_type = Option<String>, example = "08:00")]
@@ -139,13 +142,15 @@ impl UpdateParams {
         .into_iter()
         .filter_map(|(key, text)| text.map(|text| (key, Value::String(Some(text)))))
         .chain(
-            self.default_coaching_session_duration_minutes
-                .map(|minutes| {
-                    (
-                        "default_coaching_session_duration_minutes",
-                        Value::SmallInt(Some(minutes)),
-                    )
-                }),
+            [
+                (
+                    "default_coaching_session_duration_minutes",
+                    self.default_coaching_session_duration_minutes,
+                ),
+                ("reschedule_notice_hours", self.reschedule_notice_hours),
+            ]
+            .into_iter()
+            .filter_map(|(key, n)| n.map(|n| (key, Value::SmallInt(Some(n))))),
         )
     }
 }

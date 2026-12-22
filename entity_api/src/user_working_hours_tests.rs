@@ -31,6 +31,7 @@ fn stored_user() -> Model {
         github_profile_url: None,
         timezone: "UTC".to_string(),
         default_coaching_session_duration_minutes: 60,
+        reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
         working_hours_start: time(8, 0),
         working_hours_end: time(17, 30),
         roles: vec![],

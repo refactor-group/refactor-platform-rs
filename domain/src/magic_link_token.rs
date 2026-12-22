@@ -268,6 +268,7 @@ mod tests {
                 timezone: "UTC".into(),
                 default_coaching_session_duration_minutes:
                     crate::duration::Duration::default_minutes(),
+                reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
                 working_hours_start: crate::working_hours::default_start(),
                 working_hours_end: crate::working_hours::default_end(),
                 roles: vec![],

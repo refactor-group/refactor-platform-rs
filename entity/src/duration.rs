@@ -27,15 +27,7 @@ pub struct Duration(i16);
 impl Duration {
     /// Construct a `Duration`, validating the range.
     pub fn new(minutes: i16) -> Result<Self, OutOfRange> {
-        if (MIN_DURATION_MINUTES..=MAX_DURATION_MINUTES).contains(&minutes) {
-            Ok(Self(minutes))
-        } else {
-            Err(OutOfRange {
-                got: minutes,
-                min: MIN_DURATION_MINUTES,
-                max: MAX_DURATION_MINUTES,
-            })
-        }
+        OutOfRange::check(minutes, MIN_DURATION_MINUTES, MAX_DURATION_MINUTES).map(Self)
     }
 
     /// Construct a `Duration` without checking the range.
@@ -112,6 +104,21 @@ pub struct OutOfRange {
     pub got: i16,
     pub min: i16,
     pub max: i16,
+}
+
+impl OutOfRange {
+    /// `value` when it lies in `min..=max`.
+    pub fn check(value: i16, min: i16, max: i16) -> Result<i16, Self> {
+        if (min..=max).contains(&value) {
+            Ok(value)
+        } else {
+            Err(Self {
+                got: value,
+                min,
+                max,
+            })
+        }
+    }
 }
 
 impl fmt::Display for OutOfRange {

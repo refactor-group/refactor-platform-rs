@@ -80,11 +80,15 @@ fn validate_title_length_allows_none_and_at_cap() {
 fn validate_title_length_rejects_over_cap() {
     let over = "x".repeat(MAX_TITLE_LEN + 1);
     match validate_title_length(Some(&over)).unwrap_err().error_kind {
-        EntityApiErrorKind::TitleTooLong { max, actual } => {
+        EntityApiErrorKind::TextTooLong {
+            field: "title",
+            max,
+            actual,
+        } => {
             assert_eq!(max, MAX_TITLE_LEN);
             assert_eq!(actual, MAX_TITLE_LEN + 1);
         }
-        other => panic!("expected TitleTooLong, got {other:?}"),
+        other => panic!("expected TextTooLong on title, got {other:?}"),
     }
 }
 
@@ -119,6 +123,6 @@ fn validate_update_map_rejects_over_cap() {
         validate_title_length_in_update_map(&map)
             .unwrap_err()
             .error_kind,
-        EntityApiErrorKind::TitleTooLong { .. }
+        EntityApiErrorKind::TextTooLong { field: "title", .. }
     ));
 }

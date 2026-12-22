@@ -15,15 +15,15 @@ use entity::transcription::TranscriptionStatus;
 use entity::{
     action_due_reminders, action_reviews, actions, actions_users, agreements, audit_events,
     cancelled_coaching_session_series, cancelled_coaching_sessions, coaching_relationships,
-    coaching_session_images, coaching_session_notices, coaching_session_pending_invites,
-    coaching_session_pending_reschedules, coaching_session_reminders, coaching_session_series,
-    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
-    coaching_sessions, coaching_sessions_goals, cost_pricing_config, email_outbox, goals,
-    magic_link_tokens, meeting_recording, oauth_connections, organizations,
-    password_reset_attempts, platform_cost_metrics, transcript_analysis,
-    transcript_analysis_effects, transcript_participant, transcript_segment, transcript_suggestion,
-    transcription, user_activity, user_lookup_attempts, user_notification_settings,
-    user_role_changes, user_roles, users, Id,
+    coaching_session_images, coaching_session_move_requests, coaching_session_notices,
+    coaching_session_pending_invites, coaching_session_pending_reschedules,
+    coaching_session_reminders, coaching_session_series, coaching_session_suggested_actions_emails,
+    coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
+    cost_pricing_config, email_outbox, goals, magic_link_tokens, meeting_recording,
+    oauth_connections, organizations, password_reset_attempts, platform_cost_metrics,
+    transcript_analysis, transcript_analysis_effects, transcript_participant, transcript_segment,
+    transcript_suggestion, transcription, user_activity, user_lookup_attempts,
+    user_notification_settings, user_role_changes, user_roles, users, Id,
 };
 #[cfg(all(test, feature = "mock"))]
 use sea_orm::DbErr;
@@ -104,6 +104,7 @@ pub async fn database() -> DatabaseConnection {
         .register(cancelled_coaching_sessions::Entity)
         .register(coaching_relationships::Entity)
         .register(coaching_session_images::Entity)
+        .register(coaching_session_move_requests::Entity)
         .register(coaching_session_notices::Entity)
         .register(coaching_session_pending_invites::Entity)
         .register(coaching_session_pending_reschedules::Entity)
@@ -150,6 +151,11 @@ const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const MIGRATION_DEFAULTS: &[(Option<&str>, &str, &str)] = &[
     (None, "id", "randomblob(16)"),
     (Some("coaching_relationships"), "kind", "'coaching'"),
+    (
+        Some("coaching_session_move_requests"),
+        "status",
+        "'pending'",
+    ),
     (Some("coaching_session_series"), "ical_sequence", "0"),
     (Some("coaching_sessions"), "ical_sequence", "0"),
     (Some("coaching_sessions"), "duration_minutes", "60"),
@@ -162,6 +168,7 @@ const MIGRATION_DEFAULTS: &[(Option<&str>, &str, &str)] = &[
     ),
     (Some("users"), "working_hours_start", "'08:00:00'"),
     (Some("users"), "working_hours_end", "'17:30:00'"),
+    (Some("users"), "reschedule_notice_hours", "24"),
     (Some("user_role_changes"), "changed_at", NOW),
 ];
 
@@ -192,6 +199,8 @@ const MIGRATION_INDEXES: &[&str] = &[
     "CREATE UNIQUE INDEX refactor_platform.idx_meeting_recordings_active_per_session \
      ON meeting_recordings (coaching_session_id) \
      WHERE status NOT IN ('completed', 'failed', 'cancelled')",
+    "CREATE UNIQUE INDEX refactor_platform.coaching_session_move_requests_one_pending \
+     ON coaching_session_move_requests (coaching_session_id) WHERE status = 'pending'",
 ];
 
 /// Rebuilds every table with the column defaults the migrations declare
@@ -301,6 +310,7 @@ pub async fn seed_user_as(
         github_profile_url: Set(None),
         timezone: Set("UTC".to_string()),
         default_coaching_session_duration_minutes: Set(60),
+        reschedule_notice_hours: Set(crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS),
         working_hours_start: Set(crate::working_hours::default_start()),
         working_hours_end: Set(crate::working_hours::default_end()),
         created_at: Set(now.into()),

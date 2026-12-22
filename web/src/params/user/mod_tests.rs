@@ -122,6 +122,7 @@ fn update_params(start: Option<&str>, end: Option<&str>) -> UpdateParams {
         github_profile_url: None,
         timezone: None,
         default_coaching_session_duration_minutes: None,
+        reschedule_notice_hours: None,
         working_hours_start: start.map(|time| Some(time.to_string())),
         working_hours_end: end.map(|time| Some(time.to_string())),
     }

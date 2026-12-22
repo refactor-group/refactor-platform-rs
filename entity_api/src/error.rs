@@ -91,7 +91,8 @@ pub enum EntityApiErrorKind {
     // A text field exceeded its maximum length. Maps to 422 in domain (a
     // value-validation failure, distinct from `ValidationError` → 409 state
     // conflicts). `max`/`actual` are character counts, matching the column bound.
-    TitleTooLong {
+    TextTooLong {
+        field: &'static str,
         max: usize,
         actual: usize,
     },
@@ -105,6 +106,28 @@ impl From<OutOfRange> for Error {
             source: None,
             error_kind: EntityApiErrorKind::OutOfRange(err),
         }
+    }
+}
+
+/// The error for a row that is not there.
+pub(crate) fn not_found() -> Error {
+    Error {
+        source: None,
+        error_kind: EntityApiErrorKind::RecordNotFound,
+    }
+}
+
+/// Refuses `text` longer than `max` characters as `TextTooLong` on `field`. Counts characters,
+/// not bytes, as a `VARCHAR(n)` bound does.
+pub fn check_text_length(field: &'static str, text: &str, max: usize) -> Result<(), Error> {
+    let actual = text.chars().count();
+    if actual > max {
+        Err(Error {
+            source: None,
+            error_kind: EntityApiErrorKind::TextTooLong { field, max, actual },
+        })
+    } else {
+        Ok(())
     }
 }
 

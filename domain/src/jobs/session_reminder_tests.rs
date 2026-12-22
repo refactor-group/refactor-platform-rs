@@ -64,6 +64,7 @@ fn user(first_name: &str) -> users::Model {
         created_at: Utc::now().into(),
         updated_at: Utc::now().into(),
         default_coaching_session_duration_minutes: 60,
+        reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
         working_hours_start: crate::working_hours::default_start(),
         working_hours_end: crate::working_hours::default_end(),
     }

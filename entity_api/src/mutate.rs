@@ -1,4 +1,5 @@
 use crate::error::{EntityApiErrorKind, Error};
+use entity::duration::OutOfRange;
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait,
     IntoActiveModel, TryIntoModel, Value,
@@ -104,6 +105,18 @@ impl UpdateMap {
     /// or None if the key is not found or the value is None.
     pub fn get_value(&self, key: &str) -> Option<&Value> {
         self.map.get(key).and_then(|opt| opt.as_ref())
+    }
+
+    /// The small integer under `key` passed through `check`, or `None` when none was sent.
+    pub fn check_small_int<T>(
+        &self,
+        key: &str,
+        check: impl FnOnce(i16) -> Result<T, OutOfRange>,
+    ) -> Result<Option<T>, Error> {
+        let Some(Value::SmallInt(Some(n))) = self.get_value(key) else {
+            return Ok(None);
+        };
+        check(*n).map(Some).map_err(Error::from)
     }
 
     /// Removes a value from the update map and returns it.

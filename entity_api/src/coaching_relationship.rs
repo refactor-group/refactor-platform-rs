@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use super::{
     advisory_lock::{advisory_xact_lock, fold},
-    error::{EntityApiErrorKind, Error},
+    error::{not_found, EntityApiErrorKind, Error},
     organization,
 };
 use crate::user::{self, zone_or_utc};
@@ -721,13 +721,6 @@ const COACH_ALIAS: &str = "coach";
 const COACH_PREFIX: &str = "coach_";
 const COACHEE_ALIAS: &str = "coachee";
 const COACHEE_PREFIX: &str = "coachee_";
-
-fn not_found() -> Error {
-    Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    }
-}
 
 pub async fn find_by_user(db: &DatabaseConnection, user_id: Id) -> Result<Vec<Model>, Error> {
     let coaching_relationships: Vec<coaching_relationships::Model> =
