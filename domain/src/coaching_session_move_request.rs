@@ -66,8 +66,7 @@ pub async fn ask(
     for replaced in move_request::find_pending_for_update(&txn, &[locked.id]).await? {
         move_request::withdraw(&txn, replaced.id).await?;
     }
-    let request =
-        move_request::create(&txn, locked.id, requester.id, requested_start, note).await?;
+    let request = move_request::create(&txn, &locked, requester.id, requested_start, note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, &relationship, &locked).await;
     Ok(request)
@@ -156,9 +155,9 @@ pub async fn decline(
     Ok(declined)
 }
 
-/// Records that `caller` saw how their request `request_id` on `session` was answered,
-/// keeping the first time; changes nothing unless it was accepted or declined. Nobody else's
-/// page changes, so nobody is told.
+/// Records that `caller` saw how their request `request_id` on `session` ended, keeping the
+/// first time; changes nothing unless it was accepted, declined or lapsed. Nobody else's page
+/// changes, so nobody is told.
 ///
 /// Refuses: a request of another session (404); a caller who didn't make it (403).
 pub async fn mark_seen(
@@ -342,6 +341,7 @@ mod tests {
             coaching_session_id: session.id,
             requester_id: relationship.coachee_id,
             requested_start: session.date + TimeDelta::hours(2),
+            session_start_at_request: session.date,
             note: None,
             status: Status::Pending,
             answered_by_user_id: None,

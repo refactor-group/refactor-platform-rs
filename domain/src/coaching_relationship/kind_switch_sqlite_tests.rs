@@ -1,16 +1,16 @@
 //! What a confirmed switch writes when the relationship changed after it was first read, and
 //! what it does to pending move requests.
 
-use entity_api::coaching_session_move_request;
 use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
 
 use super::*;
 use crate::coaching_session_move_requests::Status;
 use crate::error::EntityErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::sqlite::fixture::{make_colleagues, seed_session_starting_in};
+use crate::test_utils::sqlite::fixture::{make_colleagues, request_move, seed_session_starting_in};
 use crate::test_utils::sqlite::read_back::{
     move_request, pending_invites, relationship_row, reminders_sent, session_schedule,
+    shown_move_request,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller, Fixture,
@@ -157,17 +157,13 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
     within_time_limit(async {
         let (db, fixture, r1) = seeded().await;
         let coachee = fixture.user(Caller::Coachee);
-        let ask = |session_id: Id| {
-            coaching_session_move_request::create(
-                &db,
-                session_id,
-                coachee,
-                (Utc::now() + TimeDelta::days(10)).naive_utc(),
-                None,
-            )
-        };
-        let in_r1 = ask(fixture.s1).await.expect("asked in R1");
-        let in_r2 = ask(fixture.s2).await.expect("asked in R2");
+        let ten_days_out = (Utc::now() + TimeDelta::days(10)).naive_utc();
+        let in_r1 = request_move(&db, fixture.s1, coachee, ten_days_out, None)
+            .await
+            .expect("asked in R1");
+        let in_r2 = request_move(&db, fixture.s2, coachee, ten_days_out, None)
+            .await
+            .expect("asked in R2");
 
         let switched = apply(
             &db,
@@ -184,6 +180,11 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
         assert_eq!(switched.lapsed_session_ids, vec![fixture.s1]);
         assert_eq!(move_request(&db, in_r1.id).await.status, Status::Lapsed);
         assert_eq!(move_request(&db, in_r2.id).await.status, Status::Pending);
+        assert_eq!(
+            shown_move_request(&db, fixture.s1, coachee).await,
+            None,
+            "a kind switch's lapse stays hidden"
+        );
     })
     .await;
 }

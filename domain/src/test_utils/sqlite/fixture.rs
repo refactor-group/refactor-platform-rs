@@ -374,6 +374,30 @@ pub async fn make_colleagues(db: &DatabaseConnection, relationship: Id) {
     .expect("the relationship becomes a colleague one");
 }
 
+/// Records `requester_id`'s pending request to move session `session_id` to `requested_start`,
+/// with no checks on who asks or when.
+pub async fn request_move(
+    db: &DatabaseConnection,
+    session_id: Id,
+    requester_id: Id,
+    requested_start: NaiveDateTime,
+    note: Option<String>,
+) -> Result<coaching_session_move_requests::Model, entity_api::error::Error> {
+    let session = coaching_sessions::Entity::find_by_id(session_id)
+        .one(db)
+        .await
+        .expect("the session reads")
+        .expect("the session exists");
+    entity_api::coaching_session_move_request::create(
+        db,
+        &session,
+        requester_id,
+        requested_start,
+        note,
+    )
+    .await
+}
+
 /// Makes move request `request_id` ask for `start`, which a request can't be made for once
 /// that has passed.
 pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {

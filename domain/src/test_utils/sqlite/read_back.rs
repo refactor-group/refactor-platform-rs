@@ -531,6 +531,23 @@ pub async fn move_request(
         .expect("the request exists")
 }
 
+/// The move request `viewer_id` is shown on session `session_id` as stored, if any.
+pub async fn shown_move_request(
+    db: &DatabaseConnection,
+    session_id: Id,
+    viewer_id: Id,
+) -> Option<coaching_session_move_requests::Model> {
+    let session = coaching_sessions::Entity::find_by_id(session_id)
+        .one(db)
+        .await
+        .expect("the session reads")
+        .expect("the session exists");
+    entity_api::coaching_session_move_request::find_for_readers(db, [&session], viewer_id)
+        .await
+        .expect("the requests read")
+        .remove(&session_id)
+}
+
 /// Ids of the session's meeting recordings.
 pub async fn session_recordings(db: &DatabaseConnection, session_id: Id) -> BTreeSet<Id> {
     meeting_recording::Entity::find()

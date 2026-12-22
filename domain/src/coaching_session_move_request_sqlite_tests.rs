@@ -26,10 +26,12 @@ use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, remove_roles, seed_content_free_session, seed_relationship,
+    make_colleagues, remove_roles, request_move, seed_content_free_session, seed_relationship,
     seed_session_starting_in,
 };
-use crate::test_utils::sqlite::read_back::{move_request, session_relationship};
+use crate::test_utils::sqlite::read_back::{
+    move_request, session_relationship, shown_move_request,
+};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, refusal, seed_coaching_session, seed_membership,
     seed_organization, seed_user, set, within_time_limit, Params,
@@ -69,6 +71,7 @@ async fn seed_request(
         coaching_session_id: Set(session_id),
         requester_id: Set(requester_id),
         requested_start: Set(requested_start()),
+        session_start_at_request: Set(requested_start() - TimeDelta::days(1)),
         note: Set(None),
         status: Set(status),
         answered_by_user_id: Set(None),
@@ -89,8 +92,7 @@ async fn create(
     requester_id: Id,
     note: Option<String>,
 ) -> Result<Model, entity_api::error::Error> {
-    coaching_session_move_request::create(db, session_id, requester_id, requested_start(), note)
-        .await
+    request_move(db, session_id, requester_id, requested_start(), note).await
 }
 
 /// What `viewer_id` sees on `session_ids`, each read as upcoming: request id by session.
@@ -708,6 +710,16 @@ impl Scene {
         .await
     }
 
+    /// The request `viewer` is shown on the session as it stands.
+    async fn shown_to(&self, viewer: Id) -> Option<Model> {
+        shown_move_request(&self.db, self.session_id, viewer).await
+    }
+
+    /// The coach moves the session to `start`.
+    async fn coach_moves_to(&self, start: NaiveDateTime) {
+        coach_edits(self, set("date", Value::ChronoDateTime(Some(start)))).await;
+    }
+
     /// The coach's notice, in hours.
     async fn set_coach_notice(&self, hours: i16) {
         users::ActiveModel {
@@ -956,7 +968,7 @@ async fn accepting_a_request_whose_time_passed_is_refused() {
         let before = s.session().await;
         let request = coaching_session_move_request::create(
             &s.db,
-            s.session_id,
+            &before,
             s.coachee,
             Utc::now().naive_utc() - TimeDelta::hours(1),
             None,
@@ -1014,7 +1026,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
         let session = s.session().await;
         let request = coaching_session_move_request::create(
             &s.db,
-            s.session_id,
+            &session,
             s.coachee,
             session.date + TimeDelta::days(1),
             None,
@@ -1163,12 +1175,7 @@ async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
             .await
             .expect("the request is declined");
 
-        let shown =
-            coaching_session_move_request::find_for_readers(&s.db, [&s.session().await], s.coachee)
-                .await
-                .expect("the requests read");
-
-        let decline = shown.get(&s.session_id).expect("the decline shows");
+        let decline = s.shown_to(s.coachee).await.expect("the decline shows");
         assert_eq!(
             (decline.id, decline.status, decline.answer_note.as_deref()),
             (request.id, Status::Declined, Some("That week is full"))
@@ -1178,17 +1185,88 @@ async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
 }
 
 #[tokio::test]
-async fn a_direct_move_elsewhere_lapses_the_request() {
+async fn a_direct_move_elsewhere_lapses_the_request_and_shows_its_requester_until_seen() {
     within_time_limit(async {
         let s = upcoming().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
         let elsewhere = s.session().await.date + TimeDelta::hours(5);
 
-        coach_edits(&s, set("date", Value::ChronoDateTime(Some(elsewhere)))).await;
+        s.coach_moves_to(elsewhere).await;
 
         let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Lapsed);
         assert_eq!(row.answered_by_user_id, None);
+        let shown = s.shown_to(s.coachee).await.expect("the requester sees it");
+        assert_eq!((shown.id, shown.status), (request.id, Status::Lapsed));
+        assert_eq!(s.shown_to(s.coach).await, None);
+
+        s.mark_seen(s.coachee, request.id)
+            .await
+            .expect("marked seen");
+        assert_eq!(s.shown_to(s.coachee).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_move_undone_back_to_the_asked_start_shows_the_requester_nothing() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let original = s.session().await.date;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        s.coach_moves_to(original + TimeDelta::hours(5)).await;
+        s.coach_moves_to(original).await;
+
+        assert_eq!(move_request(&s.db, request.id).await.status, Status::Lapsed);
+        assert_eq!(s.shown_to(s.coachee).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_newer_withdrawn_request_hides_an_older_one_a_move_lapsed() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let lapsed = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        s.coach_moves_to(s.session().await.date + TimeDelta::hours(5))
+            .await;
+        let newer = s.ask_later(TimeDelta::hours(3)).await.expect("asked again");
+
+        s.withdraw(s.coachee, newer.id).await.expect("withdrawn");
+
+        assert_eq!(move_request(&s.db, lapsed.id).await.status, Status::Lapsed);
+        assert_eq!(s.shown_to(s.coachee).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn each_request_records_when_the_session_started_as_it_was_asked() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let original = s.session().await.date;
+        let first = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let moved = original + TimeDelta::hours(5);
+        s.coach_moves_to(moved).await;
+
+        let second = s.ask_later(TimeDelta::hours(2)).await.expect("asked again");
+        let replacing = s.ask_later(TimeDelta::hours(3)).await.expect("replaced");
+
+        assert_eq!(
+            move_request(&s.db, first.id).await.session_start_at_request,
+            original
+        );
+        assert_eq!(
+            move_request(&s.db, second.id).await.status,
+            Status::Withdrawn
+        );
+        assert_eq!(
+            move_request(&s.db, replacing.id)
+                .await
+                .session_start_at_request,
+            moved
+        );
     })
     .await;
 }
@@ -1210,7 +1288,7 @@ async fn a_requested_start_is_stored_on_the_minute_so_a_direct_move_there_accept
             on_the_minute
         );
 
-        coach_edits(&s, set("date", Value::ChronoDateTime(Some(on_the_minute)))).await;
+        s.coach_moves_to(on_the_minute).await;
         assert_eq!(
             move_request(&s.db, request.id).await.status,
             Status::Accepted
@@ -1225,11 +1303,7 @@ async fn a_direct_move_to_the_requested_start_accepts_the_request() {
         let s = upcoming().await;
         let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
 
-        coach_edits(
-            &s,
-            set("date", Value::ChronoDateTime(Some(request.requested_start))),
-        )
-        .await;
+        s.coach_moves_to(request.requested_start).await;
 
         let row = move_request(&s.db, request.id).await;
         assert_eq!(row.status, Status::Accepted);
@@ -1291,17 +1365,18 @@ async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() 
         )
         .await
         .expect("the series is created");
-        let request_on = |session: &coaching_sessions::Model| {
+        let request_on = |index: usize| {
+            let session = &sessions[index];
             coaching_session_move_request::create(
                 &s.db,
-                session.id,
+                session,
                 s.coachee,
                 session.date + TimeDelta::days(1),
                 None,
             )
         };
-        let kept = request_on(&sessions[0]).await.expect("asked");
-        let moved = request_on(&sessions[2]).await.expect("asked");
+        let kept = request_on(0).await.expect("asked");
+        let moved = request_on(2).await.expect("asked");
 
         reschedule_following(
             &s.db,
@@ -1321,6 +1396,11 @@ async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() 
 
         assert_eq!(move_request(&s.db, kept.id).await.status, Status::Pending);
         assert_eq!(move_request(&s.db, moved.id).await.status, Status::Lapsed);
+        let shown = shown_move_request(&s.db, sessions[2].id, s.coachee).await;
+        assert_eq!(
+            shown.map(|request| (request.id, request.status)),
+            Some((moved.id, Status::Lapsed))
+        );
     })
     .await;
 }

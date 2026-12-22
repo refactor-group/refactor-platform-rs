@@ -22,8 +22,8 @@ pub use crate::coaching_session_move_requests::Model;
 /// Longest note on a request or its decline, in characters. Mirrors the `VARCHAR(500)` bound.
 pub const MAX_NOTE_LEN: usize = 500;
 
-/// Records `requester_id`'s pending request to move `coaching_session_id` to `requested_start`.
-/// A blank `note` is stored as null.
+/// Records `requester_id`'s pending request to move `session` to `requested_start`, noting
+/// when `session` starts now. A blank `note` is stored as null.
 ///
 /// # Errors
 ///
@@ -31,7 +31,7 @@ pub const MAX_NOTE_LEN: usize = 500;
 /// already holds a pending request.
 pub async fn create(
     db: &impl ConnectionTrait,
-    coaching_session_id: Id,
+    session: &coaching_sessions::Model,
     requester_id: Id,
     requested_start: NaiveDateTime,
     note: Option<String>,
@@ -40,9 +40,10 @@ pub async fn create(
     let now = Utc::now();
     Ok(ActiveModel {
         id: Set(Id::new_v4()),
-        coaching_session_id: Set(coaching_session_id),
+        coaching_session_id: Set(session.id),
         requester_id: Set(requester_id),
         requested_start: Set(requested_start),
+        session_start_at_request: Set(session.date),
         note: Set(note),
         status: Set(Status::Pending),
         answered_by_user_id: Set(None),
@@ -217,8 +218,8 @@ async fn lapse_pending(
         .await?)
 }
 
-/// Records that the requester saw how request `id` was answered. Keeps the first time seen;
-/// changes nothing unless the request was accepted or declined.
+/// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
+/// nothing unless the request was accepted, declined or lapsed.
 pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     let now: DateTimeWithTimeZone = Utc::now().into();
     Entity::update_many()
@@ -228,7 +229,7 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
             ..Default::default()
         })
         .filter(Column::Id.eq(id))
-        .filter(Column::Status.is_in(Status::ANSWERS))
+        .filter(Column::Status.is_in(Status::TOLD_TO_REQUESTER))
         .filter(Column::RequesterSeenAt.is_null())
         .exec(db)
         .await?;
@@ -238,9 +239,8 @@ pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
 /// The request `viewer_id` should see on each of `sessions`, by session id, in one query.
 ///
 /// A session's pending request, whoever made it, unless the session has started and nobody
-/// can answer it any more; otherwise `viewer_id`'s own latest request on it when that was
-/// answered, accepted or declined, and they have not seen the answer. Sessions with neither
-/// are absent.
+/// can answer it any more; otherwise `viewer_id`'s own latest request on it when it still
+/// tells them how it ended ([`Model::tells_requester`]). Sessions with neither are absent.
 pub async fn find_for_readers<'a>(
     db: &impl ConnectionTrait,
     sessions: impl IntoIterator<Item = &'a coaching_sessions::Model>,
@@ -273,7 +273,11 @@ pub async fn find_for_readers<'a>(
         .filter(|request| request.requester_id == viewer_id)
         .map(|request| (request.coaching_session_id, request.clone()))
         .collect();
-    let unseen_answers = latest_own.into_values().filter(Model::is_unseen_answer);
+    let endings = latest_own.into_values().filter(|request| {
+        sessions
+            .get(&request.coaching_session_id)
+            .is_some_and(|session| request.tells_requester(session))
+    });
     let answerable = rows.into_iter().filter(|request| {
         request.status == Status::Pending
             && sessions
@@ -281,8 +285,8 @@ pub async fn find_for_readers<'a>(
                 .is_some_and(|session| !session.has_started(now))
     });
 
-    // Pending comes last, so it wins over an answer on the same session.
-    Ok(unseen_answers
+    // Pending comes last, so it wins over an ending on the same session.
+    Ok(endings
         .chain(answerable)
         .map(|request| (request.coaching_session_id, request))
         .collect())

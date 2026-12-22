@@ -31,6 +31,7 @@ impl MigrationTrait for Migration {
                 requester_id UUID NOT NULL
                     REFERENCES refactor_platform.users(id) ON DELETE CASCADE,
                 requested_start TIMESTAMP NOT NULL,
+                session_start_at_request TIMESTAMP NOT NULL,
                 note VARCHAR(500),
                 status TEXT NOT NULL DEFAULT 'pending'
                     CONSTRAINT coaching_session_move_requests_status

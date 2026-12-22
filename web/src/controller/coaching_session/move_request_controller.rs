@@ -196,11 +196,11 @@ pub async fn decline(
     Ok(Json(ApiResponse::new(StatusCode::OK.into(), request)))
 }
 
-/// POST mark how a move request was answered as seen
+/// POST mark how a move request ended as seen
 ///
-/// The requester's own answered request, accepted or declined, stops showing on the session's
-/// reads. Only an accepted or declined request is marked; otherwise nothing changes. Idempotent:
-/// the first time seen is kept.
+/// The requester's own request that was accepted, declined, or lapsed because the session was
+/// moved elsewhere stops showing on the session's reads. Only an accepted, declined or lapsed
+/// request is marked; otherwise nothing changes. Idempotent: the first time seen is kept.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/seen",
@@ -210,7 +210,7 @@ pub async fn decline(
         ("move_request_id" = Uuid, Path, description = "Move request id"),
     ),
     responses(
-        (status = 204, description = "Marked seen, or nothing changed because the request is not accepted or declined"),
+        (status = 204, description = "Marked seen, or nothing changed because the request is not accepted, declined or lapsed"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller is not a participant still in the organization, or did not make the request"),
         (status = 404, description = "Coaching session not found, or the request is not one of this session's"),

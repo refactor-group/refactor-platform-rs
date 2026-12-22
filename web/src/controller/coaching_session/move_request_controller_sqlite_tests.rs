@@ -465,6 +465,37 @@ async fn the_requester_sees_an_accept_until_they_mark_it_seen() {
     .await;
 }
 
+/// MOVE-22: a request the coach's direct move lapsed shows only to the requester, until they
+/// mark it seen.
+#[tokio::test]
+async fn the_requester_sees_a_request_a_move_lapsed_until_they_mark_it_seen() {
+    within_time_limit(async {
+        let mut app = TestApp::new().await;
+        let request = coachee_asks(&mut app).await;
+
+        let s1 = app.fixture.s1;
+        let reply = app
+            .send(
+                Caller::Coach,
+                Method::PUT,
+                &format!("/coaching_sessions/{s1}"),
+                Some(json!({ "date": start_in(4) })),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+        assert_eq!(shown_to(&mut app, Caller::Coachee).await, Some(request));
+        let shown = read_move_request(&mut app, Caller::Coachee).await;
+        assert_eq!(shown["status"], "lapsed");
+        assert_eq!(shown_to(&mut app, Caller::Coach).await, None);
+
+        let (status, body) = act(&mut app, Caller::Coachee, request, "seen").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(shown_to(&mut app, Caller::Coachee).await, None);
+    })
+    .await;
+}
+
 /// The 409 or 422 `reply` carries, with its `details.reason`.
 fn refusal(status: StatusCode, body: &Value) -> (StatusCode, String) {
     let reason = body["details"]["reason"].as_str().unwrap_or_default();

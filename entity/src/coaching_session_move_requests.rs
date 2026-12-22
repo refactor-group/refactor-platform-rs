@@ -31,19 +31,16 @@ pub enum Status {
     /// The requester took the request back.
     #[sea_orm(string_value = "withdrawn")]
     Withdrawn,
-    /// The request no longer applies, so nobody answered it.
+    /// The request no longer applies, so nobody answered it. Its requester sees it once when the
+    /// session moved elsewhere.
     #[sea_orm(string_value = "lapsed")]
     Lapsed,
 }
 
 impl Status {
-    /// The statuses a coach's answer leaves: `accepted` and `declined`.
-    pub const ANSWERS: [Self; 2] = [Self::Accepted, Self::Declined];
-
-    /// Whether the coach answered: one of [`Status::ANSWERS`].
-    pub fn is_answer(self) -> bool {
-        Self::ANSWERS.contains(&self)
-    }
+    /// The endings a requester may be told of until they mark them seen; see
+    /// [`Model::tells_requester`].
+    pub const TOLD_TO_REQUESTER: [Self; 3] = [Self::Accepted, Self::Declined, Self::Lapsed];
 }
 
 #[sea_orm::model]
@@ -62,6 +59,9 @@ pub struct Model {
     pub requester_id: Id,
     /// The start asked for, naive UTC like the session's own `date`.
     pub requested_start: DateTime,
+    /// The session's start when the request was made, naive UTC.
+    #[serde(skip_serializing)]
+    pub session_start_at_request: DateTime,
     /// What the requester wrote, at most 500 characters; null when none or blank.
     pub note: Option<String>,
     /// One of `pending`, `accepted`, `declined`, `withdrawn` or `lapsed`.
@@ -73,7 +73,7 @@ pub struct Model {
     /// What the coach wrote when declining, at most 500 characters; null when none or blank,
     /// and on every other status.
     pub answer_note: Option<String>,
-    /// When the requester saw how their request was answered.
+    /// When the requester saw how their request ended.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]
@@ -104,9 +104,15 @@ pub struct Model {
 }
 
 impl Model {
-    /// Whether the coach answered and the requester has not yet marked the answer seen.
-    pub fn is_unseen_answer(&self) -> bool {
-        self.status.is_answer() && self.requester_seen_at.is_none()
+    /// Whether the requester should still be told how this request on `session` ended: it was
+    /// answered, or it lapsed and `session` no longer starts when they asked, and they have not
+    /// marked it seen.
+    pub fn tells_requester(&self, session: &super::coaching_sessions::Model) -> bool {
+        let lapsed_but_unmoved =
+            self.status == Status::Lapsed && session.date == self.session_start_at_request;
+        Status::TOLD_TO_REQUESTER.contains(&self.status)
+            && !lapsed_but_unmoved
+            && self.requester_seen_at.is_none()
     }
 }
 
