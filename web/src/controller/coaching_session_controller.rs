@@ -168,7 +168,7 @@ pub async fn index(
         CoachingSessionApi::find_by_with_display_title(app_state.db_conn_ref(), params, user.id)
             .await?;
 
-    debug!("Found Coaching Sessions: {coaching_sessions:?}");
+    debug!("Found {} coaching sessions", coaching_sessions.len());
 
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),

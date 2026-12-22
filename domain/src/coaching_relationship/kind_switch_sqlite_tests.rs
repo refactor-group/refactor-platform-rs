@@ -185,6 +185,20 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
             None,
             "a kind switch's lapse stays hidden"
         );
+
+        coaching_sessions::ActiveModel {
+            id: Set(fixture.s1),
+            date: Set(ten_days_out + TimeDelta::hours(1)),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("S1 moves");
+        assert_eq!(
+            shown_move_request(&db, fixture.s1, coachee).await,
+            None,
+            "and stays hidden once the session moves"
+        );
     })
     .await;
 }

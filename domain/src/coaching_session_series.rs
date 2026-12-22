@@ -714,8 +714,7 @@ pub(crate) async fn reschedule_following(
         .iter()
         .zip(&moved)
         .map(|(landing, row)| Moved {
-            session_id: row.id,
-            from: landing.session.date,
+            before: &landing.session,
             to: row.date,
         })
         .collect();

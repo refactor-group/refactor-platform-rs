@@ -1072,7 +1072,8 @@ impl PartialSchema for CoachingRelationshipWithUserNames {
             .maximum(Some(users::MAX_RESCHEDULE_NOTICE_HOURS))
             .description(Some(format!(
                 "Hours before a session that the coachee may still ask to move it; the coach's \
-                 preference, {} to {}.",
+                 preference, {} to {}. Applies only to `kind: coaching` relationships; on a \
+                 colleague relationship it is the coach seat's setting and governs nothing.",
                 users::MIN_RESCHEDULE_NOTICE_HOURS,
                 users::MAX_RESCHEDULE_NOTICE_HOURS
             )));

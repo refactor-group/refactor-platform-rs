@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 
-use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_relationship_kind::Kind;
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
@@ -29,6 +29,7 @@ use entity_api::user::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 use crate::action::ActionWithAssignees;
+use crate::coaching_session::SessionDate;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
@@ -540,10 +541,10 @@ pub async fn password_hash() -> String {
 }
 
 /// `at` as a stored session start: on the minute.
-fn on_the_minute(at: chrono::DateTime<Utc>) -> NaiveDateTime {
-    at.naive_utc()
-        .duration_trunc(TimeDelta::minutes(1))
+pub fn on_the_minute(at: chrono::DateTime<Utc>) -> NaiveDateTime {
+    SessionDate::new(at.naive_utc())
         .expect("on the minute")
+        .into_inner()
 }
 
 async fn seed_person(db: &DatabaseConnection, caller: Caller) -> Id {

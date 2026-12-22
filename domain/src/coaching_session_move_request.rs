@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use entity_api::coaching_session_move_request as move_request;
+use entity_api::coaching_session_move_request::{self as move_request, Lapse};
 use entity_api::{coaching_relationship, coaching_session, mutate, user};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 
@@ -174,25 +174,33 @@ pub async fn mark_seen(
     Ok(())
 }
 
-/// A session's start before and after a write that holds its row lock.
-pub(crate) struct Moved {
-    pub session_id: Id,
-    pub from: NaiveDateTime,
+/// A session as it stood before a write that holds its row lock, and its start after.
+pub(crate) struct Moved<'a> {
+    pub before: &'a coaching_sessions::Model,
     pub to: NaiveDateTime,
 }
 
-/// Settles on `txn` the pending request of each of `moved`. A session that moved to the start
-/// its request asks for has it `accepted` by `actor`; one that moved anywhere else has it
-/// `lapsed`. A session whose start stayed put keeps its request.
+/// Settles on `txn` the pending request of each of `moved`. A session that had started lapses
+/// its request silently, since nobody could answer it any more. Otherwise a session that moved
+/// to the start its request asks for has it `accepted` by `actor`, and one that moved anywhere
+/// else has it lapsed and told to its requester. A session whose start stayed put keeps its
+/// request.
 pub(crate) async fn settle_on_move(
     txn: &impl ConnectionTrait,
-    moved: &[Moved],
+    moved: &[Moved<'_>],
     actor: Option<Id>,
 ) -> Result<(), Error> {
-    let new_starts: HashMap<Id, NaiveDateTime> = moved
+    let now = Utc::now().naive_utc();
+    let (started, upcoming): (Vec<&Moved>, Vec<&Moved>) = moved
         .iter()
-        .filter(|session| session.from != session.to)
-        .map(|session| (session.session_id, session.to))
+        .filter(|session| session.before.date != session.to)
+        .partition(|session| session.before.has_started(now));
+    let started_ids: Vec<Id> = started.iter().map(|session| session.before.id).collect();
+    move_request::lapse_pending_for_sessions(txn, &started_ids, Lapse::Silent).await?;
+
+    let new_starts: HashMap<Id, NaiveDateTime> = upcoming
+        .iter()
+        .map(|session| (session.before.id, session.to))
         .collect();
     let session_ids: Vec<Id> = new_starts.keys().copied().collect();
     let (met, missed): (Vec<Model>, Vec<Model>) =
@@ -209,7 +217,7 @@ pub(crate) async fn settle_on_move(
         .iter()
         .map(|request| request.coaching_session_id)
         .collect();
-    move_request::lapse_pending_for_sessions(txn, &missed_ids).await?;
+    move_request::lapse_pending_for_sessions(txn, &missed_ids, Lapse::Told).await?;
     Ok(())
 }
 

@@ -1,11 +1,13 @@
 //! `SeaORM` Entity for the coaching_session_move_requests table.
 //! One row per request to move a session to a new start time.
 
+use std::fmt;
+
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::Id;
+use crate::{redacted, Id};
 
 /// Where a move request stands: `pending`, waiting for the coach to answer; `accepted`, the
 /// session was moved to the requested start; `declined`, the coach kept the session where it
@@ -31,8 +33,8 @@ pub enum Status {
     /// The requester took the request back.
     #[sea_orm(string_value = "withdrawn")]
     Withdrawn,
-    /// The request no longer applies, so nobody answered it. Its requester sees it once when the
-    /// session moved elsewhere.
+    /// The request no longer applies, so nobody answered it. Its requester is told only when the
+    /// coach moved a session that hadn't started; see [`Model::tells_requester`].
     #[sea_orm(string_value = "lapsed")]
     Lapsed,
 }
@@ -44,7 +46,7 @@ impl Status {
 }
 
 #[sea_orm::model]
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(as = entity::coaching_session_move_requests::Model)]
 #[sea_orm(
     schema_name = "refactor_platform",
@@ -73,7 +75,7 @@ pub struct Model {
     /// What the coach wrote when declining, at most 500 characters; null when none or blank,
     /// and on every other status.
     pub answer_note: Option<String>,
-    /// When the requester saw how their request ended.
+    /// When the requester saw how their request ended, or when it lapsed if they are never told.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]
@@ -103,10 +105,49 @@ pub struct Model {
     pub requester: BelongsTo<super::users::Entity>,
 }
 
+/// Every column field of a request in declaration order, with both notes redacted.
+macro_rules! debug_request_fields {
+    ($builder:expr, $request:expr) => {
+        $builder
+            .field("id", &$request.id)
+            .field("coaching_session_id", &$request.coaching_session_id)
+            .field("requester_id", &$request.requester_id)
+            .field("requested_start", &$request.requested_start)
+            .field(
+                "session_start_at_request",
+                &$request.session_start_at_request,
+            )
+            .field("note", &redacted(&$request.note))
+            .field("status", &$request.status)
+            .field("answered_by_user_id", &$request.answered_by_user_id)
+            .field("answered_at", &$request.answered_at)
+            .field("answer_note", &redacted(&$request.answer_note))
+            .field("requester_seen_at", &$request.requester_seen_at)
+            .field("created_at", &$request.created_at)
+            .field("updated_at", &$request.updated_at)
+    };
+}
+
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_request_fields!(f.debug_struct("Model"), self).finish()
+    }
+}
+
+impl fmt::Debug for ModelEx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_request_fields!(f.debug_struct("ModelEx"), self)
+            .field("coaching_session", &self.coaching_session)
+            .field("requester", &self.requester)
+            .finish()
+    }
+}
+
 impl Model {
-    /// Whether the requester should still be told how this request on `session` ended: it was
-    /// answered, or it lapsed and `session` no longer starts when they asked, and they have not
-    /// marked it seen.
+    /// Whether the requester should still be told how this request on `session` ended, until
+    /// they mark it seen: always when it was answered; when it lapsed, only because the coach
+    /// moved a session that hadn't started, and not once the move is undone. A kind switch's
+    /// lapse is never told.
     pub fn tells_requester(&self, session: &super::coaching_sessions::Model) -> bool {
         let lapsed_but_unmoved =
             self.status == Status::Lapsed && session.date == self.session_start_at_request;
@@ -117,3 +158,53 @@ impl Model {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    fn request(note: Option<&str>, answer_note: Option<&str>) -> Model {
+        let now = Utc::now();
+        Model {
+            id: Id::new_v4(),
+            coaching_session_id: Id::new_v4(),
+            requester_id: Id::new_v4(),
+            requested_start: now.naive_utc(),
+            session_start_at_request: now.naive_utc(),
+            note: note.map(String::from),
+            status: Status::Declined,
+            answered_by_user_id: None,
+            answered_at: None,
+            answer_note: answer_note.map(String::from),
+            requester_seen_at: None,
+            created_at: now.into(),
+            updated_at: now.into(),
+        }
+    }
+
+    #[test]
+    fn debug_redacts_both_notes() {
+        let printed = format!(
+            "{:?}",
+            request(Some("asked privately"), Some("declined privately"))
+        );
+
+        assert!(!printed.contains("asked privately"), "{printed}");
+        assert!(!printed.contains("declined privately"), "{printed}");
+        assert!(printed.contains(r#"note: Some("[redacted]")"#), "{printed}");
+        assert!(
+            printed.contains(r#"answer_note: Some("[redacted]")"#),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn debug_prints_absent_notes_as_none() {
+        let printed = format!("{:?}", request(None, None));
+
+        assert!(printed.contains(" note: None"), "{printed}");
+        assert!(printed.contains(" answer_note: None"), "{printed}");
+    }
+}

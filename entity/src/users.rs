@@ -3,7 +3,7 @@
 use crate::duration::OutOfRange;
 pub use crate::roles::Role;
 use crate::user_invite_status::InviteStatus;
-use crate::Id;
+use crate::{redacted, Id};
 use axum_login::AuthUser;
 use chrono::NaiveTime;
 use sea_orm::entity::prelude::*;
@@ -108,11 +108,6 @@ pub struct Model {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
-
-/// The password hash as Debug shows it: whether one is set, never its value.
-fn redacted(password: &Option<String>) -> Option<&'static str> {
-    password.as_ref().map(|_| "<redacted>")
-}
 
 /// Every column field of a user in declaration order, with the password redacted.
 macro_rules! debug_user_fields {
@@ -387,7 +382,7 @@ mod tests {
         let model = test_user(Uuid::new_v4(), Some("$argon2id$v=19$secret"));
         let printed = format!("{model:?}");
         assert!(
-            printed.contains(r#"password: Some("<redacted>")"#),
+            printed.contains(r#"password: Some("[redacted]")"#),
             "{printed}"
         );
         assert!(!printed.contains("argon2id"), "{printed}");
@@ -399,7 +394,7 @@ mod tests {
         let model_ex = ModelEx::from(test_user(Uuid::new_v4(), Some("$argon2id$v=19$secret")));
         let printed = format!("{model_ex:?}");
         assert!(
-            printed.contains(r#"password: Some("<redacted>")"#),
+            printed.contains(r#"password: Some("[redacted]")"#),
             "{printed}"
         );
         assert!(!printed.contains("argon2id"), "{printed}");

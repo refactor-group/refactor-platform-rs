@@ -66,3 +66,8 @@ pub mod working_hours;
 /// A type alias that represents any Entity's internal id field data type.
 /// Aliased so that it's easy to change the underlying type if necessary.
 pub type Id = Uuid;
+
+/// A secret as Debug shows it: whether one is set, never its value.
+pub(crate) fn redacted(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "[redacted]")
+}

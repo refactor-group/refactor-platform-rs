@@ -1,11 +1,12 @@
 //! What a session edit records as an unannounced reschedule, and what clears it, against a
 //! real SQL engine.
 
-use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_pending_reschedule;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, Value};
 
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::sqlite::fixture::on_the_minute;
 use crate::test_utils::sqlite::{
     database, organization_of, refusal, seed_coaching_session, seed_membership, seed_user, set,
     within_time_limit, Params,
@@ -28,10 +29,7 @@ fn title(value: &str) -> Params {
 /// organization; returns its id, start and participant.
 async fn upcoming_session_without_members(db: &DatabaseConnection) -> (Id, NaiveDateTime, Id) {
     let (session_id, user_id) = seed_coaching_session(db).await;
-    let start = (Utc::now() + TimeDelta::days(7))
-        .naive_utc()
-        .with_nanosecond(0)
-        .expect("whole seconds");
+    let start = on_the_minute(Utc::now() + TimeDelta::days(7));
     let mut session = read(db, session_id).await.into_active_model();
     session.date = Set(start);
     session.update(db).await.expect("the session moves");

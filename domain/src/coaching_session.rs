@@ -39,6 +39,7 @@ use entity_api::{
 use log::*;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, IntoActiveModel, TransactionTrait,
+    Value,
 };
 use service::config::Config;
 
@@ -314,6 +315,16 @@ impl SessionDate {
 
     pub(crate) fn into_inner(self) -> NaiveDateTime {
         self.0
+    }
+
+    /// Truncates the `date` `update_map` sets, if any, to the minute.
+    fn truncate_in_update_map(update_map: &mut mutate::UpdateMap) -> Result<(), Error> {
+        let Some(&Value::ChronoDateTime(Some(date))) = update_map.get_value("date") else {
+            return Ok(());
+        };
+        let date = Self::new(date)?.into_inner();
+        update_map.insert("date".to_string(), Some(date.into()));
+        Ok(())
     }
 }
 
@@ -756,6 +767,7 @@ pub(crate) async fn update_locked(
         "Domain update coaching_session id={id} relationship_id={} update_map={update_map:?}",
         existing.coaching_relationship_id
     );
+    SessionDate::truncate_in_update_map(&mut update_map)?;
     let old = existing.clone();
     let active_model = existing.into_active_model();
 
@@ -806,8 +818,7 @@ pub(crate) async fn update_locked(
     coaching_session_move_request::settle_on_move(
         txn,
         &[Moved {
-            session_id: id,
-            from: old.date,
+            before: &old,
             to: updated.date,
         }],
         acting_user,

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, DurationRound, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
-use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
+use entity_api::coaching_session_move_request::{self, Lapse, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
@@ -333,10 +333,13 @@ async fn lapsing_by_session_changes_only_the_named_sessions_pending_requests() {
         let second_pending = seed_request(&db, second, user_id, Status::Pending, minute(1)).await;
         let other_pending = seed_request(&db, other, user_id, Status::Pending, minute(1)).await;
 
-        let lapsed =
-            coaching_session_move_request::lapse_pending_for_sessions(&db, &[first, second])
-                .await
-                .expect("the requests lapse");
+        let lapsed = coaching_session_move_request::lapse_pending_for_sessions(
+            &db,
+            &[first, second],
+            Lapse::Told,
+        )
+        .await
+        .expect("the requests lapse");
 
         assert_eq!(
             lapsed
@@ -1209,6 +1212,29 @@ async fn a_direct_move_elsewhere_lapses_the_request_and_shows_its_requester_unti
 }
 
 #[tokio::test]
+async fn moving_a_started_session_lapses_its_request_without_telling_the_requester() {
+    within_time_limit(async {
+        let s = scene(-TimeDelta::hours(1)).await;
+        let started = s.session().await.date;
+        let request = request_move(
+            &s.db,
+            s.session_id,
+            s.coachee,
+            started + TimeDelta::days(1),
+            None,
+        )
+        .await
+        .expect("asked");
+
+        s.coach_moves_to(started + TimeDelta::days(2)).await;
+
+        assert_eq!(move_request(&s.db, request.id).await.status, Status::Lapsed);
+        assert_eq!(s.shown_to(s.coachee).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_move_undone_back_to_the_asked_start_shows_the_requester_nothing() {
     within_time_limit(async {
         let s = upcoming().await;
@@ -1272,7 +1298,7 @@ async fn each_request_records_when_the_session_started_as_it_was_asked() {
 }
 
 #[tokio::test]
-async fn a_requested_start_is_stored_on_the_minute_so_a_direct_move_there_accepts_it() {
+async fn starts_are_stored_on_the_minute_so_a_direct_move_to_the_asked_minute_accepts_it() {
     within_time_limit(async {
         let s = upcoming().await;
         let date = s.session().await.date;
@@ -1288,7 +1314,8 @@ async fn a_requested_start_is_stored_on_the_minute_so_a_direct_move_there_accept
             on_the_minute
         );
 
-        s.coach_moves_to(on_the_minute).await;
+        s.coach_moves_to(asked).await;
+        assert_eq!(s.session().await.date, on_the_minute);
         assert_eq!(
             move_request(&s.db, request.id).await.status,
             Status::Accepted

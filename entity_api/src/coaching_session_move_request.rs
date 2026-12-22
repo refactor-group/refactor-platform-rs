@@ -172,10 +172,20 @@ fn checked_note(note: Option<String>) -> Result<Option<String>, Error> {
     Ok(Some(note))
 }
 
-/// Lapses the pending requests of `session_ids` and returns the rows it changed.
+/// Whether a lapse is told to its requester.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lapse {
+    /// Shown to the requester until they mark it seen.
+    Told,
+    /// Marked seen as it lapses, so the requester is never shown it.
+    Silent,
+}
+
+/// Lapses the pending requests of `session_ids` as `lapse` says and returns the rows it changed.
 pub async fn lapse_pending_for_sessions(
     db: &impl ConnectionTrait,
     session_ids: &[Id],
+    lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
     if session_ids.is_empty() {
         return Ok(Vec::new());
@@ -183,12 +193,13 @@ pub async fn lapse_pending_for_sessions(
     lapse_pending(
         db,
         Column::CoachingSessionId.is_in(session_ids.iter().copied()),
+        lapse,
     )
     .await
 }
 
-/// Lapses the pending requests on every session of `coaching_relationship_id` and returns the
-/// rows it changed.
+/// Silently lapses the pending requests on every session of `coaching_relationship_id` and
+/// returns the rows it changed.
 pub async fn lapse_pending_for_relationship(
     db: &impl ConnectionTrait,
     coaching_relationship_id: Id,
@@ -198,18 +209,27 @@ pub async fn lapse_pending_for_relationship(
         .from(coaching_sessions::Entity.table_ref())
         .and_where(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
         .to_owned();
-    lapse_pending(db, Column::CoachingSessionId.in_subquery(sessions)).await
+    lapse_pending(
+        db,
+        Column::CoachingSessionId.in_subquery(sessions),
+        Lapse::Silent,
+    )
+    .await
 }
 
-/// Lapses the pending requests whose session `sessions` selects, in one write.
+/// Lapses the pending requests whose session `sessions` selects, in one write, marking them
+/// seen now when `lapse` is silent.
 async fn lapse_pending(
     db: &impl ConnectionTrait,
     sessions: SimpleExpr,
+    lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
+    let now: DateTimeWithTimeZone = Utc::now().into();
     Ok(Entity::update_many()
         .set(ActiveModel {
             status: Set(Status::Lapsed),
-            updated_at: Set(Utc::now().into()),
+            requester_seen_at: Set((lapse == Lapse::Silent).then_some(now)),
+            updated_at: Set(now),
             ..Default::default()
         })
         .filter(Column::Status.eq(Status::Pending))
