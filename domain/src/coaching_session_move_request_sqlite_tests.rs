@@ -716,6 +716,72 @@ impl Scene {
         coach_edits(self, set("date", Value::ChronoDateTime(Some(start)))).await;
     }
 
+    /// A weekly series of three sessions the coach creates, starting a week from now.
+    async fn weekly_series(&self) -> (Id, Vec<coaching_sessions::Model>) {
+        let start = (Utc::now() + TimeDelta::days(7))
+            .naive_utc()
+            .date()
+            .and_hms_opt(15, 0, 0)
+            .expect("a valid time");
+        let (series, sessions) = create_with_sessions(
+            &self.db,
+            &Config::default(),
+            self.relationship_id,
+            self.coach,
+            Timing {
+                start_at: start,
+                recurrence: Recurrence {
+                    frequency: Frequency::Weekly,
+                    interval: 1,
+                    by_weekdays: None,
+                    count: Some(3),
+                    until: None,
+                },
+                requested_duration: None,
+            },
+        )
+        .await
+        .expect("the series is created");
+        (series.id, sessions)
+    }
+
+    /// The coachee asks to move `session` `later` than it starts.
+    async fn coachee_asks(&self, session: &coaching_sessions::Model, later: TimeDelta) -> Model {
+        coaching_session_move_request::create(
+            &self.db,
+            session,
+            self.coachee,
+            session.date + later,
+            None,
+        )
+        .await
+        .expect("asked")
+    }
+
+    /// The coach moves `anchor` and every session of series `series_id` after it `later`.
+    async fn coach_reschedules_following(
+        &self,
+        series_id: Id,
+        anchor: &coaching_sessions::Model,
+        later: TimeDelta,
+    ) {
+        reschedule_following(
+            &self.db,
+            &Config::default(),
+            &MemoryRecorder::default(),
+            series_id,
+            self.coach,
+            FollowingReschedule {
+                coaching_session_id: anchor.id,
+                start_at: anchor.date + later,
+                duration: None,
+                recurrence: None,
+            },
+        )
+        .await
+        .expect("the sessions move");
+    }
+
     /// The coach's notice, in hours.
     async fn set_coach_notice(&self, hours: i16) {
         users::ActiveModel {
@@ -1375,58 +1441,12 @@ async fn changing_only_the_length_keeps_the_request_pending() {
 async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() {
     within_time_limit(async {
         let s = upcoming().await;
-        let start = (Utc::now() + TimeDelta::days(7))
-            .naive_utc()
-            .date()
-            .and_hms_opt(15, 0, 0)
-            .expect("a valid time");
-        let (series, sessions) = create_with_sessions(
-            &s.db,
-            &Config::default(),
-            s.relationship_id,
-            s.coach,
-            Timing {
-                start_at: start,
-                recurrence: Recurrence {
-                    frequency: Frequency::Weekly,
-                    interval: 1,
-                    by_weekdays: None,
-                    count: Some(3),
-                    until: None,
-                },
-                requested_duration: None,
-            },
-        )
-        .await
-        .expect("the series is created");
-        let request_on = |index: usize| {
-            let session = &sessions[index];
-            coaching_session_move_request::create(
-                &s.db,
-                session,
-                s.coachee,
-                session.date + TimeDelta::days(1),
-                None,
-            )
-        };
-        let kept = request_on(0).await.expect("asked");
-        let moved = request_on(2).await.expect("asked");
+        let (series_id, sessions) = s.weekly_series().await;
+        let kept = s.coachee_asks(&sessions[0], TimeDelta::days(1)).await;
+        let moved = s.coachee_asks(&sessions[2], TimeDelta::days(1)).await;
 
-        reschedule_following(
-            &s.db,
-            &Config::default(),
-            &MemoryRecorder::default(),
-            series.id,
-            s.coach,
-            FollowingReschedule {
-                coaching_session_id: sessions[1].id,
-                start_at: sessions[1].date + TimeDelta::hours(1),
-                duration: None,
-                recurrence: None,
-            },
-        )
-        .await
-        .expect("the sessions move");
+        s.coach_reschedules_following(series_id, &sessions[1], TimeDelta::hours(1))
+            .await;
 
         assert_eq!(move_request(&s.db, kept.id).await.status, Status::Pending);
         assert_eq!(move_request(&s.db, moved.id).await.status, Status::Lapsed);
@@ -1435,6 +1455,28 @@ async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() 
             shown.map(|request| (request.id, request.status)),
             Some((moved.id, Status::Lapsed))
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_following_reschedule_to_the_asked_starts_accepts_every_request_it_meets() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let (series_id, sessions) = s.weekly_series().await;
+        let met = [
+            s.coachee_asks(&sessions[1], TimeDelta::hours(1)).await,
+            s.coachee_asks(&sessions[2], TimeDelta::hours(1)).await,
+        ];
+
+        s.coach_reschedules_following(series_id, &sessions[1], TimeDelta::hours(1))
+            .await;
+
+        for request in met {
+            let answered = move_request(&s.db, request.id).await;
+            assert_eq!(answered.status, Status::Accepted);
+            assert_eq!(answered.answered_by_user_id, Some(s.coach));
+        }
     })
     .await;
 }

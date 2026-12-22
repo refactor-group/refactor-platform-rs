@@ -19,7 +19,9 @@ use entity::{
 use log::debug;
 use sea_orm::{
     entity::prelude::*,
-    sea_query::{Expr, Func, IntoCondition, OnConflict, Query, SelectStatement, UnionType},
+    sea_query::{
+        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, UnionType,
+    },
     ActiveValue::Unchanged,
     ConnectionTrait, DatabaseBackend, DatabaseConnection, ExprTrait, FromQueryResult, Iterable,
     JoinType, Order, QueryOrder, QuerySelect, QueryTrait, Select, Set, Statement, TryIntoModel,
@@ -272,25 +274,41 @@ pub async fn find_by_series_id(
     db: &impl ConnectionTrait,
     series_id: Id,
 ) -> Result<Vec<Model>, Error> {
-    Ok(in_series(series_id).all(db).await?)
+    Ok(in_series_by_start(series_id).all(db).await?)
 }
 
-/// [`find_by_series_id`], each row locked until the transaction ends. Rows are locked in id
-/// order, so two callers locking overlapping sessions cannot deadlock. An action, agreement
-/// or topic added meanwhile takes a key lock on its session, so it waits for the transaction
-/// instead of landing between a check of the rows' content and their deletion.
-pub async fn find_by_series_id_for_update(
+/// [`find_by_series_id`], each row locked `FOR NO KEY UPDATE` until the transaction ends. Rows
+/// are locked in id order, so two callers locking overlapping sessions cannot deadlock. The
+/// lock waits for a session's own row lock but not for a row added under it, whose foreign key
+/// check only shares the session's key.
+pub async fn find_by_series_id_for_no_key_update(
     db: &impl ConnectionTrait,
     series_id: Id,
 ) -> Result<Vec<Model>, Error> {
-    let mut sessions = Entity::find()
-        .filter(Column::CoachingSessionSeriesId.eq(series_id))
-        .order_by_asc(Column::Id)
-        .lock_exclusive()
+    let sessions = in_id_order_locked(in_series(series_id), LockType::NoKeyUpdate)
         .all(db)
         .await?;
-    sessions.sort_by_key(|session| (session.date, session.id));
-    Ok(sessions)
+    Ok(by_start(sessions))
+}
+
+/// Locks the session rows `ids` `FOR UPDATE`, in id order, until the transaction ends. An
+/// action, agreement or topic added meanwhile takes a key lock on its session, so it waits
+/// for the transaction instead of landing between a check of the rows' content and their
+/// deletion.
+pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    in_id_order_locked(
+        Entity::find().filter(Column::Id.is_in(ids.iter().copied())),
+        LockType::Update,
+    )
+    .select_only()
+    .column(Column::Id)
+    .into_tuple::<Id>()
+    .all(db)
+    .await?;
+    Ok(())
 }
 
 /// Returns sessions for the given series whose `date` is greater than or
@@ -301,18 +319,35 @@ pub async fn find_future_sessions_by_series_id(
     series_id: Id,
     boundary: chrono::NaiveDateTime,
 ) -> Result<Vec<Model>, Error> {
-    Ok(in_series(series_id)
+    Ok(in_series_by_start(series_id)
         .filter(Column::Date.gte(boundary))
         .all(db)
         .await?)
 }
 
-/// The sessions of series `series_id`, by date, ties by id.
+/// The sessions of series `series_id`.
 fn in_series(series_id: Id) -> Select<Entity> {
-    Entity::find()
-        .filter(Column::CoachingSessionSeriesId.eq(series_id))
+    Entity::find().filter(Column::CoachingSessionSeriesId.eq(series_id))
+}
+
+/// The sessions of series `series_id`, by start, ties by id, as [`by_start`] orders them.
+fn in_series_by_start(series_id: Id) -> Select<Entity> {
+    in_series(series_id)
         .order_by_asc(Column::Date)
         .order_by_asc(Column::Id)
+}
+
+/// The rows `sessions` selects, each locked with `lock` in id order, so two callers locking
+/// overlapping rows cannot deadlock.
+fn in_id_order_locked(sessions: Select<Entity>, lock: LockType) -> Select<Entity> {
+    sessions.order_by_asc(Column::Id).lock(lock)
+}
+
+/// `sessions` in the order series reads list them: by start, ties by id.
+pub fn by_start(sessions: impl IntoIterator<Item = Model>) -> Vec<Model> {
+    let mut sessions: Vec<_> = sessions.into_iter().collect();
+    sessions.sort_by_key(|session| (session.date, session.id));
+    sessions
 }
 
 /// Bulk-deletes coaching sessions by id and records each one deleted as gone for `reason`.

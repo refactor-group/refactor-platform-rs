@@ -62,13 +62,13 @@ impl Fixture {
     }
 
     /// Planned with `members` still holding a role, then the transaction's session locks and
-    /// its locked re-reads: the sessions, then the series.
+    /// its locked re-reads: the series, then the sessions.
     fn locked(&self, series: &Series, rows: &[Session], members: &[Id], locks: usize) -> Call {
         self.planned(series, rows).then(|db| {
             self.still_members(db, members)
                 .append_exec_results(vec![exec_ok(); 1 + locks])
-                .append_query_results([rows.to_vec()])
                 .append_query_results([vec![series.clone()]])
+                .append_query_results([rows.to_vec()])
         })
     }
 }
@@ -157,9 +157,10 @@ async fn leaving_out_a_session_with_content_is_a_409_naming_it() {
     let f = Fixture::new();
     let series = f.series(start_in(7));
     let rows = f.members(&series);
-    let call = f
-        .locked(&series, &rows, &f.both(), 3)
-        .then(|db| db.append_query_results([vec![session_id_row(rows[2].id)]]));
+    let call = f.locked(&series, &rows, &f.both(), 3).then(|db| {
+        db.append_query_results([vec![session_id_row(rows[1].id), session_id_row(rows[2].id)]])
+            .append_query_results([vec![session_id_row(rows[2].id)]])
+    });
 
     let body = json!({
         "coaching_session_id": rows[0].id,
