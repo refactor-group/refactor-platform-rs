@@ -25,6 +25,7 @@ use entity::{
     transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
     transcription, user_role_changes, user_roles, users, Id,
 };
+use entity_api::coaching_session_pending_reschedule::{self, Schedule};
 use entity_api::user::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
@@ -397,6 +398,23 @@ pub async fn request_move(
         note,
     )
     .await
+}
+
+/// Records that `session` moved an hour later than participants were last told.
+pub async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::Model) {
+    coaching_session_pending_reschedule::record_change(
+        db,
+        session.id,
+        Schedule {
+            date: session.date - TimeDelta::hours(1),
+            duration_minutes: session.duration_minutes,
+        },
+        Schedule::from(session),
+        Utc::now().naive_utc(),
+        coaching_session_pending_reschedule::LEASE,
+    )
+    .await
+    .expect("the change is pending");
 }
 
 /// Makes move request `request_id` ask for `start`, which a request can't be made for once

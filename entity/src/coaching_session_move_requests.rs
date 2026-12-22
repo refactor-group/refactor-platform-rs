@@ -102,6 +102,9 @@ pub struct Model {
     /// When the requester saw how their request ended, or when it lapsed if they are never told.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
+    /// When the coach was emailed about the request, or when it stopped being owed an email.
+    #[serde(skip)]
+    pub coach_notified_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeWithTimeZone,
@@ -147,6 +150,7 @@ macro_rules! debug_request_fields {
             .field("answered_at", &$request.answered_at)
             .field("answer_note", &redacted(&$request.answer_note))
             .field("requester_seen_at", &$request.requester_seen_at)
+            .field("coach_notified_at", &$request.coach_notified_at)
             .field("created_at", &$request.created_at)
             .field("updated_at", &$request.updated_at)
     };
@@ -204,6 +208,7 @@ mod tests {
             answered_at: None,
             answer_note: answer_note.map(String::from),
             requester_seen_at: None,
+            coach_notified_at: None,
             created_at: now.into(),
             updated_at: now.into(),
         }

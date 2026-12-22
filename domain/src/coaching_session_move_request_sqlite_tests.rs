@@ -26,8 +26,8 @@ use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, remove_roles, request_move, seed_content_free_session, seed_relationship,
-    seed_session_starting_in,
+    make_colleagues, record_move, remove_roles, request_move, seed_content_free_session,
+    seed_relationship, seed_session_starting_in,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -78,6 +78,7 @@ async fn seed_request(
         answered_at: Set(None),
         answer_note: Set(None),
         requester_seen_at: Set(None),
+        coach_notified_at: Set(None),
         created_at: Set(created_at.into()),
         updated_at: Set(created_at.into()),
     }
@@ -1576,6 +1577,208 @@ async fn the_relationship_read_carries_the_coachs_notice() {
         assert_eq!(read.coach_reschedule_notice_hours, 48);
         let wire = serde_json::to_value(&read).expect("serializes");
         assert_eq!(wire["reschedule_notice_hours"], 48);
+    })
+    .await;
+}
+
+/// How long a request waits before its coach is owed an email, in the coach notice tests.
+const SETTLE: TimeDelta = TimeDelta::minutes(10);
+
+impl Scene {
+    /// A request on the scene's session by its coachee in `status`, made `ago` before now.
+    async fn request_made(&self, status: Status, ago: TimeDelta) -> Model {
+        self.request_on(self.session_id, status, ago).await
+    }
+
+    /// A request on `session_id` by the scene's coachee in `status`, made `ago` before now.
+    async fn request_on(&self, session_id: Id, status: Status, ago: TimeDelta) -> Model {
+        seed_request(&self.db, session_id, self.coachee, status, Utc::now() - ago).await
+    }
+
+    /// Another session of the scene's relationship, a week out.
+    async fn another_session(&self) -> Id {
+        seed_session_starting_in(&self.db, self.relationship_id, TimeDelta::days(7)).await
+    }
+
+    /// The requests whose coach is owed an email now, at most `limit`.
+    async fn due_coach_notices(&self, limit: u64) -> Vec<Id> {
+        coaching_session_move_request::find_due_coach_notices(
+            &self.db,
+            Utc::now().naive_utc(),
+            SETTLE,
+            limit,
+        )
+        .await
+        .expect("the due notices read")
+    }
+}
+
+#[tokio::test]
+async fn a_request_pending_past_the_settle_is_due_and_a_newer_one_is_not() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let settled = s
+            .request_made(Status::Pending, SETTLE + TimeDelta::minutes(1))
+            .await;
+        let newer_session = s.another_session().await;
+        s.request_on(
+            newer_session,
+            Status::Pending,
+            SETTLE - TimeDelta::minutes(1),
+        )
+        .await;
+
+        assert_eq!(s.due_coach_notices(10).await, vec![settled.id]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_whose_coach_was_emailed_is_not_due() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        coaching_session_move_request::mark_coach_notified(&s.db, &pending(request))
+            .await
+            .expect("the coach is marked emailed");
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_ended_request_is_not_due() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        for status in [
+            Status::Accepted,
+            Status::Declined,
+            Status::Withdrawn,
+            Status::Lapsed,
+        ] {
+            let session_id = s.another_session().await;
+            s.request_on(session_id, status, TimeDelta::hours(1)).await;
+        }
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_on_a_started_session_is_not_due() {
+    within_time_limit(async {
+        let s = scene(-TimeDelta::minutes(5)).await;
+        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_the_coach_left_the_organization() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        remove_roles(&s.db, s.coach, s.organization_id).await;
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_the_coachee_left_the_organization() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        remove_roles(&s.db, s.coachee, s.organization_id).await;
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_on_a_session_with_an_untold_schedule_change_is_not_due() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        record_move(&s.db, &s.session().await).await;
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn due_requests_come_oldest_first_up_to_the_limit() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let mut made = Vec::new();
+        for hours_ago in [1, 3, 2] {
+            let session_id = s.another_session().await;
+            made.push(
+                s.request_on(session_id, Status::Pending, TimeDelta::hours(hours_ago))
+                    .await
+                    .id,
+            );
+        }
+
+        assert_eq!(s.due_coach_notices(2).await, vec![made[1], made[2]]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_stamps_once() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = pending(s.request_made(Status::Pending, TimeDelta::hours(1)).await);
+
+        coaching_session_move_request::mark_coach_notified(&s.db, &request)
+            .await
+            .expect("the coach is marked emailed");
+        let first = move_request(&s.db, request.id).await.coach_notified_at;
+        let again = coaching_session_move_request::mark_coach_notified(&s.db, &request)
+            .await
+            .expect_err("the coach is marked emailed only once");
+
+        assert!(first.is_some());
+        assert_eq!(again.error_kind, EntityApiErrorKind::RecordNotFound);
+        assert_eq!(
+            move_request(&s.db, request.id).await.coach_notified_at,
+            first
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+        let stale = pending(request.clone());
+
+        coaching_session_move_request::withdraw(&s.db, pending(request.clone()))
+            .await
+            .expect("the request is withdrawn");
+        let refused = coaching_session_move_request::mark_coach_notified(&s.db, &stale)
+            .await
+            .expect_err("an ended request is not marked");
+
+        assert_eq!(refused.error_kind, EntityApiErrorKind::RecordNotFound);
+        assert_eq!(
+            move_request(&s.db, request.id).await.coach_notified_at,
+            None
+        );
     })
     .await;
 }

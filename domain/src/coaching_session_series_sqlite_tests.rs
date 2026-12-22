@@ -9,7 +9,7 @@ use entity::{
     agreements, coaching_relationships, coaching_session_series as series_entity, coaching_sessions,
 };
 use entity_api::coaching_session::Landing;
-use entity_api::coaching_session_pending_reschedule::{self, Schedule};
+use entity_api::coaching_session_pending_reschedule;
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, EntityTrait, Set};
 
@@ -20,7 +20,7 @@ use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, move_series_into_the_past, remove_roles, set_timezone,
+    make_colleagues, move_series_into_the_past, record_move, remove_roles, set_timezone,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
@@ -774,19 +774,7 @@ async fn series_with_pending_moves(
     .await
     .expect("the series is created");
     for session in &sessions {
-        coaching_session_pending_reschedule::record_change(
-            db,
-            session.id,
-            Schedule {
-                date: session.date - TimeDelta::hours(1),
-                duration_minutes: session.duration_minutes,
-            },
-            Schedule::from(session),
-            Utc::now().naive_utc(),
-            coaching_session_pending_reschedule::LEASE,
-        )
-        .await
-        .expect("the move is pending");
+        record_move(db, session).await;
     }
     (series, sessions)
 }

@@ -14,7 +14,9 @@ use crate::email_outbox::OutgoingEmail;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, emails};
 use crate::test_utils::jobs::job_context_with;
-use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_session_starting_in};
+use crate::test_utils::sqlite::fixture::{
+    move_series_into_the_past, record_move, seed_session_starting_in,
+};
 use crate::test_utils::sqlite::read_back::pending_invites;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, seed_membership, seed_organization,
@@ -884,19 +886,7 @@ async fn an_owed_series_invite_settles_a_move_only_when_it_told_everyone_owed() 
                     .await
                     .expect("the sessions read");
             for moved in &sessions {
-                coaching_session_pending_reschedule::record_change(
-                    &db,
-                    moved.id,
-                    Schedule {
-                        date: moved.date - TimeDelta::hours(1),
-                        duration_minutes: moved.duration_minutes,
-                    },
-                    Schedule::from(moved),
-                    Utc::now().naive_utc(),
-                    coaching_session_pending_reschedule::LEASE,
-                )
-                .await
-                .expect("the move is pending");
+                record_move(&db, moved).await;
             }
             let claimed = coaching_session_pending_invite::claim(
                 &db,

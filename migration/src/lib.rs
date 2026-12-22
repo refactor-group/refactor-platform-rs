@@ -87,6 +87,7 @@ mod m20261218_000000_create_user_activity;
 mod m20261219_000000_create_action_due_reminders;
 mod m20261221_000000_store_session_starts_on_the_minute;
 mod m20261222_000000_create_coaching_session_move_requests;
+mod m20261223_000000_add_coach_notified_at_to_coaching_session_move_requests;
 
 pub struct Migrator;
 
@@ -183,6 +184,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261219_000000_create_action_due_reminders::Migration),
             Box::new(m20261221_000000_store_session_starts_on_the_minute::Migration),
             Box::new(m20261222_000000_create_coaching_session_move_requests::Migration),
+            Box::new(
+                m20261223_000000_add_coach_notified_at_to_coaching_session_move_requests::Migration,
+            ),
         ]
     }
 }

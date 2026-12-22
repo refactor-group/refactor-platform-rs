@@ -6,16 +6,20 @@
 
 use std::collections::HashMap;
 
-use chrono::{NaiveDateTime, Utc};
-use sea_orm::sea_query::{Query, SimpleExpr};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
+use sea_orm::sea_query::{Expr, Query, SimpleExpr};
 use sea_orm::{
-    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, EntityName, Order,
-    QueryOrder, QuerySelect,
+    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, EntityName, ExprTrait,
+    JoinType, Order, QueryOrder, QuerySelect,
 };
 
-use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Status};
+use crate::coaching_relationship::seat_is_member;
+use crate::coaching_relationship_kind::Seat;
+use crate::coaching_session::not_started;
+use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation, Status};
+use crate::coaching_session_pending_reschedule::is_unannounced;
 use crate::error::{check_text_length, only_updated, Error};
-use crate::{coaching_sessions, Id};
+use crate::{coaching_sessions, lease, Id};
 
 pub use crate::coaching_session_move_requests::{Model, Pending};
 
@@ -50,6 +54,7 @@ pub async fn create(
         answered_at: Set(None),
         answer_note: Set(None),
         requester_seen_at: Set(None),
+        coach_notified_at: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
@@ -169,7 +174,7 @@ async fn end_each(
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    end_pending(
+    update_pending(
         db,
         Column::Id.is_in(requests.iter().map(|request| request.id)),
         changes,
@@ -178,9 +183,9 @@ async fn end_each(
 }
 
 /// Writes `changes` to the requests `which` selects that are still pending, in one write,
-/// stamping `updated_at`, and returns the rows it changed. Every write that ends a request goes
-/// through here, so none ends a request that has already ended.
-async fn end_pending(
+/// stamping `updated_at`, and returns the rows it changed. Every write to a pending request
+/// goes through here, so none changes a request that has already ended.
+async fn update_pending(
     db: &impl ConnectionTrait,
     which: SimpleExpr,
     changes: ActiveModel,
@@ -194,6 +199,70 @@ async fn end_pending(
         .filter(which)
         .exec_with_returning(db)
         .await?)
+}
+
+/// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
+/// least `settle` ago, the coach not yet emailed, on a session that hasn't started and has no
+/// schedule change participants haven't been told, with both participants still in the
+/// relationship's organization.
+pub async fn find_due_coach_notices(
+    db: &impl ConnectionTrait,
+    now: NaiveDateTime,
+    settle: TimeDelta,
+    limit: u64,
+) -> Result<Vec<Id>, Error> {
+    Ok(Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .join(JoinType::InnerJoin, Relation::CoachingSessions.def())
+        .join(
+            JoinType::InnerJoin,
+            coaching_sessions::Relation::CoachingRelationships.def(),
+        )
+        .filter(Column::Status.eq(Status::Pending))
+        .filter(Column::CoachNotifiedAt.is_null())
+        .filter(Column::CreatedAt.lte(lease::utc(now - settle)))
+        .filter(not_started(now))
+        .filter(
+            is_unannounced(Expr::col((
+                coaching_sessions::Entity,
+                coaching_sessions::Column::Id,
+            )))
+            .not(),
+        )
+        .filter(seat_is_member(Seat::CoachId))
+        .filter(seat_is_member(Seat::CoacheeId))
+        .order_by(Column::CreatedAt, Order::Asc)
+        .order_by(Column::Id, Order::Asc)
+        .limit(limit)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
+/// Records that the coach was emailed about `request`, now.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
+/// already emailed.
+pub async fn mark_coach_notified(
+    db: &impl ConnectionTrait,
+    request: &Pending,
+) -> Result<(), Error> {
+    update_pending(
+        db,
+        Column::Id
+            .eq(request.id)
+            .and(Column::CoachNotifiedAt.is_null()),
+        ActiveModel {
+            coach_notified_at: Set(Some(Utc::now().into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .and_then(only_updated)
+    .map(drop)
 }
 
 /// `note` as stored: null when blank, otherwise as sent.
@@ -238,7 +307,7 @@ pub async fn lapse_pending_for_relationship(
         .from(coaching_sessions::Entity.table_ref())
         .and_where(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
         .to_owned();
-    end_pending(
+    update_pending(
         db,
         Column::CoachingSessionId.in_subquery(sessions),
         lapsed(Lapse::Silent),

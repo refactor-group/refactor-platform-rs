@@ -17,9 +17,9 @@ use entity::{
 use log::*;
 use sea_orm::{
     entity::prelude::*, sea_query::Alias, sea_query::Expr, sea_query::OnConflict,
-    ActiveValue::Unchanged, Condition, DatabaseConnection, DbErr, ExprTrait, FromQueryResult,
-    Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, Set, TransactionSession,
-    TransactionTrait,
+    sea_query::SimpleExpr, ActiveValue::Unchanged, Condition, DatabaseConnection, DbErr, ExprTrait,
+    FromQueryResult, Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, Set,
+    TransactionSession, TransactionTrait,
 };
 use serde::ser::{SerializeStruct, Serializer};
 use serde::Serialize;
@@ -536,22 +536,18 @@ impl WithMembership {
 
 /// Adds each participant's [`Membership`] to a relationship select, computed in its SQL.
 pub(crate) fn select_membership<Q: QuerySelect>(query: Q) -> Q {
-    let organization = || Expr::col(coaching_relationships::Column::OrganizationId.as_column_ref());
     query
-        .column_as(
-            is_member(
-                Expr::col(coaching_relationships::Column::CoachId.as_column_ref()),
-                organization(),
-            ),
-            "coach_is_member",
-        )
-        .column_as(
-            is_member(
-                Expr::col(coaching_relationships::Column::CoacheeId.as_column_ref()),
-                organization(),
-            ),
-            "coachee_is_member",
-        )
+        .column_as(seat_is_member(Seat::CoachId), "coach_is_member")
+        .column_as(seat_is_member(Seat::CoacheeId), "coachee_is_member")
+}
+
+/// Whether the participant in `seat` of the relationship in the query still holds a role in
+/// its organization.
+pub(crate) fn seat_is_member(seat: Seat) -> SimpleExpr {
+    is_member(
+        Expr::col(seat.column().as_column_ref()),
+        Expr::col(coaching_relationships::Column::OrganizationId.as_column_ref()),
+    )
 }
 
 /// Joins a relationship select to its coach and coachee and selects their names and emails.
