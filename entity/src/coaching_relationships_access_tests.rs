@@ -240,6 +240,40 @@ fn both_member_colleagues_get_a_scheduling_permit_and_one_who_left_does_not() {
     assert!(SchedulingPermit::verify(relationship, &create_test_user(second, vec![])).is_none());
 }
 
+#[test]
+fn only_a_coaching_relationships_member_coachee_gets_a_move_permit() {
+    let (coach_id, coachee_id) = (Id::new_v4(), Id::new_v4());
+    let relationship = create_test_relationship(coach_id, coachee_id);
+
+    let permit = MovePermit::verify(relationship.clone(), &member_of(&relationship, coachee_id))
+        .expect("the member coachee may ask to move sessions");
+    assert_eq!(permit.user_id(), coachee_id);
+    assert_eq!(permit.relationship().id, relationship.id);
+
+    for (who, user) in [
+        ("coach", member_of(&relationship, coach_id)),
+        ("coachee who left", create_test_user(coachee_id, vec![])),
+        ("stranger", member_of(&relationship, Id::new_v4())),
+    ] {
+        assert!(
+            MovePermit::verify(relationship.clone(), &user).is_none(),
+            "{who}"
+        );
+    }
+}
+
+#[test]
+fn no_colleague_gets_a_move_permit() {
+    let (first, second) = (Id::new_v4(), Id::new_v4());
+    let relationship = relationship_of(Kind::Colleague, first, second);
+
+    for user_id in [first, second] {
+        assert!(
+            MovePermit::verify(relationship.clone(), &member_of(&relationship, user_id)).is_none()
+        );
+    }
+}
+
 /// KIND-22: for every kind, seat and standing, `viewer_of` answers what the
 /// enforcing functions answer, and a stranger gets no viewer.
 #[test]

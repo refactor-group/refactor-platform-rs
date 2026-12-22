@@ -1,20 +1,38 @@
-//! Which move requests a reader sees, what lapsing and answering leave behind, and the
-//! limits on a request, against a real SQL engine.
+//! Which move requests a reader sees, what lapsing and answering leave behind, the limits on
+//! a request, and the rules for asking, answering and moving a session that has one, against
+//! a real SQL engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, Value};
+use service::config::Config;
 
-use crate::test_utils::sqlite::fixture::seed_content_free_session;
+use super::{accept, ask, decline, for_readers, mark_seen, withdraw};
+use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
+use crate::coaching_relationships::{MovePermit, SchedulingPermit};
+use crate::coaching_session::with_permit;
+use crate::coaching_session::{Frequency, Recurrence};
+use crate::coaching_session_series::{
+    create_with_sessions, reschedule_following, FollowingReschedule, Timing,
+};
+use crate::error::Error;
+use crate::events::EventPublisher;
+use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::sqlite::fixture::{
+    make_colleagues, remove_roles, seed_content_free_session, seed_relationship,
+    seed_session_starting_in,
+};
 use crate::test_utils::sqlite::read_back::session_relationship;
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_coaching_session, seed_user, within_time_limit,
+    database, mirror_migration_defaults, refusal, seed_coaching_session, seed_membership,
+    seed_organization, seed_user, set, within_time_limit, Params,
 };
-use crate::{coaching_sessions, Id};
+use crate::{coaching_relationships, coaching_sessions, users, Id};
 
 fn requested_start() -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 12, 30)
@@ -460,6 +478,780 @@ async fn deleting_a_session_deletes_its_requests() {
             statuses(&db).await,
             BTreeMap::from([(kept.id, Status::Pending)])
         );
+    })
+    .await;
+}
+
+/// A coaching relationship whose coach and coachee are both members of its organization, and
+/// one of its sessions.
+struct Scene {
+    db: DatabaseConnection,
+    organization_id: Id,
+    relationship_id: Id,
+    coach: Id,
+    coachee: Id,
+    session_id: Id,
+}
+
+/// A [`Scene`] whose session starts `starts_in` from now.
+async fn scene(starts_in: TimeDelta) -> Scene {
+    let db = indexed_database().await;
+    let organization_id = seed_organization(&db).await;
+    let (coach, coachee) = (seed_user(&db).await, seed_user(&db).await);
+    for user_id in [coach, coachee] {
+        seed_membership(&db, user_id, organization_id).await;
+    }
+    let relationship_id = seed_relationship(&db, organization_id, coach, coachee).await;
+    let session_id = seed_session_starting_in(&db, relationship_id, starts_in).await;
+    Scene {
+        db,
+        organization_id,
+        relationship_id,
+        coach,
+        coachee,
+        session_id,
+    }
+}
+
+/// A [`Scene`] whose session starts a week from now.
+async fn upcoming() -> Scene {
+    scene(TimeDelta::days(7)).await
+}
+
+impl Scene {
+    async fn session(&self) -> coaching_sessions::Model {
+        entity_api::coaching_session::find_by_id(&self.db, self.session_id)
+            .await
+            .expect("the session reads")
+    }
+
+    async fn relationship(&self) -> coaching_relationships::Model {
+        coaching_relationship::find_by_id(&self.db, self.relationship_id)
+            .await
+            .expect("the relationship reads")
+    }
+
+    async fn user(&self, id: Id) -> users::Model {
+        user::find_by_id(&self.db, id)
+            .await
+            .expect("the user reads")
+    }
+
+    /// The coachee's permit to ask.
+    async fn move_permit(&self) -> MovePermit {
+        MovePermit::verify(self.relationship().await, &self.user(self.coachee).await)
+            .expect("the member coachee may ask")
+    }
+
+    /// The coach's permit to answer.
+    async fn scheduling_permit(&self) -> SchedulingPermit {
+        SchedulingPermit::verify(self.relationship().await, &self.user(self.coach).await)
+            .expect("the member coach may schedule")
+    }
+
+    /// The coachee asks to move the session `later` than it starts.
+    async fn ask_later(&self, later: TimeDelta) -> Result<Model, Error> {
+        let session = self.session().await;
+        ask(
+            &self.db,
+            &EventPublisher::new(),
+            &self.move_permit().await,
+            &session,
+            session.date + later,
+            None,
+        )
+        .await
+    }
+
+    /// The coach's notice, in hours.
+    async fn set_coach_notice(&self, hours: i16) {
+        users::ActiveModel {
+            id: Set(self.coach),
+            reschedule_notice_hours: Set(hours),
+            ..Default::default()
+        }
+        .update(&self.db)
+        .await
+        .expect("the notice is set");
+    }
+}
+
+/// Request `id` as stored.
+async fn read_request(db: &DatabaseConnection, id: Id) -> Model {
+    coaching_session_move_requests::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("the request reads")
+        .expect("the request exists")
+}
+
+/// The status and `details.reason` of a refusal.
+fn reason(err: Error) -> (u16, String) {
+    let (status, details) = refusal(err);
+    (
+        status,
+        details["reason"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// The coach edits the session with `params` as a direct reschedule.
+async fn coach_edits(scene: &Scene, params: Params) {
+    with_permit::update(
+        &scene.db,
+        &EventPublisher::new(),
+        &scene.scheduling_permit().await,
+        &scene.session().await,
+        params,
+    )
+    .await
+    .expect("the edit succeeds");
+}
+
+#[tokio::test]
+async fn asking_records_a_pending_request_and_asking_again_replaces_it() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let start = s.session().await.date;
+
+        let first = s
+            .ask_later(TimeDelta::hours(2))
+            .await
+            .expect("the ask succeeds");
+        let first_row = read_request(&s.db, first.id).await;
+        assert_eq!(first_row.status, Status::Pending);
+        assert_eq!(first_row.requester_id, s.coachee);
+        assert_eq!(first_row.requested_start, start + TimeDelta::hours(2));
+
+        let second = s
+            .ask_later(TimeDelta::hours(3))
+            .await
+            .expect("the ask replaces");
+        assert_ne!(second.id, first.id);
+        assert_eq!(
+            read_request(&s.db, first.id).await.status,
+            Status::Withdrawn
+        );
+        let second_row = read_request(&s.db, second.id).await;
+        assert_eq!(second_row.status, Status::Pending);
+        assert_eq!(second_row.requested_start, start + TimeDelta::hours(3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asking_on_a_started_session_is_refused() {
+    within_time_limit(async {
+        let s = scene(-TimeDelta::minutes(5)).await;
+
+        let err = s.ask_later(TimeDelta::days(1)).await.expect_err("refused");
+
+        assert_eq!(reason(err), (409, "session_started".to_string()));
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asking_inside_the_coachs_notice_is_refused_with_the_notice() {
+    within_time_limit(async {
+        let s = scene(TimeDelta::hours(30)).await;
+        s.set_coach_notice(48).await;
+
+        let err = s.ask_later(TimeDelta::days(1)).await.expect_err("refused");
+
+        let (status, details) = refusal(err);
+        assert_eq!(status, 409);
+        assert_eq!(details["reason"], "inside_notice_period");
+        assert_eq!(details["notice_hours"], 48);
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_coach_with_no_notice_can_be_asked_until_the_session_starts() {
+    within_time_limit(async {
+        let s = scene(TimeDelta::minutes(30)).await;
+
+        let default_notice = s.ask_later(TimeDelta::hours(1)).await.expect_err("refused");
+        assert_eq!(
+            reason(default_notice),
+            (409, "inside_notice_period".to_string())
+        );
+
+        s.set_coach_notice(0).await;
+        let asked = s
+            .ask_later(TimeDelta::hours(1))
+            .await
+            .expect("the ask succeeds");
+        assert_eq!(read_request(&s.db, asked.id).await.status, Status::Pending);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asking_for_a_past_or_unchanged_start_is_refused() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let session = s.session().await;
+        let ask_for = |start: NaiveDateTime| {
+            let (s, session) = (&s, &session);
+            async move {
+                ask(
+                    &s.db,
+                    &EventPublisher::new(),
+                    &s.move_permit().await,
+                    session,
+                    start,
+                    None,
+                )
+                .await
+                .expect_err("refused")
+            }
+        };
+
+        let past = ask_for(Utc::now().naive_utc() - TimeDelta::hours(1)).await;
+        assert_eq!(reason(past), (422, "requested_start_in_past".to_string()));
+        let unchanged = ask_for(session.date).await;
+        assert_eq!(
+            reason(unchanged),
+            (422, "requested_start_unchanged".to_string())
+        );
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asking_when_the_coach_left_the_organization_is_refused() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let permit = s.move_permit().await;
+        remove_roles(&s.db, s.coach, s.organization_id).await;
+
+        let err = ask(
+            &s.db,
+            &EventPublisher::new(),
+            &permit,
+            &s.session().await,
+            s.session().await.date + TimeDelta::hours(1),
+            None,
+        )
+        .await
+        .expect_err("refused");
+
+        let (status, details) = refusal(err);
+        assert_eq!(
+            (status, details["reason"].clone()),
+            (409, "participant_not_a_member".into())
+        );
+        assert_eq!(details["user_id"], s.coach.to_string());
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn whoever_may_schedule_gets_no_permit_to_ask() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coach).await).is_none());
+
+        make_colleagues(&s.db, s.relationship_id).await;
+        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coachee).await).is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_permit_a_kind_switch_overtook_is_refused_under_the_lock() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let permit = s.move_permit().await;
+        make_colleagues(&s.db, s.relationship_id).await;
+
+        let err = ask(
+            &s.db,
+            &EventPublisher::new(),
+            &permit,
+            &s.session().await,
+            s.session().await.date + TimeDelta::hours(1),
+            None,
+        )
+        .await
+        .expect_err("refused");
+
+        assert_eq!(refusal(err).0, 403);
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accepting_moves_the_session_and_records_the_reschedule_like_a_direct_move() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let before = s.session().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        let accepted = accept(
+            &s.db,
+            &EventPublisher::new(),
+            &s.scheduling_permit().await,
+            &before,
+            request.id,
+        )
+        .await
+        .expect("the request is accepted");
+
+        let after = s.session().await;
+        assert_eq!(after.date, request.requested_start);
+        assert_eq!(after.duration_minutes, before.duration_minutes);
+        assert_eq!(after.scheduled_by_user_id, s.coach);
+        assert_eq!(accepted.status, Status::Accepted);
+        let row = read_request(&s.db, request.id).await;
+        assert_eq!(row.status, Status::Accepted);
+        assert_eq!(row.answered_by_user_id, Some(s.coach));
+        let pending = coaching_session_pending_reschedule::find(&s.db, s.session_id)
+            .await
+            .expect("the pending row reads")
+            .expect("the move is pending its email");
+        assert_eq!(pending.announced_date, before.date);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accepting_a_request_whose_time_passed_is_refused() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let before = s.session().await;
+        let request = coaching_session_move_request::create(
+            &s.db,
+            s.session_id,
+            s.coachee,
+            Utc::now().naive_utc() - TimeDelta::hours(1),
+            None,
+        )
+        .await
+        .expect("the request is seeded");
+
+        let err = accept(
+            &s.db,
+            &EventPublisher::new(),
+            &s.scheduling_permit().await,
+            &before,
+            request.id,
+        )
+        .await
+        .expect_err("refused");
+
+        assert_eq!(reason(err), (409, "requested_time_passed".to_string()));
+        assert_eq!(s.session().await.date, before.date);
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answered_request_cannot_be_answered_again() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let session = s.session().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let permit = s.scheduling_permit().await;
+
+        let declined = decline(&s.db, &EventPublisher::new(), &permit, &session, request.id)
+            .await
+            .expect("the request is declined");
+        assert_eq!(declined.status, Status::Declined);
+        let row = read_request(&s.db, request.id).await;
+        assert_eq!(row.status, Status::Declined);
+        assert_eq!(row.answered_by_user_id, Some(s.coach));
+
+        let accepted = accept(&s.db, &EventPublisher::new(), &permit, &session, request.id)
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            reason(accepted),
+            (409, "move_request_not_pending".to_string())
+        );
+        let declined_again = decline(&s.db, &EventPublisher::new(), &permit, &session, request.id)
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            reason(declined_again),
+            (409, "move_request_not_pending".to_string())
+        );
+        assert_eq!(s.session().await.date, session.date);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
+    within_time_limit(async {
+        let s = scene(-TimeDelta::minutes(5)).await;
+        let session = s.session().await;
+        let request = coaching_session_move_request::create(
+            &s.db,
+            s.session_id,
+            s.coachee,
+            session.date + TimeDelta::days(1),
+            None,
+        )
+        .await
+        .expect("the request is seeded");
+        let permit = s.scheduling_permit().await;
+        let publisher = EventPublisher::new();
+
+        for err in [
+            accept(&s.db, &publisher, &permit, &session, request.id).await,
+            decline(&s.db, &publisher, &permit, &session, request.id).await,
+            withdraw(
+                &s.db,
+                &publisher,
+                &s.user(s.coachee).await,
+                &session,
+                request.id,
+            )
+            .await,
+        ] {
+            assert_eq!(
+                reason(err.expect_err("refused")),
+                (409, "session_started".to_string())
+            );
+        }
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_requester_withdraws_and_only_while_pending() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let session = s.session().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let publisher = EventPublisher::new();
+
+        let by_coach = withdraw(
+            &s.db,
+            &publisher,
+            &s.user(s.coach).await,
+            &session,
+            request.id,
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(refusal(by_coach).0, 403);
+
+        let coachee = s.user(s.coachee).await;
+        let withdrawn = withdraw(&s.db, &publisher, &coachee, &session, request.id)
+            .await
+            .expect("the request is withdrawn");
+        assert_eq!(withdrawn.status, Status::Withdrawn);
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Withdrawn
+        );
+
+        let again = withdraw(&s.db, &publisher, &coachee, &session, request.id)
+            .await
+            .expect_err("refused");
+        assert_eq!(reason(again), (409, "move_request_not_pending".to_string()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn withdrawing_inside_the_notice_is_allowed() {
+    within_time_limit(async {
+        let s = scene(TimeDelta::hours(30)).await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        s.set_coach_notice(48).await;
+
+        withdraw(
+            &s.db,
+            &EventPublisher::new(),
+            &s.user(s.coachee).await,
+            &s.session().await,
+            request.id,
+        )
+        .await
+        .expect("the request is withdrawn");
+
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Withdrawn
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_of_another_session_is_not_found() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let other_id = seed_content_free_session(&s.db, s.relationship_id).await;
+        let other = entity_api::coaching_session::find_by_id(&s.db, other_id)
+            .await
+            .expect("the other session reads");
+        let (publisher, permit) = (EventPublisher::new(), s.scheduling_permit().await);
+        let coachee = s.user(s.coachee).await;
+
+        for err in [
+            accept(&s.db, &publisher, &permit, &other, request.id).await,
+            decline(&s.db, &publisher, &permit, &other, request.id).await,
+            withdraw(&s.db, &publisher, &coachee, &other, request.id).await,
+        ] {
+            assert_eq!(refusal(err.expect_err("refused")).0, 404);
+        }
+        let seen = mark_seen(&s.db, &coachee, &other, request.id)
+            .await
+            .expect_err("refused");
+        assert_eq!(refusal(seen).0, 404);
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_requester_marks_an_answer_seen_once() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let session = s.session().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        decline(
+            &s.db,
+            &EventPublisher::new(),
+            &s.scheduling_permit().await,
+            &session,
+            request.id,
+        )
+        .await
+        .expect("the request is declined");
+
+        let by_coach = mark_seen(&s.db, &s.user(s.coach).await, &session, request.id)
+            .await
+            .expect_err("refused");
+        assert_eq!(refusal(by_coach).0, 403);
+        assert_eq!(
+            read_request(&s.db, request.id).await.requester_seen_at,
+            None
+        );
+
+        let coachee = s.user(s.coachee).await;
+        mark_seen(&s.db, &coachee, &session, request.id)
+            .await
+            .expect("marked seen");
+        let first_seen = read_request(&s.db, request.id).await.requester_seen_at;
+        assert!(first_seen.is_some());
+
+        mark_seen(&s.db, &coachee, &session, request.id)
+            .await
+            .expect("marked seen again");
+        assert_eq!(
+            read_request(&s.db, request.id).await.requester_seen_at,
+            first_seen
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_direct_move_elsewhere_lapses_the_request() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let elsewhere = s.session().await.date + TimeDelta::hours(5);
+
+        coach_edits(&s, set("date", Value::ChronoDateTime(Some(elsewhere)))).await;
+
+        let row = read_request(&s.db, request.id).await;
+        assert_eq!(row.status, Status::Lapsed);
+        assert_eq!(row.answered_by_user_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_direct_move_to_the_requested_start_accepts_the_request() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        coach_edits(
+            &s,
+            set("date", Value::ChronoDateTime(Some(request.requested_start))),
+        )
+        .await;
+
+        let row = read_request(&s.db, request.id).await;
+        assert_eq!(row.status, Status::Accepted);
+        assert_eq!(row.answered_by_user_id, Some(s.coach));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_only_the_length_keeps_the_request_pending() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        coach_edits(&s, set("duration_minutes", Value::SmallInt(Some(45)))).await;
+
+        assert_eq!(s.session().await.duration_minutes, 45);
+        assert_eq!(
+            read_request(&s.db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_following_reschedule_lapses_requests_on_the_sessions_it_moves_only() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let start = (Utc::now() + TimeDelta::days(7))
+            .naive_utc()
+            .date()
+            .and_hms_opt(15, 0, 0)
+            .expect("a valid time");
+        let (series, sessions) = create_with_sessions(
+            &s.db,
+            &Config::default(),
+            s.relationship_id,
+            s.coach,
+            Timing {
+                start_at: start,
+                recurrence: Recurrence {
+                    frequency: Frequency::Weekly,
+                    interval: 1,
+                    by_weekdays: None,
+                    count: Some(3),
+                    until: None,
+                },
+                requested_duration: None,
+            },
+        )
+        .await
+        .expect("the series is created");
+        let request_on = |session: &coaching_sessions::Model| {
+            coaching_session_move_request::create(
+                &s.db,
+                session.id,
+                s.coachee,
+                session.date + TimeDelta::days(1),
+                None,
+            )
+        };
+        let kept = request_on(&sessions[0]).await.expect("asked");
+        let moved = request_on(&sessions[2]).await.expect("asked");
+
+        reschedule_following(
+            &s.db,
+            &Config::default(),
+            &MemoryRecorder::default(),
+            series.id,
+            s.coach,
+            FollowingReschedule {
+                coaching_session_id: sessions[1].id,
+                start_at: sessions[1].date + TimeDelta::hours(1),
+                duration: None,
+                recurrence: None,
+            },
+        )
+        .await
+        .expect("the sessions move");
+
+        assert_eq!(read_request(&s.db, kept.id).await.status, Status::Pending);
+        assert_eq!(read_request(&s.db, moved.id).await.status, Status::Lapsed);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_a_session_with_a_pending_request_removes_the_request() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        with_permit::delete(
+            &s.db,
+            &Config::default(),
+            &EventPublisher::new(),
+            &MemoryRecorder::default(),
+            &s.scheduling_permit().await,
+            &s.session().await,
+        )
+        .await
+        .expect("the session is cancelled");
+
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+        assert!(!statuses(&s.db).await.contains_key(&request.id));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn readers_do_not_see_a_pending_request_once_its_session_started() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        let upcoming_session = s.session().await;
+        let mut started = upcoming_session.clone();
+        started.date = Utc::now().naive_utc() - TimeDelta::minutes(1);
+        let seen = |session: &coaching_sessions::Model| {
+            let (db, session) = (&s.db, session.clone());
+            async move {
+                for_readers(db, [&session], s.coachee)
+                    .await
+                    .expect("the requests read")
+                    .into_keys()
+                    .collect::<BTreeSet<_>>()
+            }
+        };
+
+        assert_eq!(
+            seen(&upcoming_session).await,
+            BTreeSet::from([s.session_id])
+        );
+        assert_eq!(seen(&started).await, BTreeSet::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_relationship_read_carries_the_coachs_notice() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.set_coach_notice(48).await;
+
+        let read = get_relationship_with_user_names_for_caller(
+            &s.db,
+            &s.user(s.coachee).await,
+            s.relationship_id,
+        )
+        .await
+        .expect("the relationship reads")
+        .expect("the relationship exists");
+
+        assert_eq!(read.coach_reschedule_notice_hours, 48);
+        let wire = serde_json::to_value(&read).expect("serializes");
+        assert_eq!(wire["reschedule_notice_hours"], 48);
     })
     .await;
 }

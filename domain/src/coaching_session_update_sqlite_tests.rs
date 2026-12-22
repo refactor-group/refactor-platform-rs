@@ -2,30 +2,15 @@
 //! real SQL engine.
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
-use entity_api::{coaching_session_pending_reschedule, mutate};
+use entity_api::coaching_session_pending_reschedule;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, Value};
 
-use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::{
-    database, organization_of, seed_coaching_session, seed_membership, seed_user, within_time_limit,
+    database, organization_of, refusal, seed_coaching_session, seed_membership, seed_user, set,
+    within_time_limit, Params,
 };
 use crate::{coaching_session_pending_reschedules, coaching_sessions, Id};
-
-#[derive(Debug)]
-struct Params(mutate::UpdateMap);
-
-impl mutate::IntoUpdateMap for Params {
-    fn into_update_map(self) -> mutate::UpdateMap {
-        self.0
-    }
-}
-
-fn set(column: &str, value: Value) -> Params {
-    let mut map = mutate::UpdateMap::new();
-    map.insert(column.into(), Some(value));
-    Params(map)
-}
 
 fn date(value: NaiveDateTime) -> Params {
     set("date", Value::ChronoDateTime(Some(value)))
@@ -292,17 +277,6 @@ async fn an_edit_that_changes_nothing_records_nothing() {
     .await;
 }
 
-/// The `details` of a 409, or `None` for any other error.
-fn conflict_details(error: &crate::error::Error) -> Option<&serde_json::Value> {
-    match &error.error_kind {
-        DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
-            details,
-            ..
-        })) => details.as_ref(),
-        _ => None,
-    }
-}
-
 #[tokio::test]
 async fn moving_a_session_whose_coachee_left_the_organization_is_refused() {
     within_time_limit(async {
@@ -315,7 +289,8 @@ async fn moving_a_session_whose_coachee_left_the_organization_is_refused() {
                 .await
                 .expect_err("a move is refused");
 
-            let details = conflict_details(&refused).expect("a 409 with details");
+            let (status, details) = refusal(refused);
+            assert_eq!(status, 409);
             assert_eq!(details["reason"], "participant_not_a_member");
             assert_eq!(details["user_id"], serde_json::json!(coachee_id));
             assert_eq!(

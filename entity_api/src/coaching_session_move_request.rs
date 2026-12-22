@@ -65,16 +65,20 @@ pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<
     crate::query::find_by_id_for_update::<Entity>(db, id).await
 }
 
-/// The session's pending request, its row locked until the caller's transaction ends.
+/// The pending requests of `session_ids`, at most one each, their rows locked until the
+/// caller's transaction ends.
 pub async fn find_pending_for_update(
     db: &impl ConnectionTrait,
-    coaching_session_id: Id,
-) -> Result<Option<Model>, Error> {
+    session_ids: &[Id],
+) -> Result<Vec<Model>, Error> {
+    if session_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(Entity::find()
-        .filter(Column::CoachingSessionId.eq(coaching_session_id))
+        .filter(Column::CoachingSessionId.is_in(session_ids.iter().copied()))
         .filter(Column::Status.eq(Status::Pending))
         .lock_exclusive()
-        .one(db)
+        .all(db)
         .await?)
 }
 

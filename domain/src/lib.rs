@@ -14,7 +14,7 @@ pub use entity_api::{
 pub use entity_api::{
     action_due_reminders, actions, agreements, audit_events, cancelled_coaching_sessions, coachees,
     coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
-    coaching_session_notices, coaching_session_pending_reschedules,
+    coaching_session_move_requests, coaching_session_notices, coaching_session_pending_reschedules,
     coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
     coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
     magic_link_tokens, meeting_provider, oauth_connections, organizations, password_reset_attempts,
@@ -33,6 +33,7 @@ pub mod coaching_session;
 pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;
+pub mod coaching_session_move_request;
 pub mod coaching_session_series;
 pub mod coaching_session_topic;
 pub mod coaching_session_view;

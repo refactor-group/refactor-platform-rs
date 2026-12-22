@@ -25,17 +25,49 @@ use entity::{
     transcript_suggestion, transcription, user_activity, user_lookup_attempts,
     user_notification_settings, user_role_changes, user_roles, users, Id,
 };
+use entity_api::mutate::{IntoUpdateMap, UpdateMap};
 #[cfg(all(test, feature = "mock"))]
 use sea_orm::DbErr;
 use sea_orm::{
     ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend,
-    EntityTrait, QueryResult, Set, Statement,
+    EntityTrait, QueryResult, Set, Statement, Value,
 };
+
+use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 
 pub mod fixture;
 pub mod read_back;
 
 pub use fixture::{seed_fixture, Caller, Fixture};
+
+/// Edit params that hand an update a raw map, as a controller's params would.
+#[derive(Debug)]
+pub struct Params(pub UpdateMap);
+
+impl IntoUpdateMap for Params {
+    fn into_update_map(self) -> UpdateMap {
+        self.0
+    }
+}
+
+/// Params setting `column` to `value`.
+pub fn set(column: &str, value: Value) -> Params {
+    Params(std::iter::once((column.to_string(), Some(value))).collect())
+}
+
+/// The status a refused request answers with, and its `details` (`null` for a 403 or 404).
+pub fn refusal(err: Error) -> (u16, serde_json::Value) {
+    let DomainErrorKind::Internal(InternalErrorKind::Entity(kind)) = err.error_kind else {
+        panic!("expected an entity refusal, got {:?}", err.error_kind);
+    };
+    match kind {
+        EntityErrorKind::Conflict { details, .. } => (409, details.unwrap_or_default()),
+        EntityErrorKind::Unprocessable { details, .. } => (422, details),
+        EntityErrorKind::Forbidden => (403, serde_json::Value::Null),
+        EntityErrorKind::NotFound => (404, serde_json::Value::Null),
+        other => panic!("unexpected refusal {other:?}"),
+    }
+}
 
 /// Ceiling on one SQLite test. Per-acquire timeouts still add up across many rows.
 const TEST_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);

@@ -7,7 +7,7 @@ use crate::Id;
 use async_trait::async_trait;
 use events::EventHandler;
 use mockito::{Matcher, Mock, ServerGuard};
-use sea_orm::{Transaction, Value};
+use sea_orm::{MockExecResult, Transaction, Value};
 use service::config::Config;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -45,6 +45,29 @@ pub(crate) fn both_participants_are_members(
 }
 
 /// Mock rows for the organization-membership filter, keeping exactly `user_ids`.
+/// An exec result for a write that changed one row.
+pub(crate) fn exec_ok() -> MockExecResult {
+    MockExecResult {
+        last_insert_id: 0,
+        rows_affected: 1,
+    }
+}
+
+/// A coaching relationship between two new users in a new organization.
+pub(crate) fn coaching_relationship() -> coaching_relationships::Model {
+    let now = chrono::Utc::now();
+    coaching_relationships::Model {
+        id: Id::new_v4(),
+        organization_id: Id::new_v4(),
+        coach_id: Id::new_v4(),
+        coachee_id: Id::new_v4(),
+        kind: crate::coaching_relationship_kind::Kind::Coaching,
+        slug: "test-slug".to_string(),
+        created_at: now.into(),
+        updated_at: now.into(),
+    }
+}
+
 /// A scheduled session `id` of relationship `relationship_id`, starting now.
 pub(crate) fn session_in(id: Id, relationship_id: Id) -> crate::coaching_sessions::Model {
     let now = chrono::Utc::now();

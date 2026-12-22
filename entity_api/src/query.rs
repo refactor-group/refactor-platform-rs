@@ -152,6 +152,23 @@ where
     }
 }
 
+/// Reads row `id` of `E` and locks it until the caller's transaction ends.
+///
+/// # Errors
+///
+/// `RecordNotFound` when there is none.
+pub async fn find_by_id_for_update<E>(db: &impl ConnectionTrait, id: Id) -> Result<E::Model, Error>
+where
+    E: EntityTrait,
+    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    E::find_by_id(id)
+        .lock_exclusive()
+        .one(db)
+        .await?
+        .ok_or_else(not_found)
+}
+
 /// Find all records of an entity by the given parameters.
 ///
 /// This function handles both filtering (via IntoQueryFilterMap) and optional sorting
@@ -233,23 +250,6 @@ where
 /// #     Ok(())
 /// # }
 /// ```
-/// Reads row `id` of `E` and locks it until the caller's transaction ends.
-///
-/// # Errors
-///
-/// `RecordNotFound` when there is none.
-pub async fn find_by_id_for_update<E>(db: &impl ConnectionTrait, id: Id) -> Result<E::Model, Error>
-where
-    E: EntityTrait,
-    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
-{
-    E::find_by_id(id)
-        .lock_exclusive()
-        .one(db)
-        .await?
-        .ok_or_else(not_found)
-}
-
 pub async fn find_by<E, C, P>(db: &DatabaseConnection, params: P) -> Result<Vec<E::Model>, Error>
 where
     E: EntityTrait,

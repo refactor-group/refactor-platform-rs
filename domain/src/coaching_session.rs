@@ -12,6 +12,7 @@ use crate::coaching_session_hydration::{
     run_coaching_session_hydration_tasks, CoachingSessionHydrationContext,
 };
 use crate::coaching_session_image;
+use crate::coaching_session_move_request;
 use crate::coaching_sessions::Model;
 use crate::emails::{
     self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
@@ -645,6 +646,23 @@ pub(crate) async fn publish_sessions_changed(
     }
 }
 
+/// Tells `relationship`'s members that `session`, and the series it belongs to, changed.
+pub(crate) async fn publish_session_changed(
+    db: &DatabaseConnection,
+    event_publisher: &EventPublisher,
+    relationship: &coaching_relationships::Model,
+    session: &Model,
+) {
+    publish_sessions_changed(
+        db,
+        event_publisher,
+        relationship,
+        vec![session.id],
+        session.coaching_session_series_id.into_iter().collect(),
+    )
+    .await;
+}
+
 pub async fn find_by<P>(db: &DatabaseConnection, params: P) -> Result<Vec<Model>, Error>
 where
     P: IntoQueryFilterMap + QuerySort<coaching_sessions::Column>,
@@ -716,6 +734,21 @@ async fn apply_update(
     // concurrent edits so each records the schedule the previous one left.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let existing = coaching_session::find_by_id_for_update(&txn, id).await?;
+    let updated = update_locked(&txn, existing, acting_user, update_map).await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+    Ok(updated)
+}
+
+/// [`apply_update`]'s writes on `txn`, which holds `existing`'s row lock: the edit, its
+/// SEQUENCE bump, its pending reschedule and what a move does to the session's move request.
+/// `update_map` has been validated.
+pub(crate) async fn update_locked(
+    txn: &DatabaseTransaction,
+    existing: Model,
+    acting_user: Option<Id>,
+    mut update_map: mutate::UpdateMap,
+) -> Result<Model, Error> {
+    let id = existing.id;
     debug!(
         "Domain update coaching_session id={id} relationship_id={} update_map={update_map:?}",
         existing.coaching_relationship_id
@@ -730,8 +763,8 @@ async fn apply_update(
     )?;
     if emails::affects_schedule(&old, &proposed) {
         let relationship =
-            coaching_relationship::find_by_id(&txn, old.coaching_relationship_id).await?;
-        let member_ids = coaching_relationship::notify_member_ids(&txn, &relationship).await?;
+            coaching_relationship::find_by_id(txn, old.coaching_relationship_id).await?;
+        let member_ids = coaching_relationship::notify_member_ids(txn, &relationship).await?;
         ensure_required_participants_are_members(&relationship, &member_ids)?;
         if let Some(scheduler) = acting_user {
             update_map.insert("scheduled_by_user_id".to_string(), Some(scheduler.into()));
@@ -746,19 +779,19 @@ async fn apply_update(
     }
 
     let updated = mutate::update::<coaching_sessions::ActiveModel, coaching_sessions::Column>(
-        &txn,
+        txn,
         active_model,
         update_map,
     )
     .await?;
     let calendar_relevant = emails::affects_invite(&old, &updated);
     let updated = match calendar_relevant {
-        true => coaching_session::increment_ical_sequence(&txn, updated.id).await?,
+        true => coaching_session::increment_ical_sequence(txn, updated.id).await?,
         false => updated,
     };
     if emails::affects_schedule(&old, &updated) {
         coaching_session_pending_reschedule::record_change(
-            &txn,
+            txn,
             id,
             Schedule::from(&old),
             Schedule::from(&updated),
@@ -767,7 +800,12 @@ async fn apply_update(
         )
         .await?;
     }
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
+    coaching_session_move_request::settle_on_move(
+        txn,
+        &[(id, old.date, updated.date)],
+        acting_user,
+    )
+    .await?;
     Ok(updated)
 }
 
@@ -1167,7 +1205,7 @@ async fn owed_invite(
 /// Refuses a session that has passed, or whose invite is its series'. A legacy member never
 /// had a series invite, so it has its own.
 fn ensure_own_invite_upcoming(session: &Model) -> Result<(), Error> {
-    if session.date <= chrono::Utc::now().naive_utc() {
+    if session.has_started(Utc::now().naive_utc()) {
         return Err(Error::conflict_because(
             reason::NO_UPCOMING_SESSIONS,
             "This session has already happened.",
@@ -1413,8 +1451,8 @@ mod tests {
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::{composing, composing_with};
     use crate::test_utils::mock::{
-        both_participants_are_members, members, membership_statements, recording_publisher,
-        user_with_email, Mailbox,
+        both_participants_are_members, exec_ok, members, membership_statements,
+        recording_publisher, user_with_email, Mailbox,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -1536,6 +1574,11 @@ mod tests {
         let db = db
             .append_query_results(vec![vec![updated.clone()]])
             .append_query_results(vec![vec![bumped]])
+            // A move looks for a pending move request; none here.
+            .append_query_results(match session.date == updated.date {
+                true => vec![],
+                false => vec![Vec::<crate::coaching_session_move_requests::Model>::new()],
+            })
             // record_change's upsert and undo check; unused by a title edit.
             .append_exec_results(vec![exec_ok(), exec_ok()])
             .into_connection();
@@ -1549,13 +1592,6 @@ mod tests {
             .iter()
             .map(|txn| format!("{txn:?}"))
             .collect()
-    }
-
-    fn exec_ok() -> sea_orm::MockExecResult {
-        sea_orm::MockExecResult {
-            last_insert_id: 0,
-            rows_affected: 1,
-        }
     }
 
     /// The notify path loads the participants, so this identifies it. The move's membership
@@ -3380,10 +3416,6 @@ mod notice_sqlite_tests;
 #[cfg(test)]
 #[path = "coaching_session_pending_invite_sqlite_tests.rs"]
 mod pending_invite_sqlite_tests;
-
-#[cfg(test)]
-#[path = "coaching_session_move_request_sqlite_tests.rs"]
-mod move_request_sqlite_tests;
 
 #[cfg(test)]
 #[path = "coaching_session_pending_reschedule_sqlite_tests.rs"]

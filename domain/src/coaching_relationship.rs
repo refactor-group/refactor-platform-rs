@@ -1,6 +1,6 @@
 use crate::audit_event::{self, NewEvent, Recorder};
 use crate::coaching_relationship_kind::{Kind, Role, Seat};
-use crate::coaching_relationships::{Model, SchedulingPermit};
+use crate::coaching_relationships::Model;
 use crate::error::{reason, Error};
 use crate::search::visibility_for;
 use crate::{users, Actor, Id};
@@ -253,12 +253,12 @@ pub(crate) fn participant_not_a_member(relationship: &Model, seat: Seat) -> Erro
 }
 
 /// Refuses (403) a permit for a different relationship than the session or series being
-/// changed, so a permit for one relationship can't schedule in another.
+/// changed, so a permit for one relationship can't act in another.
 pub(crate) fn ensure_permits(
-    permit: &SchedulingPermit,
+    permit: &impl AsRef<Model>,
     coaching_relationship_id: Id,
 ) -> Result<(), Error> {
-    (permit.relationship().id == coaching_relationship_id)
+    (permit.as_ref().id == coaching_relationship_id)
         .then_some(())
         .ok_or_else(Error::forbidden)
 }

@@ -251,6 +251,51 @@ impl SchedulingPermit {
     }
 }
 
+impl AsRef<Model> for SchedulingPermit {
+    fn as_ref(&self) -> &Model {
+        &self.relationship
+    }
+}
+
+/// Permission for one user to ask that one relationship's sessions move to a new start. Only
+/// [`MovePermit::verify`] makes one, after checking the user is in the relationship, still in
+/// its organization, and in a seat whose rules don't let them schedule: whoever may schedule
+/// moves a session themselves.
+#[derive(Debug, Clone)]
+pub struct MovePermit {
+    relationship: Model,
+    user_id: Id,
+}
+
+impl MovePermit {
+    /// Issues `user` a permit for `relationship`, or `None` when they may not ask to move its
+    /// sessions: not in it, no longer in its organization, or in a seat that can schedule.
+    pub fn verify(relationship: Model, user: &users::Model) -> Option<MovePermit> {
+        (relationship.is_participant_and_member(user)
+            && !relationship.can_schedule_sessions(user.id))
+        .then_some(MovePermit {
+            relationship,
+            user_id: user.id,
+        })
+    }
+
+    /// The relationship whose sessions this permit lets its user ask to move.
+    pub fn relationship(&self) -> &Model {
+        &self.relationship
+    }
+
+    /// The user this permit was issued to.
+    pub fn user_id(&self) -> Id {
+        self.user_id
+    }
+}
+
+impl AsRef<Model> for MovePermit {
+    fn as_ref(&self) -> &Model {
+        &self.relationship
+    }
+}
+
 /// What one caller may do in a relationship, answered by the functions that enforce each rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[schema(as = domain::coaching_relationships::Viewer)]

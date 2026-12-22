@@ -310,6 +310,12 @@ pub(crate) mod reason {
     pub(crate) const SERIES_CHANGED: &str = "series_changed";
     pub(crate) const CURRENT_PASSWORD_REQUIRED: &str = "current_password_required";
     pub(crate) const CURRENT_PASSWORD_INCORRECT: &str = "current_password_incorrect";
+    pub(crate) const SESSION_STARTED: &str = "session_started";
+    pub(crate) const INSIDE_NOTICE_PERIOD: &str = "inside_notice_period";
+    pub(crate) const MOVE_REQUEST_NOT_PENDING: &str = "move_request_not_pending";
+    pub(crate) const REQUESTED_TIME_PASSED: &str = "requested_time_passed";
+    pub(crate) const REQUESTED_START_IN_PAST: &str = "requested_start_in_past";
+    pub(crate) const REQUESTED_START_UNCHANGED: &str = "requested_start_unchanged";
 }
 
 impl fmt::Display for Error {

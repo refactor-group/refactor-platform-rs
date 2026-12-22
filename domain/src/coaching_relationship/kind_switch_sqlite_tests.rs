@@ -1,8 +1,11 @@
-//! What a confirmed switch writes when the relationship changed after it was first read.
+//! What a confirmed switch writes when the relationship changed after it was first read, and
+//! what it does to pending move requests.
 
-use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+use entity_api::coaching_session_move_request;
+use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 
 use super::*;
+use crate::coaching_session_move_requests::{self, Status};
 use crate::error::EntityErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::{make_colleagues, seed_session_starting_in};
@@ -62,7 +65,7 @@ async fn a_switch_starts_from_the_relationship_as_it_stands_under_the_lock() {
         let (coach, coachee) = (fixture.user(Caller::Coach), fixture.user(Caller::Coachee));
         make_colleagues(&db, fixture.r1).await;
 
-        let (before, after) = apply(
+        let (before, after, _) = apply(
             &db,
             &Config::from_args(["test"]),
             &MemoryRecorder::default(),
@@ -145,6 +148,53 @@ async fn a_relationship_gone_under_the_lock_is_not_found() {
             "{applied:?}"
         );
         assert_eq!(pending_invites(&db).await, BTreeSet::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
+    within_time_limit(async {
+        let (db, fixture, r1) = seeded().await;
+        let coachee = fixture.user(Caller::Coachee);
+        let ask = |session_id: Id| {
+            coaching_session_move_request::create(
+                &db,
+                session_id,
+                coachee,
+                (Utc::now() + TimeDelta::days(10)).naive_utc(),
+                None,
+            )
+        };
+        let in_r1 = ask(fixture.s1).await.expect("asked in R1");
+        let in_r2 = ask(fixture.s2).await.expect("asked in R2");
+
+        let (_, _, lapsed) = apply(
+            &db,
+            &Config::from_args(["test"]),
+            &MemoryRecorder::default(),
+            Actor::new(Id::new_v4()),
+            &r1,
+            confirmed(Kind::Colleague, None),
+        )
+        .await
+        .expect("the switch applies")
+        .expect("the switch changes the relationship");
+
+        assert_eq!(lapsed, vec![fixture.s1]);
+        let status = |id: Id| {
+            let db = &db;
+            async move {
+                coaching_session_move_requests::Entity::find_by_id(id)
+                    .one(db)
+                    .await
+                    .expect("the request reads")
+                    .expect("the request exists")
+                    .status
+            }
+        };
+        assert_eq!(status(in_r1.id).await, Status::Lapsed);
+        assert_eq!(status(in_r2.id).await, Status::Pending);
     })
     .await;
 }

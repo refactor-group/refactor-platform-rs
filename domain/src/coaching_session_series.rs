@@ -16,6 +16,7 @@ use crate::coaching_relationships;
 use crate::coaching_session;
 use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
+use crate::coaching_session_move_request;
 use crate::coaching_sessions;
 use crate::duration::Duration;
 use crate::emails;
@@ -708,6 +709,13 @@ pub(crate) async fn reschedule_following(
         })
         .try_collect()
         .await?;
+    let shifts: Vec<_> = plan
+        .moves
+        .iter()
+        .zip(&moved)
+        .map(|(landing, row)| (row.id, landing.session.date, row.date))
+        .collect();
+    coaching_session_move_request::settle_on_move(&txn, &shifts, Some(acting_user_id)).await?;
     let created = coaching_session::bulk_create_recurring(
         &txn,
         existing.coaching_relationship_id,
@@ -1146,7 +1154,11 @@ fn upcoming_of(
     rows: &[coaching_sessions::Model],
     now: NaiveDateTime,
 ) -> Vec<coaching_sessions::Model> {
-    let mut upcoming: Vec<_> = rows.iter().filter(|s| s.date > now).cloned().collect();
+    let mut upcoming: Vec<_> = rows
+        .iter()
+        .filter(|s| !s.has_started(now))
+        .cloned()
+        .collect();
     upcoming.sort_by_key(|s| s.date);
     upcoming
 }
@@ -1289,7 +1301,8 @@ mod tests {
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
-        both_participants_are_members, members, membership_statements, user_with_email, Mailbox,
+        both_participants_are_members, exec_ok, members, membership_statements, user_with_email,
+        Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1498,6 +1511,10 @@ mod tests {
             .append_query_results(vec![vec![bumped]])
             .append_query_results(vec![vec![moved[0].clone()]])
             .append_query_results(vec![vec![moved[1].clone()]])
+            // no pending move request on the moved sessions
+            .append_query_results(vec![
+                Vec::<crate::coaching_session_move_requests::Model>::new(),
+            ])
             // published sequences, then the re-read
             .append_query_results(vec![moved.clone()])
             .append_query_results(vec![moved.clone()])
@@ -2128,13 +2145,6 @@ mod tests {
         ])
     }
 
-    fn exec_ok() -> MockExecResult {
-        MockExecResult {
-            last_insert_id: 0,
-            rows_affected: 1,
-        }
-    }
-
     /// A weekly series of `n` sessions, one on each slot of its stored rule.
     fn following_fixture(n: u32) -> (Model, SeriesRule, Vec<coaching_sessions::Model>) {
         let now = chrono::Utc::now();
@@ -2500,6 +2510,10 @@ mod tests {
             // move_to_slot × 2
             .append_query_results(vec![vec![moved_rows[0].clone()]])
             .append_query_results(vec![vec![moved_rows[1].clone()]])
+            // no pending move request on the moved sessions
+            .append_query_results(vec![
+                Vec::<crate::coaching_session_move_requests::Model>::new(),
+            ])
             // published sequences: the new series, the old one, then the re-read
             .append_query_results(vec![moved_rows.clone()])
             .append_query_results(vec![vec![sessions[0].clone()]])
@@ -2637,6 +2651,10 @@ mod tests {
             // move_to_slot × 2, then the extra slot's insert
             .append_query_results(vec![vec![moved_rows[0].clone()]])
             .append_query_results(vec![vec![moved_rows[1].clone()]])
+            // no pending move request on the moved sessions
+            .append_query_results(vec![
+                Vec::<crate::coaching_session_move_requests::Model>::new(),
+            ])
             .append_query_results(vec![vec![created_row.clone()]])
             // published sequences: the new series, the old one, then the re-read
             .append_query_results(vec![published.clone()])
