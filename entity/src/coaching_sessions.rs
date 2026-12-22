@@ -85,4 +85,11 @@ pub struct Model {
     pub coaching_sessions_goals: HasMany<super::coaching_sessions_goals::Entity>,
 }
 
+impl Model {
+    /// Whether this session has started by `now`, naive UTC like `date`.
+    pub fn has_started(&self, now: DateTime) -> bool {
+        self.date <= now
+    }
+}
+
 impl ActiveModelBehavior for ActiveModel {}

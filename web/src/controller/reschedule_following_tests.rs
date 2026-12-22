@@ -62,7 +62,7 @@ impl Fixture {
     }
 
     /// Planned with `members` still holding a role, then the transaction's session locks and
-    /// its locked re-reads.
+    /// its locked re-reads: the series, then the sessions.
     fn locked(&self, series: &Series, rows: &[Session], members: &[Id], locks: usize) -> Call {
         self.planned(series, rows).then(|db| {
             self.still_members(db, members)

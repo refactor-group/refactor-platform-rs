@@ -30,6 +30,7 @@ async fn seed_user_named(db: &DatabaseConnection, display_name: &str) -> users::
         github_profile_url: Set(None),
         timezone: Set("UTC".to_string()),
         default_coaching_session_duration_minutes: Set(60),
+        reschedule_notice_hours: Set(crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS),
         working_hours_start: Set(crate::working_hours::default_start()),
         working_hours_end: Set(crate::working_hours::default_end()),
         created_at: Set(now.into()),

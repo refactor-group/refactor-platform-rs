@@ -10,11 +10,11 @@ use entity::topic_status::Status as TopicStatus;
 use entity::transcript_suggestion::Status as SuggestionStatus;
 use entity::{
     action_reviews, actions, actions_users, agreements, audit_events, coaching_relationships,
-    coaching_session_images, coaching_session_pending_invites, coaching_session_reminders,
-    coaching_session_series, coaching_session_topics, coaching_session_views, coaching_sessions,
-    coaching_sessions_goals, email_outbox, goals, meeting_recording, oauth_connections,
-    organizations, transcript_analysis, transcript_segment, transcript_suggestion, user_activity,
-    user_roles, users, Id,
+    coaching_session_images, coaching_session_move_requests, coaching_session_pending_invites,
+    coaching_session_reminders, coaching_session_series, coaching_session_topics,
+    coaching_session_views, coaching_sessions, coaching_sessions_goals, email_outbox, goals,
+    meeting_recording, oauth_connections, organizations, transcript_analysis, transcript_segment,
+    transcript_suggestion, user_activity, user_roles, users, Id,
 };
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -517,6 +517,35 @@ pub async fn meeting_recording(db: &DatabaseConnection, id: Id) -> meeting_recor
         .await
         .expect("the recording reads")
         .expect("the recording exists")
+}
+
+/// The move request `id` as stored.
+pub async fn move_request(
+    db: &DatabaseConnection,
+    id: Id,
+) -> coaching_session_move_requests::Model {
+    coaching_session_move_requests::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("the request reads")
+        .expect("the request exists")
+}
+
+/// The move request `viewer_id` is shown on session `session_id` as stored, if any.
+pub async fn shown_move_request(
+    db: &DatabaseConnection,
+    session_id: Id,
+    viewer_id: Id,
+) -> Option<coaching_session_move_requests::Model> {
+    let session = coaching_sessions::Entity::find_by_id(session_id)
+        .one(db)
+        .await
+        .expect("the session reads")
+        .expect("the session exists");
+    entity_api::coaching_session_move_request::find_shown_to(db, viewer_id, [&session])
+        .await
+        .expect("the requests read")
+        .remove(&session_id)
 }
 
 /// Ids of the session's meeting recordings.

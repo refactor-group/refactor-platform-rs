@@ -13,11 +13,10 @@ use sea_orm::{entity::prelude::*, ConnectionTrait, QueryOrder};
 use utoipa::ToSchema;
 
 use super::error::Error;
-use entity::{coaching_session_topics, coaching_sessions, Id};
+use entity::{coaching_session_move_requests, coaching_session_topics, coaching_sessions, Id};
 
 /// Relationship-scoped list read shape: a base session plus its composed
-/// `display_title`. Unlike the enriched read it carries no caller-scoped fields
-/// (e.g. `viewer_last_viewed_at`), so it is safe on the participant-shared list.
+/// `display_title` and the `move_request` the caller should see.
 #[derive(Debug, Clone, serde::Serialize, ToSchema)]
 #[schema(as = domain::coaching_session::SessionWithDisplayTitle)]
 pub struct SessionWithDisplayTitle {
@@ -25,6 +24,12 @@ pub struct SessionWithDisplayTitle {
     pub session: coaching_sessions::Model,
     // Composed fallback title; null when none derive. Always present.
     pub display_title: Option<String>,
+    /// The request to move this session that the requesting user should see; null if none.
+    /// A `pending` request shows to both participants until the session starts. Otherwise the
+    /// user's own latest request shows, to them only, until they mark it seen, even after the
+    /// session starts: when it was `accepted` or `declined`, or `lapsed` because the session was
+    /// moved elsewhere (not when it was moved back, nor when the relationship changed kind).
+    pub move_request: Option<coaching_session_move_requests::Model>,
 }
 
 /// Compose a session's display title from the fallback chain:

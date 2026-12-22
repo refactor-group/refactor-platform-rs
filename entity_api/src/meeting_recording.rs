@@ -1,4 +1,4 @@
-use super::error::{EntityApiErrorKind, Error};
+use super::error::{only_updated, Error};
 use entity::meeting_recording::{ActiveModel, Column, Entity};
 pub use entity::meeting_recording::{EndReason, MeetingRecordingStatus, Model};
 use entity::Id;
@@ -73,13 +73,9 @@ pub async fn record_bot_id(db: &DatabaseConnection, id: Id, bot_id: &str) -> Res
         .set(bot_id_update(bot_id))
         .filter(Column::Id.eq(id))
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// Marks a claim `Failed` with `error_message` if it is still `Pending`.

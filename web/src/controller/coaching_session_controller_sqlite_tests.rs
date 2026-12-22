@@ -23,8 +23,8 @@ use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
     assert_removed_coach_resend_refused, assert_removed_coachee_not_a_member,
-    assert_resend_mails_both, assert_signed_out_refused, created_id, ids, TestApp,
-    NON_PARTICIPANTS,
+    assert_resend_mails_both, assert_signed_out_refused, cancelled_session, created_id, ids,
+    TestApp, DATE_RANGE, NON_PARTICIPANTS,
 };
 
 /// S1's invite resend path.
@@ -174,9 +174,6 @@ async fn assert_resend_refused(
     }
     assert_eq!(app.take_emailed().await, Vec::<String>::new());
 }
-
-/// Wide enough to hold every seeded session.
-const DATE_RANGE: &str = "from_date=2000-01-01&to_date=2100-01-01";
 
 /// MAIL-04
 #[tokio::test]
@@ -1101,15 +1098,6 @@ async fn a_colleague_cannot_schedule_with_a_colleague_who_left() {
         }
     })
     .await;
-}
-
-/// Cancels a content-free session of R1 as its coach; returns its id.
-async fn cancelled_session(app: &mut TestApp) -> Id {
-    let id = seed_content_free_session(app.db(), app.fixture.r1).await;
-    let path = format!("/coaching_sessions/{id}");
-    let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    id
 }
 
 /// SES-48: a cancelled session answers 410 to its participants, saying why and when, with a

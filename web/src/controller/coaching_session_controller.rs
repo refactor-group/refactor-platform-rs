@@ -17,7 +17,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use domain::audit_event::DatabaseRecorder;
-use domain::{coaching_session as CoachingSessionApi, coaching_sessions, Id};
+use domain::coaching_session_move_request as MoveRequestApi;
+use domain::{
+    coaching_session as CoachingSessionApi, coaching_session_move_requests, coaching_sessions, Id,
+};
 use serde::Serialize;
 use service::config::ApiVersion;
 use utoipa::ToSchema;
@@ -31,13 +34,19 @@ pub(crate) struct SessionWithOrganization {
     session: coaching_sessions::Model,
     /// The organization that owns this session's coaching relationship.
     organization_id: Id,
+    /// The request to move this session that the caller should see; null if none. A
+    /// `pending` request shows to both participants until the session starts. Otherwise the
+    /// caller's own latest request shows, to them only, until they mark it seen, even after the
+    /// session starts: when it was `accepted` or `declined`, or `lapsed` because the session
+    /// was moved elsewhere (not when it was moved back, nor when the relationship changed kind).
+    move_request: Option<coaching_session_move_requests::Model>,
 }
 
 /// GET a Coaching Session by ID
 ///
 /// Returns the session with `organization_id`, the organization that owns its coaching
 /// relationship, so a caller can switch to that organization before reading anything
-/// scoped to it.
+/// scoped to it, and `move_request`, the request to move it that the caller should see.
 #[utoipa::path(
     get,
     path = "/coaching_sessions/{id}",
@@ -62,6 +71,7 @@ pub async fn read(
     CompareApiVersion(_v): CompareApiVersion,
     State(app_state): State<AppState>,
     CoachingSessionContextAccess(coaching_session, relationship): CoachingSessionContextAccess,
+    AuthenticatedUser(user): AuthenticatedUser,
 ) -> Result<impl IntoResponse, Error> {
     let session = CoachingSessionApi::ensure_hydrated(
         app_state.db_conn_ref(),
@@ -70,11 +80,15 @@ pub async fn read(
         coaching_session,
     )
     .await?;
+    let move_request = MoveRequestApi::find_shown_to(app_state.db_conn_ref(), user.id, [&session])
+        .await?
+        .remove(&session.id);
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),
         SessionWithOrganization {
             session,
             organization_id: relationship.organization_id,
+            move_request,
         },
     )))
 }
@@ -137,7 +151,7 @@ pub async fn view(
 pub async fn index(
     CoachingRelationshipQueryAccess(relationship): CoachingRelationshipQueryAccess,
     CompareApiVersion(_v): CompareApiVersion,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Query(params): Query<IndexParams>,
 ) -> Result<impl IntoResponse, Error> {
@@ -150,9 +164,10 @@ pub async fn index(
     IndexParams::apply_sort_defaults(&mut params.sort_by, &mut params.sort_order, SortField::Date);
 
     let coaching_sessions =
-        CoachingSessionApi::find_by_with_display_title(app_state.db_conn_ref(), params).await?;
+        CoachingSessionApi::find_by_with_display_title(app_state.db_conn_ref(), params, user.id)
+            .await?;
 
-    debug!("Found Coaching Sessions: {coaching_sessions:?}");
+    debug!("Found {} coaching sessions", coaching_sessions.len());
 
     Ok(Json(ApiResponse::new(
         StatusCode::OK.into(),

@@ -166,8 +166,8 @@ async fn sessions_keep_the_statements_order() -> Result<(), Error> {
 
     let db = MockDatabase::new(DatabaseBackend::Postgres)
         .append_query_results(vec![rows.clone()])
-        // View markers, first topic bodies, first goal titles.
-        .append_query_results::<Model, Vec<Model>, _>(vec![vec![], vec![], vec![]])
+        // View markers, first topic bodies, first goal titles, move requests.
+        .append_query_results::<Model, Vec<Model>, _>(vec![vec![], vec![], vec![], vec![]])
         .into_connection();
 
     let sessions = find_nearest_by_user_with_includes(

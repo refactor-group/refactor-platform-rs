@@ -1,4 +1,4 @@
-use super::error::{EntityApiErrorKind, Error};
+use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session;
 use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
 use crate::duration::Duration;
@@ -9,7 +9,8 @@ use entity::coaching_relationship_kind::{Kind, Seat};
 use entity::{
     actions, agreements, coaching_relationships,
     coaching_relationships::Visibility,
-    coaching_session_reminders, coaching_session_topics, coaching_session_views,
+    coaching_session_move_requests, coaching_session_reminders, coaching_session_topics,
+    coaching_session_views,
     coaching_sessions::{self, ActiveModel, Column, Entity, Model, Relation},
     goals,
     meeting_provider::Provider,
@@ -18,7 +19,9 @@ use entity::{
 use log::debug;
 use sea_orm::{
     entity::prelude::*,
-    sea_query::{Expr, Func, IntoCondition, OnConflict, Query, SelectStatement, UnionType},
+    sea_query::{
+        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, UnionType,
+    },
     ActiveValue::Unchanged,
     ConnectionTrait, DatabaseBackend, DatabaseConnection, ExprTrait, FromQueryResult, Iterable,
     JoinType, Order, QueryOrder, QuerySelect, QueryTrait, Select, Set, Statement, TryIntoModel,
@@ -68,10 +71,7 @@ pub fn validate_duration_in_update_map(
     update_map: &UpdateMap,
     key: &str,
 ) -> Result<Option<Duration>, Error> {
-    let Some(Value::SmallInt(Some(n))) = update_map.get_value(key) else {
-        return Ok(None);
-    };
-    Duration::try_from(*n).map(Some).map_err(Error::from)
+    update_map.check_small_int(key, Duration::try_from)
 }
 
 /// Maximum length of a human-authored session title, in characters. Mirrors the
@@ -82,16 +82,9 @@ pub const MAX_TITLE_LEN: usize = 500;
 /// Reject a title longer than `MAX_TITLE_LEN` characters. `None` and shorter
 /// titles pass. Counts characters (not bytes) to match the `VARCHAR(n)` bound.
 pub fn validate_title_length(title: Option<&str>) -> Result<(), Error> {
-    match title {
-        Some(s) if s.chars().count() > MAX_TITLE_LEN => Err(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::TitleTooLong {
-                max: MAX_TITLE_LEN,
-                actual: s.chars().count(),
-            },
-        }),
-        _ => Ok(()),
-    }
+    title.map_or(Ok(()), |title| {
+        check_text_length("title", title, MAX_TITLE_LEN)
+    })
 }
 
 /// Validate the update-map `title` length when a non-null value is present.
@@ -272,14 +265,7 @@ pub async fn find_by_transcript_analysis_id(
 
 /// Reads a session and locks its row until the transaction ends.
 pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id)
-        .lock_exclusive()
-        .one(db)
-        .await?
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+    crate::query::find_by_id_for_update::<Entity>(db, id).await
 }
 
 /// Returns every coaching session linked to the given series, ordered by date ascending,
@@ -288,12 +274,41 @@ pub async fn find_by_series_id(
     db: &impl ConnectionTrait,
     series_id: Id,
 ) -> Result<Vec<Model>, Error> {
-    Ok(Entity::find()
-        .filter(Column::CoachingSessionSeriesId.eq(series_id))
-        .order_by_asc(Column::Date)
-        .order_by_asc(Column::Id)
+    Ok(in_series_by_start(series_id).all(db).await?)
+}
+
+/// [`find_by_series_id`], each row locked `FOR NO KEY UPDATE` until the transaction ends. Rows
+/// are locked in id order, so two callers locking overlapping sessions cannot deadlock. The
+/// lock waits for a session's own row lock but not for a row added under it, whose foreign key
+/// check only shares the session's key.
+pub async fn find_by_series_id_for_no_key_update(
+    db: &impl ConnectionTrait,
+    series_id: Id,
+) -> Result<Vec<Model>, Error> {
+    let sessions = in_id_order_locked(in_series(series_id), LockType::NoKeyUpdate)
         .all(db)
-        .await?)
+        .await?;
+    Ok(by_start(sessions))
+}
+
+/// Locks the session rows `ids` `FOR UPDATE`, in id order, until the transaction ends. An
+/// action, agreement or topic added meanwhile takes a key lock on its session, so it waits
+/// for the transaction instead of landing between a check of the rows' content and their
+/// deletion.
+pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    in_id_order_locked(
+        Entity::find().filter(Column::Id.is_in(ids.iter().copied())),
+        LockType::Update,
+    )
+    .select_only()
+    .column(Column::Id)
+    .into_tuple::<Id>()
+    .all(db)
+    .await?;
+    Ok(())
 }
 
 /// Returns sessions for the given series whose `date` is greater than or
@@ -304,12 +319,35 @@ pub async fn find_future_sessions_by_series_id(
     series_id: Id,
     boundary: chrono::NaiveDateTime,
 ) -> Result<Vec<Model>, Error> {
-    Ok(Entity::find()
-        .filter(Column::CoachingSessionSeriesId.eq(series_id))
+    Ok(in_series_by_start(series_id)
         .filter(Column::Date.gte(boundary))
-        .order_by_asc(Column::Date)
         .all(db)
         .await?)
+}
+
+/// The sessions of series `series_id`.
+fn in_series(series_id: Id) -> Select<Entity> {
+    Entity::find().filter(Column::CoachingSessionSeriesId.eq(series_id))
+}
+
+/// The sessions of series `series_id`, by start, ties by id, as [`by_start`] orders them.
+fn in_series_by_start(series_id: Id) -> Select<Entity> {
+    in_series(series_id)
+        .order_by_asc(Column::Date)
+        .order_by_asc(Column::Id)
+}
+
+/// The rows `sessions` selects, each locked with `lock` in id order, so two callers locking
+/// overlapping rows cannot deadlock.
+fn in_id_order_locked(sessions: Select<Entity>, lock: LockType) -> Select<Entity> {
+    sessions.order_by_asc(Column::Id).lock(lock)
+}
+
+/// `sessions` in the order series reads list them: by start, ties by id.
+pub fn by_start(sessions: impl IntoIterator<Item = Model>) -> Vec<Model> {
+    let mut sessions: Vec<_> = sessions.into_iter().collect();
+    sessions.sort_by_key(|session| (session.date, session.id));
+    sessions
 }
 
 /// Bulk-deletes coaching sessions by id and records each one deleted as gone for `reason`.
@@ -378,31 +416,9 @@ pub async fn move_to_slot(
     };
     update
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
-}
-
-/// Locks the session rows `ids` until the transaction ends. An action, agreement or topic
-/// added meanwhile takes a key lock on its session, so it waits for the transaction
-/// instead of landing between a check of the rows' content and their deletion.
-pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<(), Error> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .filter(Column::Id.is_in(ids.iter().copied()))
-        .lock_exclusive()
-        .into_tuple::<Id>()
-        .all(db)
-        .await?;
-    Ok(())
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// The sessions among `ids` holding something a delete would lose: an action, agreement,
@@ -1026,13 +1042,9 @@ pub async fn increment_ical_sequence(db: &impl ConnectionTrait, id: Id) -> Resul
         .col_expr(Column::IcalSequence, Expr::col(Column::IcalSequence).add(1))
         .filter(Column::Id.eq(id))
         .exec_with_returning(db)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+        .await
+        .map_err(Error::from)
+        .and_then(only_updated)
 }
 
 /// Raise every session in a series to at least `floor`.
@@ -1197,8 +1209,8 @@ pub async fn find_counts_by_month_for_user(
 
 /// A coaching session with the related resources the request asked for.
 ///
-/// The session's own fields sit at the top level. `viewer_last_viewed_at` and
-/// `display_title` are always present (null when empty). The rest appear only when
+/// The session's own fields sit at the top level. `viewer_last_viewed_at`,
+/// `display_title` and `move_request` are always present (null when empty). The rest appear only when
 /// requested via `include`: `relationship` adds `relationship` and its two
 /// `participants`; `organization` adds `organization`; `goal` adds `goals`;
 /// `agreements` adds `agreement`; `topics` adds `topics`; `series` adds `series`.
@@ -1212,6 +1224,7 @@ pub async fn find_counts_by_month_for_user(
 ///   "title": null,
 ///   "viewer_last_viewed_at": null,
 ///   "display_title": "Quarterly review",
+///   "move_request": null,
 ///   "relationship": { "id": "aa26cf35-e07a-4e9b-9ef6-efa5724eaef2", "...": "..." },
 ///   "participants": [
 ///     { "id": "fa81f04e-fb59-4524-a4e2-ee1addb12d24", "role": "coach", "...": "..." },
@@ -1241,6 +1254,12 @@ pub struct EnrichedSession {
     pub viewer_last_viewed_at: Option<DateTimeWithTimeZone>,
     /// The session's title, else its first topic, else its first goal's title; null if none.
     pub display_title: Option<String>,
+    /// The request to move this session that the requesting user should see; null if none.
+    /// A `pending` request shows to both participants until the session starts. Otherwise the
+    /// user's own latest request shows, to them only, until they mark it seen, even after the
+    /// session starts: when it was `accepted` or `declined`, or `lapsed` because the session was
+    /// moved elsewhere (not when it was moved back, nor when the relationship changed kind).
+    pub move_request: Option<coaching_session_move_requests::Model>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<coaching_session_topics::Model>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1546,8 +1565,8 @@ fn ids_of(side: Select<Entity>) -> SelectStatement {
 
 const SIDE: &str = "side";
 
-/// Adds view markers, display titles and the requested related data to `sessions`,
-/// keeping their order. `viewer_id` is whose view markers to load.
+/// Adds view markers, display titles, move requests and the requested related data to
+/// `sessions`, keeping their order. `viewer_id` is whose view markers and requests to load.
 async fn enrich(
     db: &impl ConnectionTrait,
     sessions: Vec<Model>,
@@ -1568,10 +1587,21 @@ async fn enrich(
     let display_titles =
         super::coaching_session_display_title::batch_load_display_titles(db, &sessions).await?;
 
+    // Like the view markers, so `move_request` is present on every response.
+    let move_requests =
+        crate::coaching_session_move_request::find_shown_to(db, viewer_id, &sessions).await?;
+
     Ok(sessions
         .into_iter()
         .map(|session| {
-            assemble_enriched_session(session, &related_data, includes, &views, &display_titles)
+            assemble_enriched_session(
+                session,
+                &related_data,
+                includes,
+                &views,
+                &display_titles,
+                &move_requests,
+            )
         })
         .collect())
 }
@@ -1873,6 +1903,7 @@ fn assemble_enriched_session(
     includes: IncludeOptions,
     views: &HashMap<Id, DateTimeWithTimeZone>,
     display_titles: &HashMap<Id, Option<String>>,
+    move_requests: &HashMap<Id, coaching_session_move_requests::Model>,
 ) -> EnrichedSession {
     let relationship = related
         .relationships
@@ -1902,6 +1933,8 @@ fn assemble_enriched_session(
 
     let display_title = display_titles.get(&session.id).cloned().flatten();
 
+    let move_request = move_requests.get(&session.id).cloned();
+
     let topics = if includes.topics {
         Some(related.topics.get(&session.id).cloned().unwrap_or_default())
     } else {
@@ -1930,6 +1963,7 @@ fn assemble_enriched_session(
         agreement,
         viewer_last_viewed_at,
         display_title,
+        move_request,
         topics,
         series,
     }
@@ -2961,6 +2995,79 @@ mod tests {
         ])
     }
 
+    /// `db` with no display-title sources (topics, goals) and no move requests queued, the
+    /// reads that close every list enrichment.
+    fn with_no_enrichment(db: MockDatabase) -> MockDatabase {
+        db.append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
+            .append_query_results(vec![Vec::<goals::Model>::new()])
+            .append_query_results(vec![Vec::<coaching_session_move_requests::Model>::new()])
+    }
+
+    /// The list read loads move requests in one statement however many sessions it lists, and
+    /// puts each on its own session.
+    #[tokio::test]
+    async fn move_requests_load_in_one_statement_for_any_number_of_sessions() -> Result<(), Error> {
+        let now = chrono::Utc::now();
+        let viewer_id = Id::new_v4();
+        let session = || series_session(None, (now + chrono::TimeDelta::days(3)).naive_utc());
+
+        for count in [1, 3] {
+            let sessions: Vec<Model> = std::iter::repeat_with(session).take(count).collect();
+            let pending = coaching_session_move_requests::Model {
+                id: Id::new_v4(),
+                coaching_session_id: sessions[0].id,
+                requester_id: viewer_id,
+                requested_start: sessions[0].date + chrono::TimeDelta::hours(2),
+                session_start_at_request: sessions[0].date,
+                note: None,
+                status: coaching_session_move_requests::Status::Pending,
+                answered_by_user_id: None,
+                answered_at: None,
+                answer_note: None,
+                requester_seen_at: None,
+                created_at: now.into(),
+                updated_at: now.into(),
+            };
+            let db = MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![sessions.clone()])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
+                .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
+                .append_query_results(vec![Vec::<goals::Model>::new()])
+                .append_query_results(vec![vec![pending.clone()]])
+                .into_connection();
+
+            let results = find_by_user_with_includes(
+                &db,
+                &viewer(viewer_id),
+                SessionQueryOptions::default(),
+                IncludeOptions::default(),
+            )
+            .await?;
+
+            let shown: Vec<Option<Id>> = results
+                .iter()
+                .map(|result| result.move_request.as_ref().map(|request| request.id))
+                .collect();
+            let expected: Vec<Option<Id>> = std::iter::once(Some(pending.id))
+                .chain(std::iter::repeat_n(None, count - 1))
+                .collect();
+            assert_eq!(shown, expected, "{count} sessions");
+            let reads = db
+                .into_transaction_log()
+                .iter()
+                .flat_map(|txn| txn.statements().to_vec())
+                .filter(|statement| {
+                    statement
+                        .sql
+                        .contains(r#"FROM "refactor_platform"."coaching_session_move_requests""#)
+                })
+                .count();
+            assert_eq!(reads, 1, "{count} sessions");
+        }
+
+        Ok(())
+    }
+
     #[tokio::test]
     async fn m5_05_included_relationships_carry_membership_in_one_statement() -> Result<(), Error> {
         let now = chrono::Utc::now();
@@ -3072,12 +3179,14 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![
+                    vec![],
+                ]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3137,12 +3246,12 @@ mod tests {
         };
 
         // Populated case: a marker row maps to the session.
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results(vec![vec![view.clone()]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results(vec![vec![view.clone()]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3156,12 +3265,12 @@ mod tests {
         assert_eq!(results[0].viewer_last_viewed_at, Some(viewed_at));
 
         // Empty case: no marker row leaves the field None.
-        let db_empty = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db_empty = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results_empty = find_by_user_with_includes(
             &db_empty,
@@ -3204,12 +3313,12 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3255,12 +3364,14 @@ mod tests {
             meeting_url_created_by_user_id: None,
         };
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<entity::coaching_session_views::Model, Vec<_>, _>(vec![
+                    vec![],
+                ]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3525,8 +3636,15 @@ mod tests {
 
         let views = HashMap::new();
         let display_titles = HashMap::new();
-        let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles);
+        let move_requests = HashMap::new();
+        let enriched = assemble_enriched_session(
+            session,
+            &related,
+            includes,
+            &views,
+            &display_titles,
+            &move_requests,
+        );
 
         // Must be Some(empty vec), not None — otherwise the frontend
         // can't distinguish "no goals" from "data not loaded yet".
@@ -3560,8 +3678,15 @@ mod tests {
 
         let views = HashMap::new();
         let display_titles = HashMap::new();
-        let enriched =
-            assemble_enriched_session(session, &related, includes, &views, &display_titles);
+        let move_requests = HashMap::new();
+        let enriched = assemble_enriched_session(
+            session,
+            &related,
+            includes,
+            &views,
+            &display_titles,
+            &move_requests,
+        );
 
         assert!(enriched.goals.is_none());
     }
@@ -3811,19 +3936,19 @@ mod tests {
         let second = series_session(Some(series_id), d2);
         let one_off = series_session(None, d1);
 
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![first.clone(), second.clone(), one_off.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![vec![std::collections::BTreeMap::from([
-                (
-                    "coaching_session_series_id".to_string(),
-                    Value::from(series_id),
-                ),
-                ("last_session_date".to_string(), Value::from(last)),
-            ])]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![first.clone(), second.clone(), one_off.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
+                .append_query_results(vec![vec![std::collections::BTreeMap::from([
+                    (
+                        "coaching_session_series_id".to_string(),
+                        Value::from(series_id),
+                    ),
+                    ("last_session_date".to_string(), Value::from(last)),
+                ])]]),
+        )
+        .into_connection();
 
         let includes = IncludeOptions {
             series: true,
@@ -3847,8 +3972,9 @@ mod tests {
             assert_eq!(series.last_session_date, last);
         }
         assert!(results[2].series.is_none());
-        // Exactly one series query: sessions, views, series, then display-title topics and goals.
-        assert_eq!(db.into_transaction_log().len(), 5);
+        // Exactly one series query: sessions, views, series, display-title topics and goals,
+        // then move requests.
+        assert_eq!(db.into_transaction_log().len(), 6);
 
         Ok(())
     }
@@ -3859,12 +3985,12 @@ mod tests {
         let session = series_session(Some(series_id), naive("2026-11-02 15:00:00"));
 
         // No series result is queued: a series query would consume the topics result and fail.
-        let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![session.clone()]])
-            .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]])
-            .append_query_results(vec![Vec::<coaching_session_topics::Model>::new()])
-            .append_query_results(vec![Vec::<goals::Model>::new()])
-            .into_connection();
+        let db = with_no_enrichment(
+            MockDatabase::new(DatabaseBackend::Postgres)
+                .append_query_results(vec![vec![session.clone()]])
+                .append_query_results::<coaching_session_views::Model, Vec<_>, _>(vec![vec![]]),
+        )
+        .into_connection();
 
         let results = find_by_user_with_includes(
             &db,
@@ -3875,7 +4001,7 @@ mod tests {
         .await?;
 
         assert!(results.iter().all(|r| r.series.is_none()));
-        assert_eq!(db.into_transaction_log().len(), 4);
+        assert_eq!(db.into_transaction_log().len(), 5);
 
         Ok(())
     }
@@ -3897,6 +4023,7 @@ mod tests {
                 session,
                 &related,
                 includes,
+                &HashMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),
             ))

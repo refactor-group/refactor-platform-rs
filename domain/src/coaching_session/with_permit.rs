@@ -8,7 +8,7 @@ use entity_api::mutate;
 use sea_orm::DatabaseConnection;
 use service::config::Config;
 
-use super::publish_sessions_changed;
+use super::publish_session_changed;
 use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
@@ -37,7 +37,7 @@ pub async fn create(
         requested_duration,
     )
     .await?;
-    publish_session_changed(db, event_publisher, permit, &session).await;
+    publish_session_changed(db, event_publisher, permit.relationship(), &session).await;
     Ok(session)
 }
 
@@ -52,7 +52,7 @@ pub async fn update(
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     let updated = super::update(db, session.id, permit.user_id(), params).await?;
-    publish_session_changed(db, event_publisher, permit, &updated).await;
+    publish_session_changed(db, event_publisher, permit.relationship(), &updated).await;
     Ok(updated)
 }
 
@@ -76,7 +76,7 @@ pub async fn delete(
         permit.user_id(),
     )
     .await?;
-    publish_session_changed(db, event_publisher, permit, session).await;
+    publish_session_changed(db, event_publisher, permit.relationship(), session).await;
     Ok(())
 }
 
@@ -89,21 +89,4 @@ pub async fn resend_invite(
 ) -> Result<(), Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
     super::resend_invite(db, config, session.id).await
-}
-
-/// Tells the participants that `session`, and the series it belongs to, changed.
-async fn publish_session_changed(
-    db: &DatabaseConnection,
-    event_publisher: &EventPublisher,
-    permit: &SchedulingPermit,
-    session: &Model,
-) {
-    publish_sessions_changed(
-        db,
-        event_publisher,
-        permit.relationship(),
-        vec![session.id],
-        session.coaching_session_series_id.into_iter().collect(),
-    )
-    .await;
 }

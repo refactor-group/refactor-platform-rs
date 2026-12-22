@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Value};
+use sea_orm::{DatabaseBackend, MockDatabase, Value};
 
 use super::*;
 use crate::test_utils::config::composing_with;
-use crate::test_utils::mock::both_participants_are_members;
+use crate::test_utils::mock::{both_participants_are_members, exec_ok};
 use crate::{coaching_relationships, coaching_sessions, organizations, users, Id};
 use entity::coaching_session_reminders;
 
@@ -64,6 +64,7 @@ fn user(first_name: &str) -> users::Model {
         created_at: Utc::now().into(),
         updated_at: Utc::now().into(),
         default_coaching_session_duration_minutes: 60,
+        reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
         working_hours_start: crate::working_hours::default_start(),
         working_hours_end: crate::working_hours::default_end(),
     }
@@ -79,13 +80,6 @@ fn organization(id: Id) -> organizations::Model {
         archived_by: None,
         created_at: Utc::now().into(),
         updated_at: Utc::now().into(),
-    }
-}
-
-fn exec_ok() -> MockExecResult {
-    MockExecResult {
-        last_insert_id: 0,
-        rows_affected: 1,
     }
 }
 

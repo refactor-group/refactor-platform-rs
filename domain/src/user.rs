@@ -105,6 +105,7 @@ pub async fn update(
         &update_map,
         "default_coaching_session_duration_minutes",
     )?;
+    user::validate_reschedule_notice_in_update_map(&update_map)?;
 
     let existing_user = find_by_id(db, user_id).await?;
     user::validate_working_hours_in_update_map(&update_map, &existing_user)?;

@@ -16,6 +16,7 @@ pub mod coaches;
 pub mod coaching_relationship_kind;
 pub mod coaching_relationships;
 pub mod coaching_session_images;
+pub mod coaching_session_move_requests;
 pub mod coaching_session_notices;
 pub mod coaching_session_pending_invites;
 pub mod coaching_session_pending_reschedules;
@@ -65,3 +66,8 @@ pub mod working_hours;
 /// A type alias that represents any Entity's internal id field data type.
 /// Aliased so that it's easy to change the underlying type if necessary.
 pub type Id = Uuid;
+
+/// A secret as Debug shows it: whether one is set, never its value.
+pub(crate) fn redacted(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "[redacted]")
+}

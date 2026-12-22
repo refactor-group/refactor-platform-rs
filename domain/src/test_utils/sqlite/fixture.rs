@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_relationship_kind::Kind;
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
@@ -20,15 +20,16 @@ use entity::transcript_suggestion_target::Target;
 use entity::transcription::TranscriptionStatus;
 use entity::{
     actions, actions_users, coaching_relationships, coaching_session_images,
-    coaching_session_series, coaching_sessions, coaching_sessions_goals, goals, meeting_recording,
-    oauth_connections, organizations, transcript_analysis, transcript_participant,
-    transcript_segment, transcript_suggestion, transcription, user_role_changes, user_roles, users,
-    Id,
+    coaching_session_move_requests, coaching_session_series, coaching_sessions,
+    coaching_sessions_goals, goals, meeting_recording, oauth_connections, organizations,
+    transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
+    transcription, user_role_changes, user_roles, users, Id,
 };
 use entity_api::user::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 use crate::action::ActionWithAssignees;
+use crate::coaching_session::SessionDate;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
@@ -165,7 +166,7 @@ pub async fn seed_fixture(db: &DatabaseConnection) -> Fixture {
     let r2 = seed_relationship(db, o1, id(Caller::OtherCoach), id(Caller::Coachee)).await;
     let r3 = seed_relationship(db, o1, id(Caller::Coach), id(Caller::Removed)).await;
 
-    let soon = whole_seconds(Utc::now() + TimeDelta::days(3));
+    let soon = on_the_minute(Utc::now() + TimeDelta::days(3));
     let s1 = seed_session(db, r1, None, soon).await;
     let s2 = seed_session(db, r2, None, soon).await;
     let s3 = seed_session(db, r3, None, soon).await;
@@ -250,19 +251,19 @@ pub async fn seed_content_free_session(db: &DatabaseConnection, relationship_id:
         db,
         relationship_id,
         None,
-        whole_seconds(Utc::now() + TimeDelta::days(4)),
+        on_the_minute(Utc::now() + TimeDelta::days(4)),
     )
     .await
 }
 
-/// A session of `relationship_id` starting `after` from now, with no actions or agreements.
-/// Seed it per test so list rows never see it.
+/// A session of `relationship_id` starting `after` from now, on the minute as every stored
+/// start is, with no actions or agreements. Seed it per test so list rows never see it.
 pub async fn seed_session_starting_in(
     db: &DatabaseConnection,
     relationship_id: Id,
     after: TimeDelta,
 ) -> Id {
-    seed_session(db, relationship_id, None, whole_seconds(Utc::now() + after)).await
+    seed_session(db, relationship_id, None, on_the_minute(Utc::now() + after)).await
 }
 
 /// A session of `relationship_id` as a series creates or reschedules it: never opened, so it
@@ -372,6 +373,43 @@ pub async fn make_colleagues(db: &DatabaseConnection, relationship: Id) {
     .update(db)
     .await
     .expect("the relationship becomes a colleague one");
+}
+
+/// Records `requester_id`'s pending request to move session `session_id` to `requested_start`,
+/// with no checks on who asks or when.
+pub async fn request_move(
+    db: &DatabaseConnection,
+    session_id: Id,
+    requester_id: Id,
+    requested_start: NaiveDateTime,
+    note: Option<String>,
+) -> Result<coaching_session_move_requests::Model, entity_api::error::Error> {
+    let session = coaching_sessions::Entity::find_by_id(session_id)
+        .one(db)
+        .await
+        .expect("the session reads")
+        .expect("the session exists");
+    entity_api::coaching_session_move_request::create(
+        db,
+        &session,
+        requester_id,
+        requested_start,
+        note,
+    )
+    .await
+}
+
+/// Makes move request `request_id` ask for `start`, which a request can't be made for once
+/// that has passed.
+pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+    coaching_session_move_requests::ActiveModel {
+        id: Set(request_id),
+        requested_start: Set(start),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the requested start is set");
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.
@@ -502,8 +540,11 @@ pub async fn password_hash() -> String {
     .clone()
 }
 
-fn whole_seconds(at: chrono::DateTime<Utc>) -> NaiveDateTime {
-    at.naive_utc().with_nanosecond(0).expect("whole seconds")
+/// `at` as a stored session start: on the minute.
+pub fn on_the_minute(at: chrono::DateTime<Utc>) -> NaiveDateTime {
+    SessionDate::new(at.naive_utc())
+        .expect("on the minute")
+        .into_inner()
 }
 
 async fn seed_person(db: &DatabaseConnection, caller: Caller) -> Id {
@@ -579,7 +620,7 @@ pub async fn seed_session(
 
 /// A weekly series of two sessions, starting next week.
 async fn seed_series(db: &DatabaseConnection, relationship_id: Id, creator: Id) -> (Id, [Id; 2]) {
-    let start = whole_seconds(Utc::now() + TimeDelta::weeks(1));
+    let start = on_the_minute(Utc::now() + TimeDelta::weeks(1));
     let now = Utc::now();
     let series_id = Id::new_v4();
     coaching_session_series::ActiveModel {

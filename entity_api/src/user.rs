@@ -5,7 +5,7 @@ use axum_login::{AuthnBackend, UserId};
 use chrono::{NaiveTime, Utc};
 use chrono_tz::Tz;
 
-use entity::users::{ActiveModel, Column, Entity, Model};
+use entity::users::{check_reschedule_notice_hours, ActiveModel, Column, Entity, Model};
 use entity::working_hours::{self, Field, Invalid};
 use entity::{roles, user_roles, Id};
 use log::*;
@@ -14,7 +14,7 @@ use sea_orm::{
     entity::prelude::*,
     sea_query::{Expr, Func},
     Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, ExprTrait,
-    IntoActiveModel, QuerySelect, RuntimeErr, Set, SqlErr, TransactionTrait,
+    IntoActiveModel, RuntimeErr, Set, SqlErr, TransactionTrait,
 };
 use serde::Deserialize;
 use std::num::NonZero;
@@ -207,14 +207,7 @@ pub async fn find_by_id_without_roles(db: &impl ConnectionTrait, id: Id) -> Resu
 ///
 /// Callers must run inside a transaction for the lock to outlive this call.
 pub async fn find_by_id_for_update(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id)
-        .lock_exclusive()
-        .one(db)
-        .await?
-        .ok_or(Error {
-            source: None,
-            error_kind: EntityApiErrorKind::RecordNotFound,
-        })
+    crate::query::find_by_id_for_update::<Entity>(db, id).await
 }
 
 pub async fn find_by_organization(
@@ -333,6 +326,13 @@ pub fn validate_working_hours_in_update_map(
         end.unwrap_or(existing.working_hours_end),
     )
     .map_err(Error::from)
+}
+
+/// Refuses an update-map `reschedule_notice_hours` outside the notice a coach may ask for.
+pub fn validate_reschedule_notice_in_update_map(update_map: &UpdateMap) -> Result<(), Error> {
+    update_map
+        .check_small_int("reschedule_notice_hours", check_reschedule_notice_hours)
+        .map(|_| ())
 }
 
 /// The update map's time for `field`; any non-time value is rejected.
@@ -524,7 +524,7 @@ mod test {
             db.into_transaction_log(),
             [Transaction::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" WHERE "users"."email" = $1 ORDER BY "users"."id" ASC"#,
+                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."reschedule_notice_hours" AS "A_reschedule_notice_hours", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" WHERE "users"."email" = $1 ORDER BY "users"."id" ASC"#,
                 [user_email.into()]
             )]
         );
@@ -543,7 +543,7 @@ mod test {
             db.into_transaction_log(),
             [Transaction::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" WHERE "users"."id" = $1 ORDER BY "users"."id" ASC"#,
+                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."reschedule_notice_hours" AS "A_reschedule_notice_hours", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" WHERE "users"."id" = $1 ORDER BY "users"."id" ASC"#,
                 [user_id.into()]
             )]
         );
@@ -562,7 +562,7 @@ mod test {
             db.into_transaction_log(),
             [Transaction::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" ORDER BY "users"."id" ASC"#,
+                r#"SELECT "users"."id" AS "A_id", "users"."email" AS "A_email", "users"."first_name" AS "A_first_name", "users"."last_name" AS "A_last_name", "users"."display_name" AS "A_display_name", "users"."password" AS "A_password", "users"."github_username" AS "A_github_username", "users"."github_profile_url" AS "A_github_profile_url", "users"."timezone" AS "A_timezone", "users"."default_coaching_session_duration_minutes" AS "A_default_coaching_session_duration_minutes", "users"."reschedule_notice_hours" AS "A_reschedule_notice_hours", "users"."working_hours_start" AS "A_working_hours_start", "users"."working_hours_end" AS "A_working_hours_end", "users"."created_at" AS "A_created_at", "users"."updated_at" AS "A_updated_at", "user_roles"."id" AS "B_id", CAST("user_roles"."role" AS "text") AS "B_role", "user_roles"."organization_id" AS "B_organization_id", "user_roles"."user_id" AS "B_user_id", "user_roles"."created_at" AS "B_created_at", "user_roles"."updated_at" AS "B_updated_at" FROM "refactor_platform"."users" LEFT JOIN "refactor_platform"."user_roles" ON "users"."id" = "user_roles"."user_id" ORDER BY "users"."id" ASC"#,
                 []
             )]
         );
@@ -589,6 +589,7 @@ mod test {
             github_profile_url: None,
             timezone: "UTC".to_string(),
             default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+            reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
             working_hours_start: crate::working_hours::default_start(),
             working_hours_end: crate::working_hours::default_end(),
             created_at: now.into(),
@@ -655,6 +656,7 @@ mod test {
             github_profile_url: None,
             timezone: "UTC".to_string(),
             default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+            reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
             working_hours_start: crate::working_hours::default_start(),
             working_hours_end: crate::working_hours::default_end(),
             created_at: now.into(),
@@ -729,6 +731,7 @@ mod test {
             github_profile_url: None,
             timezone: "UTC".to_string(),
             default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+            reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
             working_hours_start: crate::working_hours::default_start(),
             working_hours_end: crate::working_hours::default_end(),
             created_at: now.into(),
@@ -912,6 +915,7 @@ mod test {
             github_profile_url: None,
             timezone: "UTC".to_string(),
             default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+            reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
             working_hours_start: crate::working_hours::default_start(),
             working_hours_end: crate::working_hours::default_end(),
             created_at: now.into(),

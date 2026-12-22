@@ -74,6 +74,7 @@ async fn m4_05_an_included_relationship_marks_a_removed_coachee() {
             .append_query_results([vec![w.coach.clone(), w.coachee.clone()]])
             .append_query_results([Vec::<users::Model>::new()])
             .append_query_results([Vec::<users::Model>::new()])
+            .append_query_results([Vec::<users::Model>::new()])
             .into_connection(),
     );
     let uri = format!(

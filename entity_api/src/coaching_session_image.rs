@@ -1,4 +1,4 @@
-use super::error::{EntityApiErrorKind, Error};
+use super::error::{only_updated, EntityApiErrorKind, Error};
 use entity::coaching_session_images::{ActiveModel, Column, Entity, Model};
 use entity::Id;
 use sea_orm::sea_query::{Expr, Func};
@@ -56,14 +56,6 @@ pub async fn create(
 /// Returns `EntityApiErrorKind::RecordNotFound` when no image has that id.
 pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
     Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
-}
-
-/// Reads back the single row an update returned, or reports it missing.
-fn only_updated(rows: Vec<Model>) -> Result<Model, Error> {
-    rows.into_iter().next().ok_or(Error {
         source: None,
         error_kind: EntityApiErrorKind::RecordNotFound,
     })

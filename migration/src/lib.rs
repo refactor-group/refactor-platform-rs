@@ -85,6 +85,8 @@ mod m20261209_000000_create_action_reviews;
 mod m20261216_000000_add_end_reason_to_meeting_recordings;
 mod m20261218_000000_create_user_activity;
 mod m20261219_000000_create_action_due_reminders;
+mod m20261221_000000_store_session_starts_on_the_minute;
+mod m20261222_000000_create_coaching_session_move_requests;
 
 pub struct Migrator;
 
@@ -179,6 +181,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000000_add_end_reason_to_meeting_recordings::Migration),
             Box::new(m20261218_000000_create_user_activity::Migration),
             Box::new(m20261219_000000_create_action_due_reminders::Migration),
+            Box::new(m20261221_000000_store_session_starts_on_the_minute::Migration),
+            Box::new(m20261222_000000_create_coaching_session_move_requests::Migration),
         ]
     }
 }

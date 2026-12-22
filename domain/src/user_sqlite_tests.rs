@@ -123,6 +123,50 @@ async fn a_start_after_the_stored_end_writes_nothing() {
     .await;
 }
 
+/// An update setting only `reschedule_notice_hours`.
+fn notice_hours(hours: i16) -> sqlite::Params {
+    sqlite::set("reschedule_notice_hours", Value::SmallInt(Some(hours)))
+}
+
+#[tokio::test]
+async fn reschedule_notice_stays_within_0_and_720_hours() {
+    within_time_limit(async {
+        let db = sqlite::database().await;
+        let user_id = seed_user(&db).await;
+        let stored = || async {
+            users::Entity::find_by_id(user_id)
+                .one(&db)
+                .await
+                .expect("the user is read")
+                .expect("the user exists")
+                .reschedule_notice_hours
+        };
+        let before = stored().await;
+
+        for hours in [-1, 721] {
+            let err = update(&db, user_id, notice_hours(hours))
+                .await
+                .expect_err("an out-of-range notice is refused");
+            assert_eq!(
+                err.error_kind,
+                DomainErrorKind::Validation(format!(
+                    "value must be between 0 and 720 (got {hours})"
+                ))
+            );
+            assert_eq!(stored().await, before);
+        }
+
+        for hours in [0, 720] {
+            let updated = update(&db, user_id, notice_hours(hours)).await?;
+            assert_eq!(updated.reschedule_notice_hours, hours);
+            assert_eq!(stored().await, hours);
+        }
+        Ok::<(), Error>(())
+    })
+    .await
+    .expect("the in-range notices are set");
+}
+
 /// Enough to compose an email, and a provider to send it.
 fn sending() -> Config {
     composing_with(&["--resend-api-key=test-key"])
@@ -175,6 +219,7 @@ fn invitee() -> users::Model {
         github_profile_url: None,
         timezone: "UTC".to_string(),
         default_coaching_session_duration_minutes: crate::duration::Duration::default_minutes(),
+        reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
         working_hours_start: crate::working_hours::default_start(),
         working_hours_end: crate::working_hours::default_end(),
         created_at: now.into(),

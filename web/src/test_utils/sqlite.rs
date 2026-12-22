@@ -27,8 +27,8 @@ use domain::gateway::object_storage::{self, ObjectStore};
 use domain::jobs::coaching_session_pending_reschedule::Sweep;
 use domain::jobs::{Context as JobContext, Job};
 use domain::test_utils::sqlite::fixture::{
-    remove_roles, seed_goal, seed_relationship_with_actions, IMG1_BYTES, IMG1_CONTENT_TYPE,
-    PASSWORD,
+    remove_roles, seed_content_free_session, seed_goal, seed_relationship_with_actions, IMG1_BYTES,
+    IMG1_CONTENT_TYPE, PASSWORD,
 };
 use domain::test_utils::sqlite::read_back::{relationship_sessions, take_outbox_addressees};
 use domain::test_utils::sqlite::{
@@ -59,6 +59,9 @@ const JSON: (&str, &str) = ("content-type", "application/json");
 
 /// The key Recall webhooks are signed with.
 const WEBHOOK_KEY: &[u8] = b"access-test-webhook-key";
+
+/// A `from_date`/`to_date` query wide enough to hold every seeded session.
+pub(crate) const DATE_RANGE: &str = "from_date=2000-01-01&to_date=2100-01-01";
 
 /// The matrix's "non-participants" for R1 and S1 data, all members of O1 except OUTSIDER.
 pub(crate) const NON_PARTICIPANTS: [Caller; 5] = [
@@ -317,6 +320,15 @@ pub(crate) fn field_names(value: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Cancels a content-free session of R1 as its coach; returns its id.
+pub(crate) async fn cancelled_session(app: &mut TestApp) -> Id {
+    let id = seed_content_free_session(app.db(), app.fixture.r1).await;
+    let path = format!("/coaching_sessions/{id}");
+    let reply = app.send(Caller::Coach, Method::DELETE, &path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    id
+}
+
 /// Records `activities` straight to the table, as a flush would.
 pub(crate) async fn seed_activity(app: &TestApp, activities: &[Activity]) {
     record(app.db(), activities)
@@ -324,10 +336,10 @@ pub(crate) async fn seed_activity(app: &TestApp, activities: &[Activity]) {
         .expect("the activity is recorded");
 }
 
-/// `days` from now, as the routes take a start.
+/// `days` from now, on the minute, as the routes take a start.
 pub(crate) fn start_in(days: i64) -> String {
     (Utc::now() + TimeDelta::days(days))
-        .format("%Y-%m-%dT%H:%M:%S")
+        .format("%Y-%m-%dT%H:%M:00")
         .to_string()
 }
 

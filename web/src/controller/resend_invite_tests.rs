@@ -82,6 +82,7 @@ impl Fixture {
             github_profile_url: None,
             timezone: "UTC".to_string(),
             default_coaching_session_duration_minutes: 60,
+            reschedule_notice_hours: domain::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
             working_hours_start: domain::working_hours::default_start(),
             working_hours_end: domain::working_hours::default_end(),
             roles: vec![],
