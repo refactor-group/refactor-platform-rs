@@ -4,19 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::body::Body;
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, FixedOffset};
 use domain::test_utils::sqlite::fixture::set_role;
 use domain::test_utils::sqlite::read_back::holds_role;
 use domain::test_utils::sqlite::{at, within_time_limit, Caller};
-use domain::user_activity::{record, Activity};
+use domain::user_activity::Activity;
 use domain::users::Role;
 use domain::Id;
 use serde_json::Value;
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, field_ids, id_at, instant, Reply, TestApp, ALL_BUT_ADMINS,
+    assert_signed_out_refused, assert_unknown_api_version_refused, field_ids, field_names, id_at,
+    seed_activity, time, Reply, TestApp, ALL_BUT_ADMINS,
 };
 
 /// The organization's activity path.
@@ -24,16 +23,9 @@ fn path(organization_id: Id) -> String {
     format!("/organizations/{organization_id}/user_activity")
 }
 
-/// Records `activities` straight to the table, as a flush would.
-async fn seed(app: &TestApp, activities: &[Activity]) {
-    record(app.db(), activities)
-        .await
-        .expect("the activity is recorded");
-}
-
 /// Seeds COACH as seen at 2:00 after a login at 1:00, and COACHEE as seen at 3:00 with no login.
 async fn seed_coach_and_coachee(app: &TestApp) {
-    seed(
+    seed_activity(
         app,
         &[
             Activity::logged_in(app.fixture.user(Caller::Coach), at(1))
@@ -65,12 +57,6 @@ fn entries(reply: &Reply) -> Vec<(Id, &Value)> {
         .iter()
         .map(|entry| (id_at(entry, "user_id"), entry))
         .collect()
-}
-
-/// The instant `entry` holds under `field`, or `None` when it is `null`.
-fn time(entry: &Value, field: &str) -> Option<DateTime<FixedOffset>> {
-    let value = &entry[field];
-    (!value.is_null()).then(|| instant(value))
 }
 
 /// ORG-55
@@ -190,26 +176,9 @@ async fn a_malformed_organization_id_is_a_bad_request() {
 /// A request for an API version the server does not serve is a bad request.
 #[tokio::test]
 async fn an_unknown_api_version_is_a_bad_request() {
-    within_time_limit(async {
-        let mut app = TestApp::new().await;
-        let path = path(app.fixture.o1);
-
-        let reply = app
-            .send_with(
-                Caller::Super,
-                Method::GET,
-                &path,
-                &[("x-version", "9.9.9")],
-                Body::empty(),
-            )
-            .await;
-
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            &reply.bytes[..],
-            b"`x-version` header is not a valid API version"
-        );
-    })
+    within_time_limit(assert_unknown_api_version_refused(Caller::Super, |app| {
+        path(app.fixture.o1)
+    }))
     .await;
 }
 
@@ -229,7 +198,7 @@ async fn a_non_members_activity_is_never_listed() {
                 Activity::logged_in(user_id, at(1)).merge(Activity::seen(user_id, at(2)))
             })
             .collect();
-        seed(&app, &seen).await;
+        seed_activity(&app, &seen).await;
 
         let reply = app
             .send(Caller::Admin, Method::GET, &path(app.fixture.o1), None)
@@ -256,13 +225,7 @@ async fn each_entry_names_only_the_user_and_their_two_times() {
         assert_eq!(reply.status, StatusCode::OK);
         let expected = BTreeSet::from(["last_active_at", "last_login_at", "user_id"]);
         entries(&reply).into_iter().for_each(|(_, entry)| {
-            let fields: BTreeSet<&str> = entry
-                .as_object()
-                .unwrap_or_else(|| panic!("an object, got {entry}"))
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(fields, expected, "{entry}");
+            assert_eq!(field_names(entry), expected, "{entry}");
         });
     })
     .await;

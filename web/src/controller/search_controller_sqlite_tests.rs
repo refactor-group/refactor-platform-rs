@@ -15,7 +15,7 @@ use domain::test_utils::sqlite::{seed_membership, within_time_limit, Caller};
 use domain::Id;
 use serde_json::{json, Value};
 
-use crate::test_utils::sqlite::{assert_signed_out_refused, ids_in, TestApp};
+use crate::test_utils::sqlite::{assert_signed_out_refused, field_names, ids_in, TestApp};
 
 /// Every fixture person's last name, so this finds whoever the caller may see.
 const EVERYONE: &str = "/search?q=access&types=users";
@@ -143,13 +143,7 @@ const ORGANIZATION_KEYS: [&str; 2] = ["name", "slug"];
 /// A hit has the core keys and `own`, and no others: the frontend rejects any other shape.
 fn assert_keys(hit: &Value, own: &[&str]) {
     let expected: BTreeSet<&str> = CORE_KEYS.iter().chain(own).copied().collect();
-    let actual: BTreeSet<&str> = hit
-        .as_object()
-        .expect("a hit is an object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(actual, expected, "{hit}");
+    assert_eq!(field_names(hit), expected, "{hit}");
 }
 
 /// SRCH-13

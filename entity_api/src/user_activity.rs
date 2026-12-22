@@ -14,6 +14,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::error::Error;
+use crate::user_role;
 use crate::{user_roles, users, Id};
 
 /// Most rows one upsert writes, keeping each statement well under the bind-parameter limit.
@@ -87,6 +88,18 @@ pub struct MemberActivity {
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_login_at: Option<DateTimeWithTimeZone>,
     /// Their last signed-in request; null when they have never been seen.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub last_active_at: Option<DateTimeWithTimeZone>,
+}
+
+/// One participant's last activity, as the other participant of a relationship sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = domain::user_activity::ParticipantActivity)]
+pub struct ParticipantActivity {
+    /// The other participant, or the caller themself in a self-coaching relationship.
+    pub user_id: Id,
+    /// Their last signed-in request anywhere on the platform; null when they have never been
+    /// seen or are no longer a member of the relationship's organization.
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_active_at: Option<DateTimeWithTimeZone>,
 }
@@ -202,4 +215,32 @@ pub async fn find_by_organization(
         .into_model::<MemberActivity>()
         .all(db)
         .await?)
+}
+
+/// `user_id`'s last activity; `None` for `last_active_at` when they were never seen or are
+/// not a member of `organization_id`.
+///
+/// # Errors
+///
+/// Returns `EntityApiErrorKind::SystemError`, or `Transient` if a retry can succeed, when the
+/// query fails.
+pub async fn find_by_member(
+    db: &impl ConnectionTrait,
+    user_id: Id,
+    organization_id: Id,
+) -> Result<ParticipantActivity, Error> {
+    let last_active_at = Entity::find_by_id(user_id)
+        .select_only()
+        .column(Column::LastActiveAt)
+        .filter(user_role::is_member(
+            Expr::col(Column::UserId.as_column_ref()),
+            Expr::val(organization_id),
+        ))
+        .into_tuple::<DateTimeWithTimeZone>()
+        .one(db)
+        .await?;
+    Ok(ParticipantActivity {
+        user_id,
+        last_active_at,
+    })
 }

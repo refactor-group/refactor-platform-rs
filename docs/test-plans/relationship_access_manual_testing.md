@@ -188,11 +188,11 @@ How to read the tables:
 | REL-05 | GET /organizations/O1/coaching_relationships | ADMIN | 200, R1 R2 R3 | `domain/src/coaching_relationship.rs:52`, `:61`; `entity_api/src/user.rs:236` | [rows] admin sees every relationship in the org |
 | REL-06 | GET /organizations/O1/coaching_relationships | SUPER | 200, R1 R2 R3 | `web/src/extractors/organization_member_access.rs:81`; `domain/src/coaching_relationship.rs:61` | [rows] |
 | REL-07 | GET /organizations/O1/coaching_relationships | OUTSIDER, REMOVED | 403 | `web/src/extractors/organization_member_access.rs:91` | Not a member of O1 |
-| REL-08 | GET /organizations/O1/coaching_relationships/R1 | COACH, COACHEE | 200, R1 with names: `participants[0].first_name` COACH's, `participants[1].first_name` COACHEE's | `web/src/extractors/coaching_relationship_access.rs:86` | |
-| REL-09 | GET /organizations/O1/coaching_relationships/R1 | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 | `web/src/extractors/coaching_relationship_access.rs:86` | ADMIN and SUPER list R1 (REL-05, REL-06) but cannot read it |
-| REL-10 | GET /organizations/O2/coaching_relationships/R1 | COACH | 404 | `web/src/extractors/coaching_relationship_access.rs:80` | Path org must match the relationship's |
-| REL-11 | GET /organizations/O1/coaching_relationships/R3 | REMOVED | 403 | `web/src/extractors/coaching_relationship_access.rs:86` | Participant, no longer a member |
-| REL-12 | GET /organizations/O1/coaching_relationships/R3 | COACH | 200, R3 | `web/src/extractors/coaching_relationship_access.rs:86` | Coach keeps access after the coachee is removed. [membership] `participants[0]` (COACH) `is_member` true, `participants[1]` (REMOVED) `is_member` false |
+| REL-08 | GET /organizations/O1/coaching_relationships/R1 | COACH, COACHEE | 200, R1 with names: `participants[0].first_name` COACH's, `participants[1].first_name` COACHEE's | `web/src/extractors/coaching_relationship_access.rs:87` | |
+| REL-09 | GET /organizations/O1/coaching_relationships/R1 | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | ADMIN and SUPER list R1 (REL-05, REL-06) but cannot read it |
+| REL-10 | GET /organizations/O2/coaching_relationships/R1 | COACH | 404 | `web/src/extractors/coaching_relationship_access.rs:82` | Path org must match the relationship's |
+| REL-11 | GET /organizations/O1/coaching_relationships/R3 | REMOVED | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | Participant, no longer a member |
+| REL-12 | GET /organizations/O1/coaching_relationships/R3 | COACH | 200, R3 | `web/src/extractors/coaching_relationship_access.rs:87` | Coach keeps access after the coachee is removed. [membership] `participants[0]` (COACH) `is_member` true, `participants[1]` (REMOVED) `is_member` false |
 | REL-13 | GET /users/{COACHEE_ID}/coaching-relationships | COACHEE | 200, R1 R2 | `web/src/extractors/user_self_access.rs:28`; `entity_api/src/coaching_relationship.rs:671` | [rows] self only. `role=coach`: empty; `role=coachee`: R1 R2 |
 | REL-14 | GET /users/{COACHEE_ID}/coaching-relationships | COACH, MEMBER, ADMIN, SUPER | 403 | `web/src/extractors/user_self_access.rs:28` | Self only, no admin bypass |
 | REL-15 | POST /organizations/O1/coaching_relationships `{coach_id: COACH, coachee_id: MEMBER}` | ADMIN, SUPER | 200 (201), new relationship | `web/src/extractors/organization_admin_access.rs:42`; `entity_api/src/coaching_relationship.rs:74` | Same pair again returns the existing row. Both people must be O1 members |
@@ -205,6 +205,16 @@ How to read the tables:
 | REL-22 | GET /users/{SUPER_ID}/coaching-relationships | SUPER, once they also coach OUTSIDER in a new O2 relationship R5 | 200, R5 | `web/src/extractors/user_self_access.rs:28`; `web/src/controller/user/coaching_relationships_controller.rs:53`; `domain/src/search.rs:76`; `entity_api/src/coaching_relationship.rs:425` | [rows] [membership] A SuperAdmin's own list is not held to the organizations they hold a role in. SUPER holds no O2 role |
 | REL-23 | POST /organizations/O1/coaching_relationships `{coach_id: COACH, coachee_id: MEMBER, kind: "colleague"}` | ADMIN | 200 (201); O1's audit trail ends with `relationship_created` by ADMIN, subject the new relationship, `details` its `kind`, `coach_id`, `coachee_id` | `domain/src/coaching_relationship.rs:137` | Audit checks below the `ORG` table |
 | REL-24 | REL-15's create of a colleague pair, then again with the two swapped | ADMIN | both 200 (201), the same relationship; O1's audit trail holds one `relationship_created` | `domain/src/coaching_relationship.rs:133` | A returned relationship is not recorded again |
+| REL-25 | GET /organizations/O1/coaching_relationships/R1/activity; R2 | COACH, COACHEE on R1; COACHEE on R2 | 200; `user_id` the other participant (COACHEE, COACH, OTHER_COACH), `last_active_at` their stored time; `data` has exactly `user_id` and `last_active_at` | `web/src/extractors/coaching_relationship_access.rs:87`; `domain/src/user_activity.rs:70`; `domain/src/user_activity.rs:71` | Never `last_login_at` |
+| REL-26 | GET /organizations/O1/coaching_relationships/R1/activity, R1 made a colleague relationship | COACH, COACHEE | 200; each gets the other's id and time | `entity/src/coaching_relationships.rs:108`; `domain/src/user_activity.rs:70` | Seats, not roles, decide who is "other" |
+| REL-27 | GET /organizations/O1/coaching_relationships/R1/activity, COACHEE never seen | COACH | 200; `user_id` COACHEE, `last_active_at: null` | `entity_api/src/user_activity.rs:235` | No row reads as null |
+| REL-28 | GET /organizations/O1/coaching_relationships/R1/activity | MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | No admin bypass |
+| REL-29 | GET /organizations/O1/coaching_relationships/R3/activity | REMOVED | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | Participant, no longer a member |
+| REL-30 | GET /organizations/O1/coaching_relationships/R3/activity, REMOVED's activity stored | COACH | 200; `user_id` REMOVED, `last_active_at: null` | `entity_api/src/user_activity.rs:235` | [membership] A participant who left the organization is hidden though their row exists |
+| REL-31 | GET /organizations/O2/coaching_relationships/R1/activity; GET /organizations/O1/coaching_relationships/{unknown}/activity | COACH | 404 | `web/src/extractors/coaching_relationship_access.rs:83`, `:75` | As REL-10 |
+| REL-32 | GET /organizations/O1/coaching_relationships/{RS}/activity, RS a new relationship where COACH coaches themself | COACH | 200; `user_id` COACH, `last_active_at` COACH's own | `entity/src/coaching_relationships.rs:108` | Self-coaching returns the caller's own time |
+| REL-33 | GET /organizations/O2/coaching_relationships/{R5}/activity, R5 SUPER coaching OUTSIDER (REL-22) | SUPER | 200; `user_id` OUTSIDER, `last_active_at` OUTSIDER's | `entity/src/coaching_relationships.rs:188`; `domain/src/user_activity.rs:70` | [membership] SUPER holds no O2 role |
+| REL-34 | GET /organizations/not-a-uuid/coaching_relationships/R1/activity | COACH | 404 | `web/src/extractors/coaching_relationship_access.rs:82` | A malformed organization id is not found, not a bad request |
 
 ### 4.2 Sessions (`SES`)
 
@@ -323,13 +333,13 @@ How to read the tables:
 | ACT-04 | GET /organizations/O1/coaching_relationships/actions | MEMBER, ADMIN, SUPER | 200, empty object | `web/src/controller/organization/coaching_relationship/actions_controller.rs:158` | [rows] only the caller's own relationships |
 | ACT-05 | GET /organizations/O1/coaching_relationships/actions | OUTSIDER, REMOVED | 403 | `web/src/extractors/organization_member_access.rs:91` | |
 | ACT-06 | GET /organizations/O1/coaching_relationships/actions?assignee=coach | COACHEE | 403 | `web/src/controller/organization/coaching_relationship/actions_controller.rs:169`, `:45` | Only when the caller coaches no relationship |
-| ACT-07 | GET /organizations/O1/coaching_relationships/R1/actions | COACH | 200, A1 A2 A3 | `web/src/extractors/coaching_relationship_access.rs:86`; `web/src/controller/organization/coaching_relationship/actions_controller.rs:98` | [rows] |
+| ACT-07 | GET /organizations/O1/coaching_relationships/R1/actions | COACH | 200, A1 A2 A3 | `web/src/extractors/coaching_relationship_access.rs:87`; `web/src/controller/organization/coaching_relationship/actions_controller.rs:98` | [rows] |
 | ACT-08 | GET /organizations/O1/coaching_relationships/R1/actions | COACHEE | 200, A2 A3; not A1 | `web/src/controller/organization/coaching_relationship/actions_controller.rs:98`; `entity_api/src/action.rs:578` | [rows] |
 | ACT-09 | GET /organizations/O1/coaching_relationships/R1/actions?assignee=coach | COACHEE | 403 | `web/src/controller/organization/coaching_relationship/actions_controller.rs:100` | `assignee=coachee` or own id: 200, A2 |
-| ACT-10 | GET /organizations/O1/coaching_relationships/R1/actions | MEMBER, OTHER_COACH, ADMIN, SUPER | 403 | `web/src/extractors/coaching_relationship_access.rs:86` | |
+| ACT-10 | GET /organizations/O1/coaching_relationships/R1/actions | MEMBER, OTHER_COACH, ADMIN, SUPER | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | |
 | ACT-11 | GET /organizations/O1/coaching_relationships/R1/actions | OUTSIDER | 403 | `web/src/extractors/organization_member_access.rs:91` | Member check runs first |
 | ACT-12 | GET /organizations/O1/coaching_relationships/R3/actions | REMOVED | 403 | `web/src/extractors/organization_member_access.rs:91` | |
-| ACT-13 | GET /organizations/O1/coaching_relationships/R3/actions | COACH | 200, A6 A7 | `web/src/extractors/coaching_relationship_access.rs:86` | [rows] |
+| ACT-13 | GET /organizations/O1/coaching_relationships/R3/actions | COACH | 200, A6 A7 | `web/src/extractors/coaching_relationship_access.rs:87` | [rows] |
 | ACT-14 | GET /actions?coaching_session_id=S1 | COACH | 200, A1 A2 A3 | `web/src/extractors/coaching_session_access.rs:193` | [rows] |
 | ACT-15 | GET /actions?coaching_session_id=S1 | COACHEE | 200, A1 A2 A3 | `web/src/extractors/coaching_session_access.rs:193`; `web/src/controller/action_controller.rs:279` | [rows] no assignee narrowing here |
 | ACT-16 | GET /actions?coaching_session_id=S1 | non-participants | 403 | `web/src/extractors/coaching_session_access.rs:193` | |
@@ -397,9 +407,9 @@ How to read the tables:
 | GOAL-16 | GET /coaching_sessions/goals?coaching_relationship_id=R1 | non-participants | 403 | `web/src/extractors/coaching_session_goal_access.rs:45` | |
 | GOAL-17 | GET /coaching_sessions/goals?coaching_session_ids=S1,S2 | COACH | 403 | `web/src/extractors/coaching_session_goal_access.rs:47` | [tightened] Every id is authorized; S2 is in R2. `S1` alone: 200, S1 [G1] |
 | GOAL-18 | GET /coaching_sessions/goals?coaching_session_ids=S1 | non-participants | 403 | `web/src/extractors/coaching_session_goal_access.rs:76` | |
-| GOAL-19 | GET /organizations/O1/coaching_relationships/R1/goal_progress | COACH, COACHEE | 200, progress for G1 | `web/src/extractors/coaching_relationship_access.rs:86` | [rows] `assignee=coach`/`coachee`/participant id allowed |
+| GOAL-19 | GET /organizations/O1/coaching_relationships/R1/goal_progress | COACH, COACHEE | 200, progress for G1 | `web/src/extractors/coaching_relationship_access.rs:87` | [rows] `assignee=coach`/`coachee`/participant id allowed |
 | GOAL-20 | GET /organizations/O1/coaching_relationships/R1/goal_progress?assignee={MEMBER_ID} | COACH | 400 | `web/src/controller/organization/coaching_relationship_controller.rs:214` | Non-participant id rejected |
-| GOAL-21 | GET /organizations/O1/coaching_relationships/R1/goal_progress | non-participants | 403 | `web/src/extractors/coaching_relationship_access.rs:86` | No separate member extractor on this route |
+| GOAL-21 | GET /organizations/O1/coaching_relationships/R1/goal_progress | non-participants | 403 | `web/src/extractors/coaching_relationship_access.rs:87` | No separate member extractor on this route |
 | GOAL-22 | GET /users/{COACH_ID}/goals | COACH | 200, G1 | `web/src/extractors/user_self_access.rs:28` | [rows] goals the user created |
 | GOAL-23 | GET /users/{COACHEE_ID}/goals | COACHEE | 200, empty list | `web/src/extractors/user_self_access.rs:28` | [rows] COACHEE created no goal |
 | GOAL-24 | GET /users/{COACHEE_ID}/goals | COACH, MEMBER, ADMIN, SUPER | 403 | `web/src/extractors/user_self_access.rs:28` | Self only |
@@ -865,6 +875,16 @@ a frozen `domain` test, or by hand with the reason.
 | REL-20 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::an_admin_of_another_org_cannot_create_a_relationship` |
 | REL-21 | `web/src/controller/organization/coaching_relationship_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_relationships` |
 | REL-22 | `web/src/controller/user/coaching_relationships_controller_sqlite_tests.rs::a_super_admin_lists_their_own_relationship_in_an_org_they_hold_no_role_in` |
+| REL-25 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::participants_read_the_other_participants_activity` |
+| REL-26 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::colleagues_read_each_others_activity` |
+| REL-27 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_participant_never_seen_reads_as_null` |
+| REL-28 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::non_participants_cannot_read_a_relationships_activity` |
+| REL-29 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_removed_participant_cannot_read_the_activity` |
+| REL-30 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_removed_participant_reads_as_null` |
+| REL-31 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_relationship_not_at_the_path_is_not_found` |
+| REL-32 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_self_coach_reads_their_own_activity` |
+| REL-33 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_super_admin_participant_reads_the_other_participant` |
+| REL-34 | `web/src/controller/organization/coaching_relationship/activity_controller_sqlite_tests.rs::a_malformed_organization_id_is_not_found` |
 | SES-01 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::participants_list_the_relationships_sessions` |
 | SES-02 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::non_participants_cannot_list_the_relationships_sessions` |
 | SES-03 | `web/src/controller/coaching_session_controller_sqlite_tests.rs::a_removed_coachee_cannot_list_their_relationships_sessions` |

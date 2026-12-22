@@ -21,7 +21,6 @@ use super::{
 use crate::action::{self, ActionForViewer, ActionWithAssignees};
 use crate::agreement;
 use crate::coaching_relationship::{self, ensure_assignees_are_members};
-use crate::coaching_relationship_kind::Seat;
 use crate::coaching_session::unless_cancelled_in;
 use crate::emails::AssignmentNotice;
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
@@ -256,10 +255,7 @@ pub struct Scan {
 pub fn reviewer_of(user_id: Id, relationship: &coaching_relationships::Model) -> Option<Reviewer> {
     relationship.seat(user_id).map(|seat| Reviewer {
         user_id,
-        other_id: match seat {
-            Seat::CoachId => relationship.coachee_id,
-            Seat::CoacheeId => relationship.coach_id,
-        },
+        other_id: relationship.participant(seat.other()),
         sees_all_actions: relationship.kind.rules().sees_all_actions(seat),
     })
 }

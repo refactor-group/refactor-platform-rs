@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use meeting_ai::types::transcription::Participant;
 
-use crate::coaching_relationship_kind::{Kind, Seat};
+use crate::coaching_relationship_kind::Kind;
 use crate::coaching_relationships;
 use crate::gateway::google_meet;
 use crate::transcript_participant::MatchSource;
@@ -55,13 +55,9 @@ pub(crate) fn anchor_and_other(
         .kind
         .rules()
         .attribution_anchor(link_maker.and_then(|id| relationship.seat(id)))?;
-    let other = match anchor {
-        Seat::CoachId => Seat::CoacheeId,
-        Seat::CoacheeId => Seat::CoachId,
-    };
     Some((
         relationship.participant(anchor),
-        relationship.participant(other),
+        relationship.participant(anchor.other()),
     ))
 }
 
