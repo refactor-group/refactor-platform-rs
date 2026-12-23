@@ -417,17 +417,33 @@ pub async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::M
     .expect("the change is pending");
 }
 
-/// Makes move request `request_id` ask for `start`, which a request can't be made for once
-/// that has passed.
-pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+/// Writes `changes` to move request `request_id`, with no checks.
+pub async fn change_move_request(
+    db: &DatabaseConnection,
+    request_id: Id,
+    changes: coaching_session_move_requests::ActiveModel,
+) {
     coaching_session_move_requests::ActiveModel {
         id: Set(request_id),
-        requested_start: Set(start),
-        ..Default::default()
+        ..changes
     }
     .update(db)
     .await
-    .expect("the requested start is set");
+    .expect("the request changes");
+}
+
+/// Makes move request `request_id` ask for `start`, which a request can't be made for once
+/// that has passed.
+pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+    change_move_request(
+        db,
+        request_id,
+        coaching_session_move_requests::ActiveModel {
+            requested_start: Set(start),
+            ..Default::default()
+        },
+    )
+    .await;
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.

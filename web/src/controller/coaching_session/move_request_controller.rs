@@ -23,7 +23,8 @@ use service::config::ApiVersion;
 /// A participant whose seat can't schedule the session, the coachee of a coaching
 /// relationship, asks the coach to move it to `requested_start`, keeping its length. A pending
 /// request of theirs on the session is replaced, becoming `withdrawn`. Both participants are
-/// told through their event streams.
+/// told through their event streams. The coach is emailed if the request is still pending
+/// after a short wait.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/move_requests",
@@ -151,8 +152,8 @@ pub async fn accept(
 /// POST decline a move request
 ///
 /// The session stays where it is. The body is optional: a `note` tells the requester why, and
-/// is returned as `answer_note`. The requester sees the decline on the session until they mark
-/// it seen.
+/// is returned as `answer_note`. The requester is emailed the decline, with any note, and sees
+/// it on the session until they mark it seen.
 #[utoipa::path(
     post,
     path = "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/decline",

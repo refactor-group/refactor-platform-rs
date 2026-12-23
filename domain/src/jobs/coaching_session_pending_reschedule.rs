@@ -32,7 +32,7 @@
 //! coach is still owed it, and records them emailed; the email is never sent once the session
 //! starts. A request on a session with a reschedule participants haven't been told waits until
 //! they have been. A failure leaves the request owed for the next tick, until the session
-//! starts. With no email to compose the step does nothing, so no request is marked emailed.
+//! starts or the requested start passes. With no email to compose the step does nothing, so no request is marked emailed.
 //! A tick emails at most [`COACH_NOTICE_BATCH`] coaches.
 //!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.

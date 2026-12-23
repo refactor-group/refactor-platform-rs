@@ -229,8 +229,9 @@ pub async fn find_due_coach_notices(
 }
 
 /// Whether request `id`'s coach is owed an email at `now`: it is pending, the coach not yet
-/// emailed, on a session that hasn't started and has no schedule change participants haven't
-/// been told, with both participants still in the relationship's organization.
+/// emailed, its requested start still ahead, on a session that hasn't started and has no
+/// schedule change participants haven't been told, with both participants still in the
+/// relationship's organization.
 pub async fn is_coach_notice_owed(
     db: &impl ConnectionTrait,
     id: Id,
@@ -257,6 +258,7 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
         )
         .filter(Column::Status.eq(Status::Pending))
         .filter(Column::CoachNotifiedAt.is_null())
+        .filter(requested_time_ahead(now))
         .filter(not_started(now))
         .filter(
             is_unannounced(Expr::col((
@@ -267,6 +269,12 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
         )
         .filter(seat_is_member(Seat::CoachId))
         .filter(seat_is_member(Seat::CoacheeId))
+}
+
+/// Requests whose requested start hasn't passed by `now`, naive UTC: the query form of
+/// [`Model::requested_time_passed`], negated.
+fn requested_time_ahead(now: NaiveDateTime) -> SimpleExpr {
+    Column::RequestedStart.gt(now)
 }
 
 /// Records that the coach was emailed about `request`, now.

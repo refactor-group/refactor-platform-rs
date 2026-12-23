@@ -4,9 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{
-    DateTime, DurationRound, FixedOffset, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc,
-};
+use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use entity_api::coaching_session_move_request::{self, Model, Pending, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
@@ -32,8 +30,8 @@ use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, record_move, remove_roles, request_move, seed_content_free_session,
-    seed_relationship, seed_session_starting_in,
+    change_move_request, make_colleagues, record_move, remove_roles, request_move,
+    seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -44,10 +42,9 @@ use crate::test_utils::sqlite::{
 };
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
+/// A start a month from now, so a request for it is still ahead.
 fn requested_start() -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(2026, 12, 30)
-        .and_then(|day| day.and_hms_opt(15, 0, 0))
-        .expect("valid test time")
+    (Utc::now() + TimeDelta::days(30)).naive_utc()
 }
 
 /// The instant `minute` minutes into 2026-12-01, UTC.
@@ -1950,13 +1947,7 @@ impl Scene {
         request_id: Id,
         changes: coaching_session_move_requests::ActiveModel,
     ) {
-        coaching_session_move_requests::ActiveModel {
-            id: Set(request_id),
-            ..changes
-        }
-        .update(&self.db)
-        .await
-        .expect("the request changes");
+        change_move_request(&self.db, request_id, changes).await;
     }
 
     /// Makes request `request_id` `ago` old.
@@ -2080,6 +2071,27 @@ async fn a_request_on_a_started_session_is_not_emailed() {
         let s = scene(-TimeDelta::minutes(5)).await;
         let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
 
+        s.notify_coach(request.id).await;
+
+        assert_eq!(requested_emails(&s).await, Vec::new());
+        assert_eq!(s.coach_notified_at(request.id).await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_whose_requested_start_passed_is_not_emailed() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
+        set_requested_start(
+            &s.db,
+            request.id,
+            Utc::now().naive_utc() - TimeDelta::hours(1),
+        )
+        .await;
+
+        assert_eq!(s.sweep().await, (0, 0));
         s.notify_coach(request.id).await;
 
         assert_eq!(requested_emails(&s).await, Vec::new());

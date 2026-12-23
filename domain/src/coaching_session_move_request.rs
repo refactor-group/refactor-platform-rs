@@ -322,7 +322,7 @@ fn ensure_not_started(session: &coaching_sessions::Model, now: NaiveDateTime) ->
 
 /// Refuses (409) a request whose requested start has passed by `now`.
 fn ensure_requested_time_ahead(request: &Model, now: NaiveDateTime) -> Result<(), Error> {
-    if request.requested_start <= now {
+    if request.requested_time_passed(now) {
         return Err(Error::conflict_because(
             reason::REQUESTED_TIME_PASSED,
             "The time this request asks for has passed.",
