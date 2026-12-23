@@ -1,7 +1,7 @@
 {% extends "email/base.html" -%}
 {% import "email/macros.html" as m -%}
 
-{% block preheader %}Requested time: {{ email.requested.date_near(*email.this_year) }} at {{ email.requested.time }}. Nothing changes until you accept or decline.{% endblock %}
+{% block preheader %}Requested time: {{ email.requested.date_near(*email.this_year) }} at {{ email.requested.time }}. Your current {{ email.parties.session_label }} with {{ email.parties.other.first_name }} remains in place until you accept or decline their request.{% endblock %}
 
 {% block title %}{{ email.parties.other.full_name }} requested to reschedule an upcoming {{ email.parties.session_label }}{% endblock %}
 
@@ -15,5 +15,5 @@
 {%- endif %}
 {%- endcall %}
 {% call m::button(email.url, "Review request") %}{% endcall %}
-<p class="secondary">You can accept or decline from the session page. Nothing changes until you do.</p>
+<p class="secondary">You can accept or decline from the session page. Your current {{ email.parties.session_label }} with {{ email.parties.other.first_name }} remains in place until you accept or decline their request.</p>
 {% endblock %}

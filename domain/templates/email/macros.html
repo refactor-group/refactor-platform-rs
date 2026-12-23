@@ -25,7 +25,8 @@
 {%- endmacro %}
 
 {% macro note(from, text) -%}
-{% call row("Note from " ~ from) %}{{ text|linebreaksbr }}{% endcall %}
+<p class="label">Note from {{ from }}</p>
+<p class="value note">{{ text|linebreaksbr }}</p>
 {%- endmacro %}
 
 {% macro notice() -%}

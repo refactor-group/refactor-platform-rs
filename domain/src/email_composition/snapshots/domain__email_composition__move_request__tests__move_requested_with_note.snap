@@ -3,7 +3,7 @@ source: domain/src/email_composition/move_request_tests.rs
 expression: copy(&move_requested())
 ---
 Subject: Alex Smith asked to move your coaching session on Wed, Mar 4
-Preheader: Requested time: Thursday, March 5 at 2:00 PM. Nothing changes until you accept or decline.
+Preheader: Requested time: Thursday, March 5 at 2:00 PM. Your current coaching session with Alex remains in place until you accept or decline their request.
 
 Alex Smith requested to reschedule an upcoming coaching session
 
@@ -19,7 +19,7 @@ Could we try the afternoon?
 Review request:
 https://app.example.com/coaching-sessions/1
 
-You can accept or decline from the session page. Nothing changes until you do.
+You can accept or decline from the session page. Your current coaching session with Alex remains in place until you accept or decline their request.
 
 ---
 

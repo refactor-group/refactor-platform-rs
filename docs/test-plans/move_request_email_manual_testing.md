@@ -180,14 +180,18 @@ Wait out the settle.
   - subject `Caleb Bourg asked to move your coaching session on <Ddd, Mon D>`, the session's
     current day in Chicago;
   - heading `Caleb Bourg requested to reschedule an upcoming coaching session`;
-  - in the HTML's hidden preview line, `Requested time: <Weekday, Month D> at <time>. Nothing
-    changes until you accept or decline.`, adding `, YYYY` only when the year is not the
-    current one;
-  - `Now:` the session's start and `Requested:` the asked start, both as Chicago reads them;
-  - `Note from Caleb:` with the note escaped in the HTML (`&lt;b&gt;conflict&lt;/b&gt;`, no
-    `<b>` tag), its line break as `<br>`, and verbatim in the text;
+  - in the HTML's hidden preview line, `Requested time: <Weekday, Month D> at <time>. Your
+    current coaching session with Caleb remains in place until you accept or decline their
+    request.`, adding `, YYYY` only when the year is not the current one;
+  - `Now:` the session's start and `Requested:` the asked start, both as Chicago reads them,
+    in bold;
+  - `Note from Caleb:` with the note in regular weight, escaped in the HTML
+    (`&lt;b&gt;conflict&lt;/b&gt;`, no `<b>` tag), its line break as `<br>`, and verbatim in
+    the text;
   - a `Review request` button (`Review request:` in the text) linking to
-    `http://localhost:3000/coaching-sessions/<session>`, and no attachment.
+    `http://localhost:3000/coaching-sessions/<session>`, and no attachment;
+  - the closing line `You can accept or decline from the session page. Your current coaching
+    session with Caleb remains in place until you accept or decline their request.`
 
 Wait out the settle again.
 
