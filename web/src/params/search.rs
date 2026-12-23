@@ -109,7 +109,7 @@ impl IndexParams {
         if self.mode.unwrap_or_default() != Mode::Keyword {
             return Err(invalid_param(
                 "mode_unavailable",
-                "Only `mode=keyword` is available; `semantic` and `hybrid` are reserved for later phases.".to_string(),
+                "Only `mode=keyword` is available; `semantic` and `hybrid` are reserved for later phases.",
             ));
         }
         if let Some(w) = self.keyword_weight {
@@ -123,7 +123,7 @@ impl IndexParams {
             // until PR 7, so any surviving keyword_weight is contradictory).
             return Err(invalid_param(
                 "contradictory_params",
-                "`keyword_weight` only applies to `mode=hybrid`.".to_string(),
+                "`keyword_weight` only applies to `mode=hybrid`.",
             ));
         }
 
@@ -131,7 +131,7 @@ impl IndexParams {
         if goal_filter == GoalFilter::Unlinked && self.goal_id.is_some() {
             return Err(invalid_param(
                 "contradictory_params",
-                "`goal_filter=unlinked` cannot be combined with `goal_id`.".to_string(),
+                "`goal_filter=unlinked` cannot be combined with `goal_id`.",
             ));
         }
 
@@ -151,7 +151,7 @@ impl IndexParams {
                 Cursor::decode(raw).map_err(|_| {
                     invalid_param(
                         "malformed_cursor",
-                        "`cursor` is not a cursor issued by this endpoint.".to_string(),
+                        "`cursor` is not a cursor issued by this endpoint.",
                     )
                 })
             })

@@ -933,7 +933,7 @@ busy coachee "$COACH_ID"
 | BUSY-09 | BUSY-01 with no session cookie | signed out | 401 | `web/src/middleware/auth.rs:12` (`require_auth`) | |
 | BUSY-10 | `busy coachee $COACH_ID` | COACHEE | 200; a block at S3's time | `domain::busy_time::find` (`domain::search::visibility_for`) | S3 is in R3, whose coachee left O1; COACH is still a member, so it counts |
 | BUSY-11 | As SUPER: add COACHEE to O2 (ORG-03 on O2) and create R4, OUTSIDER coaching COACHEE in O2 (REL-15); as OUTSIDER create S6 in R4 tomorrow (SES-09). `busy coach $COACHEE_ID`; then remove COACHEE from O2 (ORG-04 on O2) and read again | COACH | 200 each; the first has a block at S6's time, the second does not | `domain::busy_time::find` (`domain::search::visibility_for`) | Sessions in an organization the user left do not count. Delete S6 and R4 afterwards |
-| BUSY-12 | `busy coachee $COACH_ID "$(date -u -v-1d '+%Y-%m-%dT%H:%M:%S')"` | COACHEE | 200; `from` is the time of the request, not yesterday | `domain::busy_time::Window::new` | |
+| BUSY-12 | `busy coachee $COACH_ID "$(date -u -v-1d '+%Y-%m-%dT%H:%M:%S')"` | COACHEE | 200; `from` is the time of the request in whole seconds, not yesterday | `domain::busy_time::Window::new` | |
 | BUSY-13 | `busy coachee $COACH_ID "$(date -u -v+80d '+%Y-%m-%dT00:00:00')" "$(date -u -v+100d '+%Y-%m-%dT00:00:00')"` | COACHEE | 200; `to` is the time of the request plus 90 days | `domain::busy_time::Window::new` (`MAX_AHEAD`) | |
 | BUSY-14 | `F=$(date -u -v+1d '+%Y-%m-%dT00:00:00')`; `busy coachee $COACH_ID $F <F plus 42 days and one minute>`; then with `to` F plus 42 days | COACHEE | 400, `message` "`from` to `to` must span no more than 42 days."; then 200 | `domain::busy_time::Window::new` (`MAX_SPAN`); `web/src/params/user/busy_time.rs` (`IndexParams::compile`) | The span is measured after clamping |
 | BUSY-15 | `call coachee GET "/users/$COACH_ID/busy_times?from=$NOW"`; then with `to=tomorrow` | COACHEE | 400 each, `message` "`to` is required."; "`to` must be a datetime such as 2026-10-30T14:00:00 (UTC) or 2026-10-30T09:00:00-05:00." | `web/src/params/mod.rs` (`Refusal::required`, `Refusal::instant`) | A missing or bad `from` reads the same with `from` |
@@ -1486,7 +1486,7 @@ a frozen `domain` test, or by hand with the reason.
 | MOVE-23 | `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_lapses_its_relationships_pending_move_requests_only`, `domain/src/coaching_session_move_request_sqlite_tests.rs::moving_a_started_session_lapses_its_request_without_telling_the_requester` |
 | MOVE-24 | `domain/src/coaching_session_move_request_sqlite_tests.rs::starts_are_stored_on_the_minute_so_a_direct_move_to_the_asked_minute_accepts_it` |
 | MOVE-25 | by hand: the migration's `date_trunc` is Postgres-only SQL |
-| BUSY-01 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_coachee_reads_their_coachs_busy_times_as_start_and_end_only`, `domain/src/busy_time_sqlite_tests.rs::a_coachee_may_view_their_coach`, `domain/src/busy_time_sqlite_tests.rs::the_report_holds_nothing_but_times`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_a_relationship_is_admitted` |
+| BUSY-01 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_coachee_reads_their_coachs_busy_times_as_start_and_end_only`, `domain/src/busy_time_sqlite_tests.rs::a_coachee_may_view_their_coach`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_a_relationship_is_admitted` |
 | BUSY-02 | `domain/src/busy_time_sqlite_tests.rs::a_coach_may_view_their_coachee` |
 | BUSY-03 | `domain/src/busy_time_sqlite_tests.rs::a_colleague_may_view_a_colleague` |
 | BUSY-04 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
@@ -1497,7 +1497,7 @@ a frozen `domain` test, or by hand with the reason.
 | BUSY-09 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_signed_out_request_is_refused` |
 | BUSY-10 | by hand: no test removes the other participant of one of the user's relationships |
 | BUSY-11 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
-| BUSY-12 | `domain/src/busy_time.rs::tests::a_past_from_becomes_now` |
+| BUSY-12 | `domain/src/busy_time.rs::tests::a_past_from_becomes_now`, `domain/src/busy_time.rs::tests::a_from_clamped_to_now_drops_its_sub_seconds` |
 | BUSY-13 | `domain/src/busy_time.rs::tests::a_to_past_the_horizon_becomes_the_horizon` |
 | BUSY-14 | `domain/src/busy_time.rs::tests::a_window_a_minute_longer_than_the_longest_span_is_refused`, `domain/src/busy_time.rs::tests::a_window_of_exactly_the_longest_span_is_accepted`, `web/src/params/user/busy_time.rs::tests::a_window_longer_than_the_longest_span_is_refused` |
 | BUSY-15 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_bad_window_is_the_structured_400`, `web/src/params/user/busy_time.rs::tests::a_missing_from_is_named`, `web/src/params/user/busy_time.rs::tests::an_unparseable_to_is_named` |

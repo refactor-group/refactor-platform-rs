@@ -5,7 +5,7 @@ use crate::coaching_relationship::{
 };
 use crate::duration::Duration;
 use crate::mutate::UpdateMap;
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, NaiveTime};
 use entity::cancelled_coaching_sessions::Reason;
 use entity::coaching_relationship_kind::{Kind, Seat};
 use entity::{
@@ -1462,36 +1462,48 @@ async fn find_by_user_filtered(
     viewer: &Visibility,
     options: SessionQueryOptions,
 ) -> Result<Vec<Model>, Error> {
-    // Build the optional date-bound filters up-front so the query chain can
-    // stay a single fluent `apply_if` pipeline. When `tz` is supplied, each
-    // bound is wrapped in an `AT TIME ZONE` shift, mirroring the expression
-    // used by `find_counts_by_month_for_user`; otherwise the legacy
-    // `Column::Date.gte/.lt` form is preserved so unchanged callers behave
-    // byte-identically.
+    // With `tz`, each calendar-day bound is shifted via `AT TIME ZONE`, mirroring the
+    // expression used by `find_counts_by_month_for_user`. Without it, a day bound is the
+    // instant at its UTC midnight, combined with any explicit instant bound.
     let tz = options.tz.as_deref();
-    let lower_bound_filter = options.from_date.map(|from| match tz {
-        Some(tz_name) => Expr::cust_with_values(
+    let day_after = |to: chrono::NaiveDate| to.succ_opt().unwrap_or(to);
+    let lower_bound_filter = tz.zip(options.from_date).map(|(tz_name, from)| {
+        Expr::cust_with_values(
             r#""coaching_sessions"."date" >= ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
             [
                 sea_orm::Value::from(from),
                 sea_orm::Value::from(tz_name.to_string()),
             ],
-        ),
-        None => coaching_sessions::Column::Date.gte(from),
+        )
     });
-    let upper_bound_filter = options.to_date.map(|to| {
-        let end_of_day = to.succ_opt().unwrap_or(to);
-        match tz {
-            Some(tz_name) => Expr::cust_with_values(
-                r#""coaching_sessions"."date" < ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
-                [
-                    sea_orm::Value::from(end_of_day),
-                    sea_orm::Value::from(tz_name.to_string()),
-                ],
-            ),
-            None => coaching_sessions::Column::Date.lt(end_of_day),
-        }
+    let upper_bound_filter = tz.zip(options.to_date).map(|(tz_name, to)| {
+        Expr::cust_with_values(
+            r#""coaching_sessions"."date" < ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
+            [
+                sea_orm::Value::from(day_after(to)),
+                sea_orm::Value::from(tz_name.to_string()),
+            ],
+        )
     });
+    let utc_midnight = |day: chrono::NaiveDate| day.and_time(NaiveTime::MIN);
+    let utc_days = tz.is_none();
+    let starts_at_or_after = [
+        options.starts_at_or_after,
+        options.from_date.filter(|_| utc_days).map(utc_midnight),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let starts_before = [
+        options.starts_before,
+        options
+            .to_date
+            .filter(|_| utc_days)
+            .map(|to| utc_midnight(day_after(to))),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
 
     // Single fluent builder chain. Each optional knob lands as an `apply_if`
     // so the "is the knob present" branch never escapes into the surrounding
@@ -1510,10 +1522,10 @@ async fn find_by_user_filtered(
         })
         .apply_if(lower_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
         .apply_if(upper_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
-        .apply_if(options.starts_at_or_after, |q: Select<Entity>, start| {
+        .apply_if(starts_at_or_after, |q: Select<Entity>, start| {
             q.filter(coaching_sessions::Column::Date.gte(start))
         })
-        .apply_if(options.starts_before, |q: Select<Entity>, end| {
+        .apply_if(starts_before, |q: Select<Entity>, end| {
             q.filter(coaching_sessions::Column::Date.lt(end))
         })
         .apply_if(
@@ -3561,8 +3573,8 @@ mod tests {
                 [
                     user_id.into(),
                     user_id.into(),
-                    from_date.into(),
-                    to_exclusive.into(),
+                    from_date.and_time(NaiveTime::MIN).into(),
+                    to_exclusive.and_time(NaiveTime::MIN).into(),
                 ]
             )]
         );

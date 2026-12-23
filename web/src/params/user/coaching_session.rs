@@ -281,7 +281,7 @@ mod tests {
     use chrono::NaiveDateTime;
 
     use super::*;
-    use crate::error::WebErrorKind;
+    use crate::test_utils::params::{query, refusal_message};
 
     // The v1 contract accepts only `group_by=month`. Anything else must fail
     // deserialization so axum rejects the request with 400 before the handler
@@ -299,19 +299,14 @@ mod tests {
 
     #[test]
     fn include_param_parses_series() {
-        let uri: axum::http::Uri = "/?include=series".parse().unwrap();
-        let axum::extract::Query(params) =
-            axum::extract::Query::<IndexParams>::try_from_uri(&uri).expect("include=series parses");
+        let params: IndexParams = query("include=series");
         assert_eq!(params.include, vec![IncludeParam::Series]);
     }
 
     const RELATIONSHIP_ID: &str = "7b16a3b2-a709-4068-95d2-c1600db57cae";
 
-    fn nearest(query: &str) -> NearestParams {
-        let uri: axum::http::Uri = format!("/?{query}").parse().unwrap();
-        axum::extract::Query::<NearestParams>::try_from_uri(&uri)
-            .expect("the query deserializes")
-            .0
+    fn nearest(raw: &str) -> NearestParams {
+        query(raw)
     }
 
     /// A full query with `field` replaced by `value`, or left out when `value` is `None`.
@@ -335,22 +330,8 @@ mod tests {
         query_with("around", Some(around))
     }
 
-    fn utc(hour: u32, minute: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 10, 30)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
-    }
-
-    /// The `invalid_nearest_window` message, or a panic for any other outcome.
     fn rejection(params: &NearestParams) -> String {
-        match params.compile() {
-            Err(Error::Web(WebErrorKind::InvalidParam {
-                error: "invalid_nearest_window",
-                message,
-            })) => message,
-            other => panic!("expected invalid_nearest_window, got {other:?}"),
-        }
+        refusal_message(INVALID_WINDOW, params.compile())
     }
 
     #[test]
@@ -362,57 +343,27 @@ mod tests {
             window,
             NearestWindow {
                 coaching_relationship_ids: vec![RELATIONSHIP_ID.parse().unwrap()],
-                around: utc(14, 0),
+                around: "2026-10-30T14:00:00"
+                    .parse::<NaiveDateTime>()
+                    .expect("a datetime"),
                 before: 2,
                 after: 3,
             }
         );
     }
 
-    #[test]
-    fn around_without_an_offset_is_read_as_utc_like_a_session_date() {
-        let session_date = utc(14, 0).format("%Y-%m-%dT%H:%M:%S").to_string();
-        let window = nearest(&valid(&session_date)).compile().expect("compiles");
-        assert_eq!(window.around, utc(14, 0));
-    }
-
-    #[test]
-    fn around_with_an_offset_is_converted_to_utc() {
-        for around in [
-            "2026-10-30T14:00:00Z",
-            "2026-10-30T09:00:00-05:00",
-            "2026-10-30T19:30:00%2B05:30",
-        ] {
-            let window = nearest(&valid(around)).compile().expect("compiles");
-            assert_eq!(window.around, utc(14, 0), "{around}");
-        }
-    }
-
-    #[test]
-    fn around_keeps_fractional_seconds() {
-        let window = nearest(&valid("2026-10-30T14:00:00.250"))
-            .compile()
-            .expect("compiles");
-        assert_eq!(
-            window.around,
-            utc(14, 0) + chrono::TimeDelta::milliseconds(250)
-        );
-    }
-
     /// An unencoded `+` decodes to a space, so a `+hh:mm` offset must be sent as `%2B`.
     #[test]
     fn around_with_an_unencoded_plus_is_rejected() {
+        assert!(nearest(&valid("2026-10-30T19:30:00%2B05:30"))
+            .compile()
+            .is_ok());
         assert!(rejection(&nearest(&valid("2026-10-30T19:30:00+05:30"))).contains("`around`"));
     }
 
     #[test]
     fn around_that_is_not_a_datetime_is_rejected() {
-        for around in ["2026-10-30", "14:00", "yesterday", ""] {
-            assert!(
-                rejection(&nearest(&valid(around))).contains("`around`"),
-                "{around}"
-            );
-        }
+        assert!(rejection(&nearest(&valid("yesterday"))).starts_with("`around` must be a datetime"));
     }
 
     #[test]

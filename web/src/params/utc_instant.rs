@@ -43,7 +43,7 @@ impl From<UtcInstant> for NaiveDateTime {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
+    use chrono::{NaiveDate, TimeDelta};
 
     use super::*;
 
@@ -64,7 +64,21 @@ mod tests {
 
     #[test]
     fn an_offset_is_converted_to_utc() {
-        assert_eq!(instant("2026-12-30T09:30:00-05:30").ok(), Some(utc(15, 0)));
+        for raw in [
+            "2026-12-30T15:00:00Z",
+            "2026-12-30T09:30:00-05:30",
+            "2026-12-30T20:30:00+05:30",
+        ] {
+            assert_eq!(instant(raw).ok(), Some(utc(15, 0)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn fractional_seconds_are_kept() {
+        assert_eq!(
+            instant("2026-12-30T15:00:00.250").ok(),
+            Some(utc(15, 0) + TimeDelta::milliseconds(250))
+        );
     }
 
     #[test]

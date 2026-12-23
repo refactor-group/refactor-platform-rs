@@ -3,7 +3,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use chrono::{NaiveDateTime, TimeDelta};
+use chrono::{NaiveDateTime, SubsecRound, TimeDelta};
 use entity_api::{coaching_relationship, coaching_session, user};
 use sea_orm::ConnectionTrait;
 use serde::Serialize;
@@ -57,13 +57,14 @@ pub struct Window {
 }
 
 impl Window {
-    /// Clamps `from` up to `now` and `to` down to `now + MAX_AHEAD`, then refuses an empty
-    /// window or one longer than `MAX_SPAN`.
+    /// Clamps `from` up to `now`, to the whole second, and `to` down to `now + MAX_AHEAD`,
+    /// then refuses an empty window or one longer than `MAX_SPAN`.
     pub fn new(
         from: NaiveDateTime,
         to: NaiveDateTime,
         now: NaiveDateTime,
     ) -> Result<Self, WindowError> {
+        let now = now.trunc_subsecs(0);
         let window = Self {
             from: from.max(now),
             to: to.min(now + MAX_AHEAD),
@@ -242,6 +243,14 @@ mod tests {
     fn a_past_from_becomes_now() {
         let window = Window::new(hours(-5), hours(5), now()).expect("a valid window");
         assert_eq!((window.from(), window.to()), (now(), hours(5)));
+    }
+
+    /// BUSY-12
+    #[test]
+    fn a_from_clamped_to_now_drops_its_sub_seconds() {
+        let now_with_nanos = now() + TimeDelta::nanoseconds(123_456_789);
+        let window = Window::new(hours(-5), hours(5), now_with_nanos).expect("a valid window");
+        assert_eq!(window.from(), now());
     }
 
     /// BUSY-13

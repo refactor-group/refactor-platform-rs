@@ -41,13 +41,11 @@ impl IndexParams {
 
 #[cfg(test)]
 mod tests {
-    use axum::extract::Query;
-    use axum::http::Uri;
     use chrono::{NaiveDate, TimeDelta};
     use domain::busy_time::{WindowError, MAX_AHEAD, MAX_SPAN};
 
     use super::*;
-    use crate::error::WebErrorKind;
+    use crate::test_utils::params::{query, refusal_message};
 
     const SESSION_ID: &str = "7b16a3b2-a709-4068-95d2-c1600db57cae";
 
@@ -62,22 +60,12 @@ mod tests {
         (now() + after).format("%Y-%m-%dT%H:%M:%S").to_string()
     }
 
-    fn params(query: &str) -> IndexParams {
-        let uri: Uri = format!("/?{query}").parse().expect("a valid uri");
-        Query::<IndexParams>::try_from_uri(&uri)
-            .expect("the query deserializes")
-            .0
+    fn compiled(raw: &str) -> Result<(Window, Option<Id>), Error> {
+        query::<IndexParams>(raw).compile(now())
     }
 
-    /// The `invalid_busy_times_window` message, or a panic for any other outcome.
-    fn rejection(query: &str) -> String {
-        match params(query).compile(now()) {
-            Err(Error::Web(WebErrorKind::InvalidParam {
-                error: "invalid_busy_times_window",
-                message,
-            })) => message,
-            other => panic!("expected invalid_busy_times_window, got {other:?}"),
-        }
+    fn rejection(raw: &str) -> String {
+        refusal_message(INVALID_WINDOW, compiled(raw))
     }
 
     /// BUSY-20
@@ -88,7 +76,7 @@ mod tests {
             at(TimeDelta::hours(1)),
             at(TimeDelta::days(7))
         );
-        let (window, except_session_id) = params(&query).compile(now()).expect("compiles");
+        let (window, except_session_id) = compiled(&query).expect("compiles");
         assert_eq!(
             (window.from(), window.to(), except_session_id),
             (

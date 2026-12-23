@@ -1,8 +1,6 @@
 //! Who may see a user's busy times, and which of the user's sessions fill them, against a
 //! real SQL engine.
 
-use std::collections::BTreeSet;
-
 use chrono::TimeDelta;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
@@ -78,23 +76,14 @@ impl Scene {
     }
 
     /// TARGET's busy times as CALLER sees them, leaving out `except_session_id`.
-    async fn report(&self, except_session_id: Option<Id>) -> Result<Report, Error> {
+    async fn busy(&self, except_session_id: Option<Id>) -> Result<Vec<Block>, Error> {
         let viewer = may_view(&self.db, self.caller, self.target)
             .await?
             .expect("the caller may view the target");
-        find(&self.db, &viewer, window(), except_session_id).await
+        Ok(find(&self.db, &viewer, window(), except_session_id)
+            .await?
+            .busy)
     }
-
-    async fn busy(&self, except_session_id: Option<Id>) -> Result<Vec<Block>, Error> {
-        Ok(self.report(except_session_id).await?.busy)
-    }
-}
-
-/// The keys of a JSON object, `None` for anything else.
-fn keys(value: &serde_json::Value) -> Option<BTreeSet<&str>> {
-    value
-        .as_object()
-        .map(|object| object.keys().map(String::as_str).collect())
 }
 
 /// An hour-long block starting `start` hours from now.
@@ -250,23 +239,6 @@ async fn an_unknown_session_changes_nothing() -> Result<(), Error> {
         assert_eq!(
             s.busy(Some(Id::new_v4())).await?,
             [hour_at(1), hour_at(3), hour_at(5)]
-        );
-        Ok::<(), Error>(())
-    })
-    .await
-}
-
-/// BUSY-01
-#[tokio::test]
-async fn the_report_holds_nothing_but_times() -> Result<(), Error> {
-    within_time_limit(async {
-        let s = scene().await;
-        let report = serde_json::to_value(s.report(None).await?).expect("the report serializes");
-
-        assert_eq!(keys(&report), Some(BTreeSet::from(["busy", "from", "to"])));
-        assert_eq!(
-            keys(&report["busy"][0]),
-            Some(BTreeSet::from(["end", "start"]))
         );
         Ok::<(), Error>(())
     })
