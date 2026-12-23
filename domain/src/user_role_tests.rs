@@ -1,7 +1,9 @@
 use super::*;
 use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::mock::{assert_in_order, statements, user_with_email, Mailbox};
+use crate::test_utils::mock::{
+    assert_in_order, full_statements, statements, user_with_email, Mailbox,
+};
 use crate::Actor;
 use crate::{coaching_relationships, organizations, user_roles};
 use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult};
@@ -108,14 +110,6 @@ fn entity_error_kind(error: &Error) -> &EntityErrorKind {
         DomainErrorKind::Internal(InternalErrorKind::Entity(kind)) => kind,
         other => panic!("expected an entity error, got {other:?}"),
     }
-}
-
-/// Every statement the mock saw, in order, across transactions.
-fn full_statements(db: sea_orm::DatabaseConnection) -> Vec<sea_orm::Statement> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| transaction.statements().to_vec())
-        .collect()
 }
 
 /// The one audit insert, with its position among all statements.

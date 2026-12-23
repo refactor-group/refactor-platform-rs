@@ -2,7 +2,7 @@ use super::*;
 use crate::audit_event::DatabaseRecorder;
 use crate::error::DomainErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::mock::{organization, statements, Mailbox};
+use crate::test_utils::mock::{full_statements, organization, statements, Mailbox};
 use crate::working_hours::{Field, Invalid};
 use crate::{coaching_relationships, user_roles, IntoUpdateMap, UpdateMap};
 use chrono::NaiveTime;
@@ -170,11 +170,7 @@ async fn create_in_organization_audits_the_default_role_inside_the_transaction()
     )
     .await?;
 
-    let statements: Vec<sea_orm::Statement> = db
-        .into_transaction_log()
-        .iter()
-        .flat_map(|transaction| transaction.statements().to_vec())
-        .collect();
+    let statements = full_statements(db);
 
     let audits: Vec<&sea_orm::Statement> = statements
         .iter()

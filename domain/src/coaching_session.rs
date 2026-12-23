@@ -2593,14 +2593,14 @@ mod tests {
         (session, hydrated)
     }
 
-    /// Every statement the mock database saw, with its bound values.
-    fn full_statements(log: &[Transaction]) -> Vec<&Statement> {
+    /// Every statement in `log`, with its bound values.
+    fn logged_statements(log: &[Transaction]) -> Vec<&Statement> {
         log.iter().flat_map(|txn| txn.statements()).collect()
     }
 
     /// The UPDATE that marks the session hydrated.
     fn hydrating_update(log: &[Transaction]) -> String {
-        full_statements(log)
+        logged_statements(log)
             .into_iter()
             .find(|s| {
                 s.sql
@@ -2612,7 +2612,7 @@ mod tests {
 
     /// Whether any OAuth connection lookup named `user_id`.
     fn looked_up_connection_of(log: &[Transaction], user_id: Id) -> bool {
-        full_statements(log).into_iter().any(|s| {
+        logged_statements(log).into_iter().any(|s| {
             s.sql.contains(r#""oauth_connections""#)
                 && format!("{:?}", s.values).contains(&user_id.to_string())
         })

@@ -7,7 +7,7 @@ use crate::{coaching_relationships, organizations};
 use async_trait::async_trait;
 use events::EventHandler;
 use mockito::{Matcher, Mock, ServerGuard};
-use sea_orm::{DatabaseConnection, MockExecResult, Transaction, Value};
+use sea_orm::{DatabaseConnection, MockExecResult, Statement, Transaction, Value};
 use service::config::Config;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -127,12 +127,20 @@ pub(crate) fn membership_statements(log: &[Transaction]) -> usize {
         .count()
 }
 
-/// The SQL of every statement `db` ran, in order, across its transactions.
-pub(crate) fn statements(db: DatabaseConnection) -> Vec<String> {
+/// Every statement `db` ran, in order, across its transactions, with its bound values.
+pub(crate) fn full_statements(db: DatabaseConnection) -> Vec<Statement> {
     db.into_transaction_log()
         .iter()
         .flat_map(Transaction::statements)
-        .map(|statement| statement.sql.clone())
+        .cloned()
+        .collect()
+}
+
+/// The SQL of every statement `db` ran, in order, across its transactions.
+pub(crate) fn statements(db: DatabaseConnection) -> Vec<String> {
+    full_statements(db)
+        .into_iter()
+        .map(|statement| statement.sql)
         .collect()
 }
 

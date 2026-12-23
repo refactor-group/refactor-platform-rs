@@ -1299,8 +1299,8 @@ mod tests {
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
-        assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, statements, user_with_email, Mailbox,
+        assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
+        membership_statements, no_pending_move_requests, statements, user_with_email, Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1408,15 +1408,6 @@ mod tests {
         fn members(&self) -> Vec<std::collections::BTreeMap<String, sea_orm::Value>> {
             members(&[self.coachee.id])
         }
-    }
-
-    /// Every statement `db` ran, in order, with its bound values.
-    fn full_statements(db: sea_orm::DatabaseConnection) -> Vec<Statement> {
-        db.into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .cloned()
-            .collect()
     }
 
     /// Where the first statement containing `needle` ran among `statements`.
