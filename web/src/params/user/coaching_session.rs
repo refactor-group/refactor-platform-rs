@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 use sea_orm::Order;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::error::WebErrorKind;
 use crate::params::coaching_session::SortField;
 use crate::params::sort::SortOrder;
-use crate::params::{split_ids, WithSortDefaults};
+use crate::params::{split_ids, Refusal, WithSortDefaults};
 use crate::Error;
 use domain::coaching_session::{IncludeOptions, NearestWindow};
 use domain::{coaching_sessions, Id, QuerySort};
+
+/// Every `/nearest` rejection.
+const INVALID_WINDOW: Refusal = Refusal("invalid_nearest_window");
 
 /// Most sessions `/nearest` returns on either side of `around`, per relationship.
 pub(crate) const MAX_NEAREST_PER_SIDE: u64 = 10;
@@ -122,25 +124,20 @@ impl NearestParams {
             self.coaching_relationship_id.as_deref(),
         ) {
             (Some(list), None) => relationship_ids(list)?,
-            (None, Some(one)) => vec![one
-                .parse::<Id>()
-                .map_err(|_| invalid_window("`coaching_relationship_id` must be a UUID."))?],
+            (None, Some(one)) => vec![INVALID_WINDOW.uuid("coaching_relationship_id", one)?],
             (Some(_), Some(_)) => {
-                return Err(invalid_window(
+                return Err(INVALID_WINDOW.invalid(
                     "Send `coaching_relationship_ids` or `coaching_relationship_id`, not both.",
                 ))
             }
-            (None, None) => return Err(invalid_window("`coaching_relationship_ids` is required.")),
+            (None, None) => {
+                return Err(INVALID_WINDOW.invalid("`coaching_relationship_ids` is required."))
+            }
         };
-        let around = parse_around(required("around", &self.around)?).ok_or_else(|| {
-            invalid_window(
-                "`around` must be a datetime such as 2026-10-30T14:00:00 (UTC) or 2026-10-30T09:00:00-05:00.",
-            )
-        })?;
 
         Ok(NearestWindow {
             coaching_relationship_ids,
-            around,
+            around: INVALID_WINDOW.instant("around", &self.around)?,
             before: per_side_count("before", &self.before)?,
             after: per_side_count("after", &self.after)?,
         })
@@ -152,46 +149,26 @@ impl NearestParams {
 fn relationship_ids(raw: &str) -> Result<Vec<Id>, Error> {
     let distinct: BTreeSet<Id> = split_ids(raw)
         .ok_or_else(|| {
-            invalid_window("`coaching_relationship_ids` must be comma-separated UUIDs.")
+            INVALID_WINDOW.invalid("`coaching_relationship_ids` must be comma-separated UUIDs.")
         })?
         .into_iter()
         .collect();
     match distinct.len() {
         1..=MAX_NEAREST_RELATIONSHIPS => Ok(distinct.into_iter().collect()),
-        _ => Err(invalid_window(&format!(
+        _ => Err(INVALID_WINDOW.invalid(format!(
             "`coaching_relationship_ids` must list 1 to {MAX_NEAREST_RELATIONSHIPS} relationships."
         ))),
     }
 }
 
-fn invalid_window(message: &str) -> Error {
-    Error::Web(WebErrorKind::InvalidParam {
-        error: "invalid_nearest_window",
-        message: message.to_string(),
-    })
-}
-
-fn required<'a>(name: &str, value: &'a Option<String>) -> Result<&'a str, Error> {
-    value
-        .as_deref()
-        .ok_or_else(|| invalid_window(&format!("`{name}` is required.")))
-}
-
-/// An offset is converted to UTC; a bare datetime is already UTC.
-fn parse_around(raw: &str) -> Option<NaiveDateTime> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|at| at.naive_utc())
-        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f"))
-        .ok()
-}
-
 fn per_side_count(name: &str, value: &Option<String>) -> Result<u64, Error> {
-    required(name, value)?
+    INVALID_WINDOW
+        .required(name, value)?
         .parse::<u64>()
         .ok()
         .filter(|count| *count <= MAX_NEAREST_PER_SIDE)
         .ok_or_else(|| {
-            invalid_window(&format!(
+            INVALID_WINDOW.invalid(format!(
                 "`{name}` must be a whole number from 0 to {MAX_NEAREST_PER_SIDE}."
             ))
         })
@@ -301,7 +278,10 @@ impl CountsByMonthParams {
 
 #[cfg(test)]
 mod tests {
+    use chrono::NaiveDateTime;
+
     use super::*;
+    use crate::error::WebErrorKind;
 
     // The v1 contract accepts only `group_by=month`. Anything else must fail
     // deserialization so axum rejects the request with 400 before the handler

@@ -150,6 +150,7 @@ use utoipa_rapidoc::RapiDoc;
             user::notification_settings_controller::update,
             user::organization_controller::index,
             user::action_controller::index,
+            user::busy_time_controller::index,
             user::coaching_relationships_controller::index,
             user::coaching_session_controller::index,
             user::coaching_session_controller::counts,
@@ -204,6 +205,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::action::ActionWithAssignees,
                 domain::action::ActionForViewer,
                 domain::action_review::MarkReviewed,
+                domain::busy_time::Block,
+                domain::busy_time::Report,
                 domain::actions::Model,
                 domain::agreements::Model,
                 domain::coaching_relationship::Capabilities,
@@ -346,6 +349,7 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(user_organizations_routes(app_state.clone()))
         .merge(user_actions_routes(app_state.clone()))
         .merge(user_coaching_sessions_routes(app_state.clone()))
+        .merge(user_busy_times_routes(app_state.clone()))
         .merge(user_goals_routes(app_state.clone()))
         .merge(user_coaching_relationships_routes(app_state.clone()))
         .merge(magic_link_routes(app_state.clone()))
@@ -785,6 +789,16 @@ fn user_coaching_sessions_routes(app_state: AppState) -> Router {
         .route(
             "/users/{user_id}/coaching_sessions/nearest",
             get(user::coaching_session_controller::nearest),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn user_busy_times_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/users/{user_id}/busy_times",
+            get(user::busy_time_controller::index),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)

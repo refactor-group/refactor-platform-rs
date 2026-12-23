@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::WebErrorKind;
 
 fn params(q: &str) -> IndexParams {
     IndexParams {
