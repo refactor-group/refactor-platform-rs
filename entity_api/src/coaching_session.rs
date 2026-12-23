@@ -1,10 +1,6 @@
-use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
-use crate::cancelled_coaching_session;
-use crate::coaching_relationship::{
-    self, accessible_to, select_membership, Participant, WithMembership,
-};
-use crate::duration::Duration;
-use crate::mutate::UpdateMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+
 use chrono::{NaiveDateTime, NaiveTime};
 use entity::cancelled_coaching_sessions::Reason;
 use entity::coaching_relationship_kind::{Kind, Seat};
@@ -31,9 +27,15 @@ use sea_orm::{
     Value,
 };
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ops::Range;
 use utoipa::ToSchema;
+
+use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
+use crate::cancelled_coaching_session;
+use crate::coaching_relationship::{
+    self, accessible_to, select_membership, Participant, WithMembership,
+};
+use crate::duration::Duration;
+use crate::mutate::UpdateMap;
 
 /// Resolve the duration for a new coaching session via the defaulting cascade.
 ///

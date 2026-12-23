@@ -177,28 +177,54 @@ async fn busy_times_span_organizations_and_kinds_but_skip_an_organization_the_us
     .await
 }
 
+/// Busy blocks once a shared session starts `before` the window and runs `minutes`.
+async fn busy_with_session_starting(
+    s: &Scene,
+    before: TimeDelta,
+    minutes: i16,
+) -> Result<Vec<Block>, Error> {
+    let early = seed_session(&s.db, s.shared_relationship, None, now() - before).await;
+    coaching_sessions::ActiveModel {
+        id: Set(early),
+        duration_minutes: Set(minutes),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .expect("the session's length is set");
+    s.busy(None).await
+}
+
 /// BUSY-19
 #[tokio::test]
 async fn a_session_that_started_before_the_window_shows_trimmed_to_it() -> Result<(), Error> {
     within_time_limit(async {
         let s = scene().await;
-        let early = seed_session(&s.db, s.shared_relationship, None, hours(-2)).await;
-        coaching_sessions::ActiveModel {
-            id: Set(early),
-            duration_minutes: Set(150),
-            ..Default::default()
-        }
-        .update(&s.db)
-        .await
-        .expect("the session runs into the window");
-
-        let busy = s.busy(None).await?;
-
+        let busy = busy_with_session_starting(&s, TimeDelta::hours(2), 150).await?;
         assert_eq!(
             busy.first(),
             Some(&Block {
                 start: now(),
                 end: now() + TimeDelta::minutes(30),
+            })
+        );
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+/// BUSY-19
+#[tokio::test]
+async fn the_longest_session_shows_its_last_minute_in_the_window() -> Result<(), Error> {
+    within_time_limit(async {
+        let s = scene().await;
+        let before = TimeDelta::minutes(i64::from(MAX_DURATION_MINUTES - 1));
+        let busy = busy_with_session_starting(&s, before, MAX_DURATION_MINUTES).await?;
+        assert_eq!(
+            busy.first(),
+            Some(&Block {
+                start: now(),
+                end: now() + TimeDelta::minutes(1),
             })
         );
         Ok::<(), Error>(())
