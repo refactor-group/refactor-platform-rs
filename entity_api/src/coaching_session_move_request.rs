@@ -13,8 +13,7 @@ use sea_orm::{
     JoinType, Order, QueryOrder, QuerySelect,
 };
 
-use crate::coaching_relationship::seat_is_member;
-use crate::coaching_relationship_kind::Seat;
+use crate::coaching_relationship::both_seats_are_members;
 use crate::coaching_session::not_started;
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation, Status};
 use crate::coaching_session_pending_reschedule::is_unannounced;
@@ -267,8 +266,7 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
             )))
             .not(),
         )
-        .filter(seat_is_member(Seat::CoachId))
-        .filter(seat_is_member(Seat::CoacheeId))
+        .filter(both_seats_are_members())
 }
 
 /// Requests whose requested start hasn't passed by `now`, naive UTC: the query form of

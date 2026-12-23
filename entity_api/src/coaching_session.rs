@@ -1,6 +1,8 @@
 use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session;
-use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
+use crate::coaching_relationship::{
+    self, accessible_to, select_membership, Participant, WithMembership,
+};
 use crate::duration::Duration;
 use crate::mutate::UpdateMap;
 use chrono::NaiveDateTime;
@@ -30,6 +32,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use utoipa::ToSchema;
 
 /// Resolve the duration for a new coaching session via the defaulting cascade.
@@ -1135,6 +1138,44 @@ pub async fn find_by_user(
     find_by_user_filtered(db, viewer, SessionQueryOptions::default()).await
 }
 
+/// `viewer`'s sessions in relationships they may access (see [`accessible_to`]) that start
+/// within `window`, earliest first.
+pub async fn find_by_user_starting_in(
+    db: &impl ConnectionTrait,
+    viewer: &Visibility,
+    window: Range<NaiveDateTime>,
+) -> Result<Vec<Model>, Error> {
+    find_by_user_filtered(
+        db,
+        viewer,
+        SessionQueryOptions {
+            starts_at_or_after: Some(window.start),
+            starts_before: Some(window.end),
+            sort_column: Some(Column::Date),
+            sort_order: Some(Order::Asc),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Whether session `session_id` belongs to a relationship `a` and `b` share while both are
+/// still members of its organization (see [`coaching_relationship::members_between`]).
+pub async fn is_between_members(
+    db: &impl ConnectionTrait,
+    session_id: Id,
+    a: Id,
+    b: Id,
+) -> Result<bool, Error> {
+    let session = Entity::find_by_id(session_id)
+        .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
+        .filter(coaching_relationship::members_between(a, b))
+        .one(db)
+        .await?;
+
+    Ok(session.is_some())
+}
+
 /// One row of the monthly count aggregation for the user's coaching sessions.
 ///
 /// `month` is `"YYYY-MM"` in the caller-supplied timezone's local calendar; a
@@ -1402,6 +1443,10 @@ pub struct SessionQueryOptions {
     /// `to_date` as calendar-day boundaries in that zone. `None` = UTC-naive.
     /// Validate upstream (web layer); this layer trusts the value.
     pub tz: Option<String>,
+    /// Filter sessions starting at or after this UTC instant.
+    pub starts_at_or_after: Option<NaiveDateTime>,
+    /// Filter sessions starting strictly before this UTC instant.
+    pub starts_before: Option<NaiveDateTime>,
     /// Column to sort results by
     pub sort_column: Option<coaching_sessions::Column>,
     /// Sort direction (ascending or descending)
@@ -1465,6 +1510,12 @@ async fn find_by_user_filtered(
         })
         .apply_if(lower_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
         .apply_if(upper_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
+        .apply_if(options.starts_at_or_after, |q: Select<Entity>, start| {
+            q.filter(coaching_sessions::Column::Date.gte(start))
+        })
+        .apply_if(options.starts_before, |q: Select<Entity>, end| {
+            q.filter(coaching_sessions::Column::Date.lt(end))
+        })
         .apply_if(
             options.sort_column.zip(options.sort_order),
             |q: Select<Entity>, (col, ord)| q.order_by(col, ord),

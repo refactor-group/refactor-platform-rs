@@ -732,12 +732,17 @@ impl LapsedMembership {
     }
 
     fn member_of(&self, organization_ids: &[Id]) -> Visibility {
-        Visibility {
-            user_id: self.user,
-            is_super_admin: false,
-            admin_org_ids: vec![],
-            member_org_ids: organization_ids.to_vec(),
-        }
+        member_of(self.user, organization_ids)
+    }
+}
+
+/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
+pub fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
+    Visibility {
+        user_id,
+        is_super_admin: false,
+        admin_org_ids: vec![],
+        member_org_ids: organization_ids.to_vec(),
     }
 }
 

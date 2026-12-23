@@ -2,6 +2,7 @@
 
 use crate::meeting_provider::Provider;
 use crate::Id;
+use chrono::TimeDelta;
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -90,6 +91,49 @@ impl Model {
     pub fn has_started(&self, now: DateTime) -> bool {
         self.date <= now
     }
+
+    /// When this session ends, naive UTC like `date`.
+    pub fn ends_at(&self) -> DateTime {
+        self.date + TimeDelta::minutes(self.duration_minutes.into())
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn a_45_minute_session_ends_45_minutes_after_it_starts() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 23)
+            .and_then(|day| day.and_hms_opt(14, 30, 0))
+            .expect("a valid start");
+        let session = Model {
+            id: Id::new_v4(),
+            coaching_relationship_id: Id::new_v4(),
+            coaching_session_series_id: None,
+            ical_sequence: 0,
+            ical_recurrence_id: None,
+            collab_document_name: None,
+            date: start,
+            duration_minutes: 45,
+            title: None,
+            meeting_url: None,
+            provider: None,
+            created_at: chrono::Utc::now().into(),
+            updated_at: chrono::Utc::now().into(),
+            hydrated_at: None,
+            scheduled_by_user_id: Id::new_v4(),
+            meeting_url_created_by_user_id: None,
+        };
+
+        assert_eq!(
+            session.ends_at(),
+            NaiveDate::from_ymd_opt(2026, 12, 23)
+                .and_then(|day| day.and_hms_opt(15, 15, 0))
+                .expect("a valid end")
+        );
+    }
+}
