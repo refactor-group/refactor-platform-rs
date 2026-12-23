@@ -724,7 +724,7 @@ jobs:
             CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
             grep -qx 'config.alloy' <<< "$CHANGED" && RECREATE+=(alloy)
             grep -qx 'loki-config.yml' <<< "$CHANGED" && RECREATE+=(loki)
-            grep -qx 'prometheus.yml' <<< "$CHANGED" && RECREATE+=(prometheus)
+            grep -qxE 'prometheus(-rules)?\.yml' <<< "$CHANGED" && RECREATE+=(prometheus)
             grep -q '^grafana/' <<< "$CHANGED" && RECREATE+=(grafana)
 
             # Called only in conditions, where set -e is off, so each step returns its failure.
