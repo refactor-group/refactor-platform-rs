@@ -2,10 +2,11 @@
 
 use meeting_auth::oauth::token::Plain;
 use meeting_auth::oauth::UserInfo;
-use sea_orm::{DatabaseBackend, DatabaseConnection, MockDatabase};
+use sea_orm::{DatabaseBackend, MockDatabase};
 use service::config::Config;
 
 use super::*;
+use crate::test_utils::mock::statements;
 
 fn connection(account_id: Option<&str>) -> OauthConnectionModel {
     let now = chrono::Utc::now();
@@ -41,19 +42,6 @@ fn plain_tokens() -> Plain {
         refresh_token: None,
         expires_at: None,
     }
-}
-
-fn statements(db: DatabaseConnection) -> Vec<String> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| {
-            transaction
-                .statements()
-                .iter()
-                .map(|statement| statement.sql.clone())
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 /// No connection for the provider means no account id, and nothing else is attempted.

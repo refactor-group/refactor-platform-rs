@@ -1299,8 +1299,8 @@ mod tests {
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::mock::{
-        both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, user_with_email, Mailbox,
+        assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
+        no_pending_move_requests, statements, user_with_email, Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1410,8 +1410,8 @@ mod tests {
         }
     }
 
-    /// Every statement `db` ran, in order.
-    fn statements(db: sea_orm::DatabaseConnection) -> Vec<Statement> {
+    /// Every statement `db` ran, in order, with its bound values.
+    fn full_statements(db: sea_orm::DatabaseConnection) -> Vec<Statement> {
         db.into_transaction_log()
             .iter()
             .flat_map(|txn| txn.statements())
@@ -1560,7 +1560,7 @@ mod tests {
         .await?;
 
         assert!(mailbox.recipients().is_empty(), "no provider is called");
-        let statements = statements(db);
+        let statements = full_statements(db);
         let write = assert_one_write_last(&statements, p.coachee.id, p.coach.id);
         let stamp = position(
             &statements,
@@ -1754,26 +1754,22 @@ mod tests {
             .flat_map(|txn| txn.statements())
             .map(|stmt| stmt.sql.clone())
             .collect();
-        let at = |needle: &str| first(&sql, needle);
-        let begin = at("BEGIN");
-        let sessions_insert = at(r#"INSERT INTO "refactor_platform"."coaching_sessions""#);
-        let stamps = at(r#"INSERT INTO "refactor_platform"."coaching_session_notices""#);
-        let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
-        let write = at(OUTBOX_WRITE);
-        let commit = at("COMMIT");
         assert!(
-            sql[..begin]
-                .iter()
+            sql.iter()
+                .take_while(|q| !q.contains("BEGIN"))
                 .all(|q| !q.contains("pg_advisory_xact_lock")),
             "{sql:?}"
         );
-        assert!(
-            begin < sessions_insert
-                && sessions_insert < stamps
-                && stamps < outbox_lock
-                && outbox_lock < write
-                && write < commit,
-            "{sql:?}"
+        assert_in_order(
+            &sql,
+            &[
+                "BEGIN",
+                r#"INSERT INTO "refactor_platform"."coaching_sessions""#,
+                r#"INSERT INTO "refactor_platform"."coaching_session_notices""#,
+                "pg_advisory_xact_lock($1, $2)",
+                OUTBOX_WRITE,
+                "COMMIT",
+            ],
         );
         Ok(())
     }
@@ -2090,7 +2086,7 @@ mod tests {
             .await
             .expect("the delete succeeds");
 
-        (statements(db), mailbox.recipients())
+        (full_statements(db), mailbox.recipients())
     }
 
     /// A series delete writes its cancellations after the session locks and the series row,
@@ -2209,10 +2205,6 @@ mod tests {
         (series, rule, sessions)
     }
 
-    fn written_sql(db: sea_orm::DatabaseConnection) -> Vec<String> {
-        statements(db).into_iter().map(|stmt| stmt.sql).collect()
-    }
-
     fn is_write(sql: &str) -> bool {
         ["DELETE", "UPDATE", "INSERT"]
             .iter()
@@ -2283,7 +2275,7 @@ mod tests {
         .unwrap_err();
 
         assert_coachee_not_a_member(err, &relationship);
-        let sql = written_sql(db);
+        let sql = statements(db);
         assert!(writes(&sql).is_empty(), "a refusal must not write: {sql:?}");
     }
 
@@ -2327,7 +2319,7 @@ mod tests {
         assert!(!rescheduled.changed);
         assert_eq!(rescheduled.series.ical_sequence, 3, "SEQUENCE not burned");
         assert_eq!(rescheduled.sessions, sessions[1..].to_vec());
-        let sql = written_sql(db);
+        let sql = statements(db);
         assert!(writes(&sql).is_empty(), "a no-op must not write: {sql:?}");
         Ok(())
     }
@@ -2399,7 +2391,7 @@ mod tests {
 
         assert!(!rescheduled.changed);
         assert_eq!(rescheduled.sessions, sessions[1..].to_vec());
-        let sql = written_sql(db);
+        let sql = statements(db);
         assert!(writes(&sql).is_empty(), "a no-op must not write: {sql:?}");
         assert_eq!(mailbox.recipients(), Vec::<String>::new());
         Ok(())
@@ -2459,7 +2451,7 @@ mod tests {
             details["coaching_session_ids"],
             serde_json::json!([with_note])
         );
-        let sql = written_sql(db);
+        let sql = statements(db);
         assert!(writes(&sql).is_empty(), "a refusal must not write: {sql:?}");
 
         // Session locks, then the series row, then its sessions, then the leftovers, then
@@ -2818,7 +2810,7 @@ mod tests {
             .expect("the invite is written");
 
         assert!(mailbox.recipients().is_empty(), "no provider is called");
-        let sql = written_sql(db);
+        let sql = statements(db);
         let at = |needle: &str| first(&sql, needle);
         let session_locks = sql
             .iter()

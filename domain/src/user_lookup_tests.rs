@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_utils::mock::statements;
 use crate::user_lookup_attempts;
 use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
 
@@ -15,19 +16,6 @@ fn exec() -> MockExecResult {
         last_insert_id: 0,
         rows_affected: 0,
     }
-}
-
-/// Every statement the mock saw, in order.
-fn statements(db: sea_orm::DatabaseConnection) -> Vec<String> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| {
-            transaction
-                .statements()
-                .iter()
-                .map(|statement| statement.sql.clone())
-        })
-        .collect()
 }
 
 /// Counting and inserting are two statements, so without the lock a burst of

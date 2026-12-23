@@ -1,7 +1,7 @@
 use super::*;
 use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::mock::{user_with_email, Mailbox};
+use crate::test_utils::mock::{assert_in_order, statements, user_with_email, Mailbox};
 use crate::Actor;
 use crate::{coaching_relationships, organizations, user_roles};
 use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult};
@@ -108,19 +108,6 @@ fn entity_error_kind(error: &Error) -> &EntityErrorKind {
         DomainErrorKind::Internal(InternalErrorKind::Entity(kind)) => kind,
         other => panic!("expected an entity error, got {other:?}"),
     }
-}
-
-/// Every statement the mock saw, flattened across transactions.
-fn statements(db: sea_orm::DatabaseConnection) -> Vec<String> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| {
-            transaction
-                .statements()
-                .iter()
-                .map(|statement| statement.sql.clone())
-        })
-        .collect()
 }
 
 /// Every statement the mock saw, in order, across transactions.
@@ -360,25 +347,16 @@ async fn attach_to_organization_writes_the_email_last_in_its_transaction() -> Re
     .await?;
 
     assert!(mailbox.recipients().is_empty(), "no provider is called");
-    let sql = statements(db);
-    let at = |needle: &str| {
-        sql.iter()
-            .position(|statement| statement.contains(needle))
-            .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-    };
-    let begin = at("BEGIN");
-    let membership = at(r#"INSERT INTO "refactor_platform"."user_roles""#);
-    let audit = at(r#"INSERT INTO "refactor_platform"."user_role_changes""#);
-    let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
-    let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
-    let commit = at("COMMIT");
-    assert!(
-        begin < membership
-            && membership < audit
-            && audit < outbox_lock
-            && outbox_lock < write
-            && write < commit,
-        "{sql:?}"
+    assert_in_order(
+        &statements(db),
+        &[
+            "BEGIN",
+            r#"INSERT INTO "refactor_platform"."user_roles""#,
+            r#"INSERT INTO "refactor_platform"."user_role_changes""#,
+            "pg_advisory_xact_lock($1, $2)",
+            r#"INSERT INTO "refactor_platform"."email_outbox""#,
+            "COMMIT",
+        ],
     );
 
     Ok(())

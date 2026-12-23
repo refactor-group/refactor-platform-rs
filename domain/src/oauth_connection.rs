@@ -436,6 +436,7 @@ mod sqlite_tests;
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
+    use crate::test_utils::mock::statements;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
 
     fn test_model() -> OauthConnectionModel {
@@ -458,20 +459,6 @@ mod tests {
 
     /// 32 bytes hex, matching what `encryption::encrypt` expects.
     const TEST_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    /// Every statement the mock saw, flattened across transactions.
-    fn statements(db: DatabaseConnection) -> Vec<String> {
-        db.into_transaction_log()
-            .iter()
-            .flat_map(|transaction| {
-                transaction
-                    .statements()
-                    .iter()
-                    .map(|statement| statement.sql.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
 
     /// An unusable revoke path must never strand the user in a connected-but-broken state.
     #[tokio::test]

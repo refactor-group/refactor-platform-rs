@@ -1471,8 +1471,8 @@ mod tests {
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::{composing, composing_with};
     use crate::test_utils::mock::{
-        both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, recording_publisher, user_with_email, Mailbox,
+        assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
+        no_pending_move_requests, recording_publisher, statements, user_with_email, Mailbox,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -2273,16 +2273,15 @@ mod tests {
             })
             .find(|sql| sql.iter().any(|q| q.contains("email_outbox")))
             .unwrap_or_else(|| panic!("no outbox write: {log:?}"));
-        let at = |needle: &str| {
-            txn.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {txn:?}"))
-        };
-        let bump = at(r#"UPDATE "refactor_platform"."coaching_sessions""#);
-        let lock = at("pg_advisory_xact_lock");
-        let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
-        let settle = at(r#"DELETE FROM "refactor_platform"."coaching_session_pending_invites""#);
-        assert!(bump < lock && lock < write && write < settle, "{txn:?}");
+        assert_in_order(
+            &txn,
+            &[
+                r#"UPDATE "refactor_platform"."coaching_sessions""#,
+                "pg_advisory_xact_lock",
+                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                r#"DELETE FROM "refactor_platform"."coaching_session_pending_invites""#,
+            ],
+        );
     }
 
     /// An in-progress goal of `relationship` and its link to `session`.
@@ -2594,14 +2593,14 @@ mod tests {
         (session, hydrated)
     }
 
-    /// Every statement the mock database saw.
-    fn statements(log: &[Transaction]) -> Vec<&Statement> {
+    /// Every statement the mock database saw, with its bound values.
+    fn full_statements(log: &[Transaction]) -> Vec<&Statement> {
         log.iter().flat_map(|txn| txn.statements()).collect()
     }
 
     /// The UPDATE that marks the session hydrated.
     fn hydrating_update(log: &[Transaction]) -> String {
-        statements(log)
+        full_statements(log)
             .into_iter()
             .find(|s| {
                 s.sql
@@ -2613,7 +2612,7 @@ mod tests {
 
     /// Whether any OAuth connection lookup named `user_id`.
     fn looked_up_connection_of(log: &[Transaction], user_id: Id) -> bool {
-        statements(log).into_iter().any(|s| {
+        full_statements(log).into_iter().any(|s| {
             s.sql.contains(r#""oauth_connections""#)
                 && format!("{:?}", s.values).contains(&user_id.to_string())
         })
@@ -3168,22 +3167,11 @@ mod tests {
 
         delete_as_anyone(&db, &config, session.id).await?;
 
-        let sql: Vec<String> = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect();
-
-        let bump = sql
-            .iter()
-            .position(|q| q.contains(r#""ical_sequence" = "ical_sequence" + "#))
-            .unwrap_or_else(|| panic!("no self-referential SEQUENCE bump: {sql:?}"));
-        let del = sql
-            .iter()
-            .position(|q| q.contains("DELETE"))
-            .unwrap_or_else(|| panic!("no DELETE: {sql:?}"));
-        assert!(bump < del, "the bump must precede the delete: {sql:?}");
+        // the bump must precede the delete
+        assert_in_order(
+            &statements(db),
+            &[r#""ical_sequence" = "ical_sequence" + "#, "DELETE"],
+        );
         Ok(())
     }
 
@@ -3232,25 +3220,8 @@ mod tests {
 
         delete_as_anyone(&db, &config, session.id).await?;
 
-        let sql: Vec<String> = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect();
-
-        let keys = sql
-            .iter()
-            .position(|q| q.contains("coaching_session_images"))
-            .unwrap_or_else(|| panic!("no read of the image storage keys: {sql:?}"));
-        let del = sql
-            .iter()
-            .position(|q| q.contains("DELETE"))
-            .unwrap_or_else(|| panic!("no DELETE: {sql:?}"));
-        assert!(
-            keys < del,
-            "the keys must be read before the cascade destroys them: {sql:?}"
-        );
+        // the keys must be read before the cascade destroys them
+        assert_in_order(&statements(db), &["coaching_session_images", "DELETE"]);
         Ok(())
     }
 
@@ -3285,12 +3256,7 @@ mod tests {
             .await
             .expect_err("the foreign key refuses the delete");
 
-        let sql: Vec<String> = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect();
+        let sql = statements(db);
         assert!(
             !sql.iter().any(|q| q.contains("coaching_relationships")),
             "a refusal must not load the cancellation's recipients: {sql:?}"
@@ -3324,12 +3290,7 @@ mod tests {
         delete_as_anyone(&db, &config, session.id).await?;
 
         tiptap.assert_async().await;
-        let sql: Vec<String> = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect();
+        let sql = statements(db);
         assert!(
             sql.iter().any(|q| q.contains("DELETE")),
             "the row delete ran: {sql:?}"

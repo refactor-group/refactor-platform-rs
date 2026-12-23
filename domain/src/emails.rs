@@ -1537,12 +1537,10 @@ impl MoveDeclinedNotice {
         let Some(Self { notice, members }) = notice else {
             return Ok(());
         };
-        let requester: Vec<Id> = members
-            .iter()
-            .copied()
-            .filter(|id| *id == declined.requester_id)
-            .collect();
-        let emails = notice.envelopes(session, &requester, |copy, url| {
+        if !members.contains(&declined.requester_id) {
+            return Ok(());
+        }
+        let emails = notice.envelopes(session, &[declined.requester_id], |copy, url| {
             copy.move_declined(declined, url)
         });
         write(txn, emails).await.map(|_| ())
