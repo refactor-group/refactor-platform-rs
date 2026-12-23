@@ -3,7 +3,7 @@
 {% block title %}Your requested {{ email.parties.session_label }} reschedule was declined{% endblock %}
 
 {% block content -%}
-{{ email.parties.other.full_name }} wasn't able to move your {{ email.parties.session_label }}, so it stays at its current time.
+{{ email.parties.other.full_name }} can't make the time you requested, so your {{ email.parties.session_label }} stays at its current time.
 
 When: {{ email.when.date }} at {{ email.when.time }}
 You requested: {{ email.requested.date }} at {{ email.requested.time }}

@@ -6,7 +6,7 @@
 {% block title %}Your requested {{ email.parties.session_label }} reschedule was declined{% endblock %}
 
 {% block content -%}
-<p><strong>{{ email.parties.other.full_name }}</strong> wasn't able to move your {{ email.parties.session_label }}, so it stays at its current time.</p>
+<p><strong>{{ email.parties.other.full_name }}</strong> can't make the time you requested, so your {{ email.parties.session_label }} stays at its current time.</p>
 {% call m::details() -%}
 {% call m::row("When") %}{{ email.when.date }} at {{ email.when.time }}{% endcall %}
 {% call m::row("You requested") %}{{ email.requested.date }} at {{ email.requested.time }}{% endcall %}
