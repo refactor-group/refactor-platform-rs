@@ -491,13 +491,8 @@ mod tests {
         .await
         .expect("the request is accepted");
 
-        let log = db.into_transaction_log();
-        let locks = |sql: &str, table: &str| {
-            sql.split(" WHERE ").next().is_some_and(|select| {
-                select.ends_with(&format!(r#"FROM "refactor_platform"."{table}""#))
-            }) && sql.ends_with("FOR UPDATE")
-        };
-        let txn = log
+        let txn = db
+            .into_transaction_log()
             .iter()
             .map(|txn| {
                 txn.statements()
@@ -505,21 +500,32 @@ mod tests {
                     .map(|statement| statement.sql.clone())
                     .collect::<Vec<_>>()
             })
-            .find(|sql| sql.iter().any(|sql| locks(sql, "coaching_sessions")))
-            .expect("a transaction locks the session");
-        let at = |table: &str| {
-            txn.iter()
-                .position(|sql| locks(sql, table))
-                .unwrap_or_else(|| panic!("no lock on {table}: {txn:?}"))
-        };
+            .find(|sql| {
+                sql.iter().any(|sql| {
+                    sql.starts_with(
+                        r#"UPDATE "refactor_platform"."coaching_session_move_requests""#,
+                    )
+                })
+            })
+            .expect("a transaction settles the request");
         assert_eq!(txn.first().map(String::as_str), Some("BEGIN"), "{txn:?}");
         assert_eq!(txn.last().map(String::as_str), Some("COMMIT"), "{txn:?}");
-        assert_eq!(at("coaching_sessions"), 1, "{txn:?}");
-        assert_eq!(at("coaching_session_move_requests"), 2, "{txn:?}");
-        assert!(
-            txn.iter().any(|sql| sql
-                .starts_with(r#"UPDATE "refactor_platform"."coaching_session_move_requests""#)),
-            "the request is settled in the same transaction: {txn:?}"
+        assert_locks_session_then_request(&txn);
+    }
+
+    /// Fails unless `sql` locks the session row before the request row.
+    fn assert_locks_session_then_request(sql: &[String]) {
+        let locks: Vec<String> = sql
+            .iter()
+            .filter(|sql| sql.ends_with("FOR UPDATE"))
+            .cloned()
+            .collect();
+        assert_in_order(
+            &locks,
+            &[
+                r#"FROM "refactor_platform"."coaching_sessions""#,
+                r#"FROM "refactor_platform"."coaching_session_move_requests""#,
+            ],
         );
     }
 
@@ -633,20 +639,7 @@ mod tests {
             .expect("the coach is emailed");
 
         let sql = statements(db);
-        let session_lock = sql
-            .iter()
-            .position(|q| {
-                q.starts_with(r#"SELECT "coaching_sessions"."#) && q.ends_with("FOR UPDATE")
-            })
-            .unwrap_or_else(|| panic!("no session lock: {sql:?}"));
-        let request_lock = sql
-            .iter()
-            .position(|q| {
-                q.starts_with(r#"SELECT "coaching_session_move_requests"."#)
-                    && q.ends_with("FOR UPDATE")
-            })
-            .unwrap_or_else(|| panic!("no request lock: {sql:?}"));
-        assert!(session_lock < request_lock, "{sql:?}");
+        assert_locks_session_then_request(&sql);
         assert_writes_request_then_email(&sql);
     }
 
