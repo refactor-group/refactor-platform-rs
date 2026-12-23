@@ -1,4 +1,4 @@
-use super::error::{only_updated, EntityApiErrorKind, Error};
+use super::error::{only_updated, Error};
 use crate::cancelled_coaching_session_series;
 pub use entity::coaching_session_series::Model;
 use entity::coaching_session_series::{ActiveModel, Column, Entity};
@@ -31,10 +31,7 @@ pub async fn create(db: &impl ConnectionTrait, model: Model) -> Result<Model, Er
 }
 
 pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// Reads a series and locks its row until the transaction ends, so its rule cannot change
@@ -119,6 +116,7 @@ pub async fn delete(db: &impl ConnectionTrait, id: Id) -> Result<bool, Error> {
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
+    use crate::error::EntityApiErrorKind;
     use sea_orm::{DatabaseBackend, MockDatabase, Transaction};
 
     fn sample_model() -> Model {

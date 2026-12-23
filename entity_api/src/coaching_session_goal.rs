@@ -141,10 +141,7 @@ async fn insert_link_row(
 ///
 /// Returns `Error` with `RecordNotFound` if the record does not exist.
 pub async fn find_by_id(db: &DatabaseConnection, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// Finds a join-table record by id and eagerly loads the coaching relationship

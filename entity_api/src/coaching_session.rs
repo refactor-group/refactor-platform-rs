@@ -231,10 +231,7 @@ pub async fn bulk_create_recurring(
 }
 
 pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// The session transcript analysis `id` read, or `None` when either is gone.

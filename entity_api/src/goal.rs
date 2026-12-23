@@ -196,10 +196,7 @@ pub async fn delete_by_id(db: &DatabaseConnection, id: Id) -> Result<Model, Erro
 }
 
 pub async fn find_by_id(db: &DatabaseConnection, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// Finds all in-progress goals (`InProgress` status) for a given coaching relationship.

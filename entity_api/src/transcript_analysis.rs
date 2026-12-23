@@ -9,7 +9,7 @@ use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, Order, QueryOrder, QuerySelect,
 };
 
-use super::error::{EntityApiErrorKind, Error};
+use super::error::Error;
 
 /// The row while it still holds `claimed`'s claim: same attempt and the same claim time, so
 /// neither a retaken claim nor one made after a restart reset the attempts can match.
@@ -48,10 +48,7 @@ pub async fn find_by_ids<C: ConnectionTrait>(db: &C, ids: Vec<Id>) -> Result<Vec
 
 /// The analysis with `id`; a `RecordNotFound` error when there is none.
 pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// Records a pending analysis for a transcription and target.
