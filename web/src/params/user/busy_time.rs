@@ -80,6 +80,7 @@ mod tests {
         }
     }
 
+    /// BUSY-20
     #[test]
     fn a_full_query_compiles_into_the_window_and_session() {
         let query = format!(
@@ -98,18 +99,21 @@ mod tests {
         );
     }
 
+    /// BUSY-15
     #[test]
     fn a_missing_from_is_named() {
         let query = format!("to={}", at(TimeDelta::days(1)));
         assert_eq!(rejection(&query), "`from` is required.");
     }
 
+    /// BUSY-15
     #[test]
     fn an_unparseable_to_is_named() {
         let query = format!("from={}&to=tomorrow", at(TimeDelta::zero()));
         assert!(rejection(&query).starts_with("`to` must be a datetime"));
     }
 
+    /// BUSY-16
     #[test]
     fn an_empty_window_is_refused() {
         let query = format!(
@@ -120,6 +124,7 @@ mod tests {
         assert_eq!(rejection(&query), WindowError::Empty.to_string());
     }
 
+    /// BUSY-14
     #[test]
     fn a_window_longer_than_the_longest_span_is_refused() {
         let query = format!(
@@ -130,6 +135,7 @@ mod tests {
         assert_eq!(rejection(&query), WindowError::TooLong.to_string());
     }
 
+    /// BUSY-17
     #[test]
     fn an_except_session_id_that_is_no_uuid_is_named() {
         let query = format!(

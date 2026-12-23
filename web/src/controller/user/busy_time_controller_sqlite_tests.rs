@@ -22,6 +22,7 @@ fn next_day(user: Id) -> String {
     )
 }
 
+/// BUSY-01
 #[tokio::test]
 async fn a_coachee_reads_their_coachs_busy_times_as_start_and_end_only() {
     within_time_limit(async {
@@ -43,6 +44,7 @@ async fn a_coachee_reads_their_coachs_busy_times_as_start_and_end_only() {
     .await;
 }
 
+/// BUSY-06
 #[tokio::test]
 async fn a_caller_sharing_no_relationship_is_forbidden() {
     within_time_limit(async {
@@ -57,6 +59,7 @@ async fn a_caller_sharing_no_relationship_is_forbidden() {
     .await;
 }
 
+/// BUSY-15
 #[tokio::test]
 async fn a_bad_window_is_the_structured_400() {
     within_time_limit(async {
@@ -76,6 +79,7 @@ async fn a_bad_window_is_the_structured_400() {
     .await;
 }
 
+/// BUSY-09
 #[tokio::test]
 async fn a_signed_out_request_is_refused() {
     within_time_limit(assert_signed_out_refused(|app| {

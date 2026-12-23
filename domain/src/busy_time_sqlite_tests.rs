@@ -105,6 +105,7 @@ fn hour_at(start: i64) -> Block {
     }
 }
 
+/// BUSY-01
 #[tokio::test]
 async fn a_coachee_may_view_their_coach() -> Result<(), Error> {
     within_time_limit(async {
@@ -115,6 +116,7 @@ async fn a_coachee_may_view_their_coach() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-02
 #[tokio::test]
 async fn a_coach_may_view_their_coachee() -> Result<(), Error> {
     within_time_limit(async {
@@ -125,6 +127,7 @@ async fn a_coach_may_view_their_coachee() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-03
 #[tokio::test]
 async fn a_colleague_may_view_a_colleague() -> Result<(), Error> {
     within_time_limit(async {
@@ -135,6 +138,7 @@ async fn a_colleague_may_view_a_colleague() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-05
 #[tokio::test]
 async fn no_one_views_themselves() -> Result<(), Error> {
     within_time_limit(async {
@@ -147,6 +151,7 @@ async fn no_one_views_themselves() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-06
 #[tokio::test]
 async fn a_stranger_may_not_view() -> Result<(), Error> {
     within_time_limit(async {
@@ -159,6 +164,7 @@ async fn a_stranger_may_not_view() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-08
 #[tokio::test]
 async fn no_one_views_a_person_removed_from_the_organization() -> Result<(), Error> {
     within_time_limit(async {
@@ -170,6 +176,7 @@ async fn no_one_views_a_person_removed_from_the_organization() -> Result<(), Err
     .await
 }
 
+/// BUSY-04, BUSY-11
 #[tokio::test]
 async fn busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left(
 ) -> Result<(), Error> {
@@ -181,6 +188,7 @@ async fn busy_times_span_organizations_and_kinds_but_skip_an_organization_the_us
     .await
 }
 
+/// BUSY-19
 #[tokio::test]
 async fn a_session_that_started_before_the_window_shows_trimmed_to_it() -> Result<(), Error> {
     within_time_limit(async {
@@ -209,6 +217,7 @@ async fn a_session_that_started_before_the_window_shows_trimmed_to_it() -> Resul
     .await
 }
 
+/// BUSY-20
 #[tokio::test]
 async fn a_session_the_two_share_can_be_left_out() -> Result<(), Error> {
     within_time_limit(async {
@@ -219,6 +228,7 @@ async fn a_session_the_two_share_can_be_left_out() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-21
 #[tokio::test]
 async fn a_session_with_someone_else_is_not_left_out() -> Result<(), Error> {
     within_time_limit(async {
@@ -232,6 +242,7 @@ async fn a_session_with_someone_else_is_not_left_out() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-22
 #[tokio::test]
 async fn an_unknown_session_changes_nothing() -> Result<(), Error> {
     within_time_limit(async {
@@ -245,6 +256,7 @@ async fn an_unknown_session_changes_nothing() -> Result<(), Error> {
     .await
 }
 
+/// BUSY-01
 #[tokio::test]
 async fn the_report_holds_nothing_but_times() -> Result<(), Error> {
     within_time_limit(async {

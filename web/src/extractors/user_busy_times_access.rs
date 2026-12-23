@@ -83,6 +83,7 @@ mod tests {
             .append_query_results([relationships])
     }
 
+    /// BUSY-01
     #[tokio::test]
     async fn a_caller_sharing_a_relationship_is_admitted() {
         let w = support::fixture();
@@ -93,6 +94,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
+    /// BUSY-06
     #[tokio::test]
     async fn a_caller_sharing_no_relationship_is_forbidden() {
         let w = support::fixture();

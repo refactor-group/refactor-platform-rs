@@ -35,12 +35,12 @@ impl fmt::Display for WindowError {
         match self {
             WindowError::Empty => write!(
                 f,
-                "`to` must be later than both `from` and now, and `from` no more than {} days from now",
+                "`to` must be later than both `from` and now, and `from` no more than {} days from now.",
                 MAX_AHEAD.num_days()
             ),
             WindowError::TooLong => write!(
                 f,
-                "`from` to `to` must span no more than {} days",
+                "`from` to `to` must span no more than {} days.",
                 MAX_SPAN.num_days()
             ),
         }
@@ -237,12 +237,14 @@ mod tests {
         Block { start, end }
     }
 
+    /// BUSY-12
     #[test]
     fn a_past_from_becomes_now() {
         let window = Window::new(hours(-5), hours(5), now()).expect("a valid window");
         assert_eq!((window.from(), window.to()), (now(), hours(5)));
     }
 
+    /// BUSY-13
     #[test]
     fn a_to_past_the_horizon_becomes_the_horizon() {
         let window = Window::new(
@@ -254,6 +256,7 @@ mod tests {
         assert_eq!(window.to(), now() + MAX_AHEAD);
     }
 
+    /// BUSY-16
     #[test]
     fn a_to_not_after_the_clamped_from_is_refused() {
         assert_eq!(
@@ -262,11 +265,13 @@ mod tests {
         );
     }
 
+    /// BUSY-14
     #[test]
     fn a_window_of_exactly_the_longest_span_is_accepted() {
         assert!(Window::new(hours(0), now() + MAX_SPAN, now()).is_ok());
     }
 
+    /// BUSY-14
     #[test]
     fn a_window_a_minute_longer_than_the_longest_span_is_refused() {
         assert_eq!(
@@ -275,6 +280,7 @@ mod tests {
         );
     }
 
+    /// BUSY-19
     #[test]
     fn a_session_that_started_before_the_window_is_trimmed_to_its_start() {
         let sessions = [session(hours(-1), 120)];
@@ -284,6 +290,7 @@ mod tests {
         );
     }
 
+    /// BUSY-19
     #[test]
     fn a_session_running_past_the_window_is_trimmed_to_its_end() {
         let sessions = [session(hours(9), 120)];
@@ -293,12 +300,14 @@ mod tests {
         );
     }
 
+    /// BUSY-19
     #[test]
     fn a_session_ending_as_the_window_starts_is_left_out() {
         let sessions = [session(hours(-1), 60)];
         assert_eq!(blocks(&sessions, &window(), None), []);
     }
 
+    /// BUSY-18
     #[test]
     fn overlapping_sessions_merge() {
         let sessions = [session(hours(1), 120), session(hours(2), 120)];
@@ -308,6 +317,7 @@ mod tests {
         );
     }
 
+    /// BUSY-18
     #[test]
     fn touching_sessions_merge() {
         let sessions = [session(hours(1), 60), session(hours(2), 60)];
@@ -317,6 +327,7 @@ mod tests {
         );
     }
 
+    /// BUSY-18
     #[test]
     fn sessions_with_a_gap_stay_apart() {
         let sessions = [session(hours(1), 60), session(hours(3), 60)];
@@ -326,6 +337,7 @@ mod tests {
         );
     }
 
+    /// BUSY-20
     #[test]
     fn the_excluded_session_is_dropped_but_one_overlapping_it_stays() {
         let (excluded, overlapping) = (session(hours(1), 120), session(hours(2), 60));
@@ -339,6 +351,7 @@ mod tests {
         );
     }
 
+    /// BUSY-18
     #[test]
     fn blocks_are_sorted_though_sessions_are_not() {
         let sessions = [session(hours(5), 60), session(hours(1), 60)];
