@@ -268,14 +268,15 @@ Wait out the settle.
   and wait one tick.
 - **Expect** one `move_requested` row and one capture now.
 
-### E. Without FRONTEND_BASE_URL nothing is sent or stamped
+### E. With FRONTEND_BASE_URL empty nothing is sent or stamped
 
-Reset. Restart the backend without it:
+Reset. Restart the backend with it set empty. Leaving it out is not enough: the backend loads
+`.env`, which sets it.
 
 ```sh
 kill $BACKEND_PID; wait $BACKEND_PID 2>/dev/null
 RESEND_BASE_URL=http://localhost:4555 RESEND_API_KEY=re_mock_capture_key \
-SESSION_RESCHEDULE_SETTLE_SECONDS=30 \
+FRONTEND_BASE_URL= SESSION_RESCHEDULE_SETTLE_SECONDS=30 \
   ./target/debug/refactor_platform_rs -l INFO --port 4001 --database-url "$DB" \
   >> /tmp/move_request_backend.log 2>&1 &
 BACKEND_PID=$!
