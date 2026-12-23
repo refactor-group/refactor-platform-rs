@@ -39,6 +39,7 @@
 //! could not finish what it found returns [`Outcome::partial`], which the scheduler
 //! reports at WARN so a failing tick is never mistaken for an idle one.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -106,6 +107,18 @@ impl Outcome {
             attempted,
         }
     }
+}
+
+/// How many of `items` `handle` reports handled, running it on each in order, one at a time.
+pub(crate) async fn count_handled<'a, T, F: Future<Output = bool>>(
+    items: &'a [T],
+    mut handle: impl FnMut(&'a T) -> F,
+) -> u64 {
+    let mut handled = 0;
+    for item in items {
+        handled += u64::from(handle(item).await);
+    }
+    handled
 }
 
 /// Whether a job's first tick fires at startup or one interval later.

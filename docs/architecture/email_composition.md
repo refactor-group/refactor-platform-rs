@@ -168,16 +168,19 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
 - **Move requested**: the pending reschedule sweep writes the coach's email about a request
   that has stayed pending for the settle period, in a transaction that locks the session and
   then the request, rechecks that the coach is still owed it and records them emailed. A
-  `MoveRequestNotice` loads the parties and who is still a member before the transaction;
+  `MoveRequestNotice` loads the parties before the transaction (whom it reaches is the sweep's
+  owed rule);
   inside it the copy is rendered from the session and request as locked: the other
   participant's name, the session's start (Now) and the requested start, each in the coach's
   zone, the requester's note, and a "Review request" button to the session page. It goes in
-  the relationship's conversation with the session's start as its deadline and carries no
-  calendar part. A copy that does not render fails the write, so it is retried. Without
+  the relationship's conversation with the earlier of the session's start and the requested
+  start as its deadline and carries no calendar part. A copy that does not render fails the
+  write; the sweep then records the request handled unemailed and logs it, since a retry would
+  fail the same way. Without
   `FRONTEND_BASE_URL` nothing is written or recorded.
 - **Move declined**: the decline writes the requester's email in its transaction, after the
-  request's write, while they are still a member. The same `MoveRequestNotice` loads before
-  the transaction; the copy is rendered from the declined row and the session as locked: the
+  request's write, while they are still a member. A `MoveDeclinedNotice` loads the parties and
+  who is still a member before the transaction; the copy is rendered from the declined row and the session as locked: the
   coach's name, the session's start, which stays, the start they asked for, each in the
   requester's zone, the coach's note, and an "Open session" button. It goes in the
   relationship's conversation and carries no calendar part. A load or render failure costs

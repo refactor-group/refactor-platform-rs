@@ -30,9 +30,12 @@
 //! period, so a request replaced quickly by another is emailed once, about the newer one. Each
 //! is written in one transaction that locks the session and then the request, rechecks that the
 //! coach is still owed it, and records them emailed; the email is never sent once the session
-//! starts. A request on a session with a reschedule participants haven't been told waits until
-//! they have been. A failure leaves the request owed for the next tick, until the session
-//! starts or the requested start passes. With no email to compose the step does nothing, so no request is marked emailed.
+//! starts or the requested start passes. A request on a session with a reschedule participants
+//! haven't been told waits until they have been. A database failure leaves the request owed for
+//! the next tick, until the session starts or the requested start passes; any other failure
+//! would recur on every tick, so the request is recorded handled unemailed and logged at ERROR,
+//! and it never holds back newer ones. With no email to compose the step does nothing, so no
+//! request is marked emailed.
 //! A tick emails at most [`COACH_NOTICE_BATCH`] coaches.
 //!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.
@@ -50,7 +53,7 @@ use service::config::Config;
 
 use crate::emails;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::jobs::{Context, FirstRun, Job, Outcome};
+use crate::jobs::{count_handled, Context, FirstRun, Job, Outcome};
 use crate::Id;
 
 /// How often the sweep looks for due rows.
@@ -172,8 +175,8 @@ async fn enqueue_invite(ctx: &Context, claimed: &coaching_session_pending_invite
     }
 }
 
-/// Emails the coach of move request `request_id`; returns whether it was handled. A failure
-/// leaves the request owed for the next tick.
+/// Emails the coach of move request `request_id`; returns whether it was handled. A database
+/// failure leaves the request owed for the next tick.
 async fn notify_coach(ctx: &Context, request_id: Id) -> bool {
     crate::coaching_session_move_request::notify_coach(&ctx.db, &ctx.config, request_id)
         .await
@@ -280,26 +283,13 @@ impl Job for Sweep {
             coaching_session_pending_invite::claim(&*ctx.db, now, Id::new_v4(), INVITE_BATCH)
                 .await?;
 
-        let mut handled = 0;
-        for row in &claimed {
-            if enqueue_reschedule(ctx, row).await {
-                handled += 1;
-            }
-        }
-        for row in &owed {
-            if enqueue_invite(ctx, row).await {
-                handled += 1;
-            }
-        }
+        let rescheduled = count_handled(&claimed, |row| enqueue_reschedule(ctx, row)).await;
+        let invited = count_handled(&owed, |row| enqueue_invite(ctx, row)).await;
         let coach_notices = self.due_coach_notices(ctx, now).await;
-        for request_id in &coach_notices {
-            if notify_coach(ctx, *request_id).await {
-                handled += 1;
-            }
-        }
+        let notified = count_handled(&coach_notices, |id| notify_coach(ctx, *id)).await;
 
         Ok(Outcome::partial(
-            handled,
+            rescheduled + invited + notified,
             (claimed.len() + owed.len() + coach_notices.len()) as u64,
         ))
     }

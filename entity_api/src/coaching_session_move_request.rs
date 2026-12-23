@@ -277,21 +277,16 @@ fn requested_time_ahead(now: NaiveDateTime) -> SimpleExpr {
     Column::RequestedStart.gt(now)
 }
 
-/// Records that the coach was emailed about `request`, now.
+/// Records request `id`'s coach handled now: emailed, or never to be.
 ///
 /// # Errors
 ///
 /// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
-/// already emailed.
-pub async fn mark_coach_notified(
-    db: &impl ConnectionTrait,
-    request: &Pending,
-) -> Result<(), Error> {
+/// already recorded.
+pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     update_pending(
         db,
-        Column::Id
-            .eq(request.id)
-            .and(Column::CoachNotifiedAt.is_null()),
+        Column::Id.eq(id).and(Column::CoachNotifiedAt.is_null()),
         ActiveModel {
             coach_notified_at: Set(Some(Utc::now().into())),
             ..Default::default()

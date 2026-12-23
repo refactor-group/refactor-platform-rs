@@ -30,7 +30,9 @@ coach is owed an email, oldest first, at most 20 a tick. A request is owed one w
 For each, one transaction locks the session and then the request, rechecks the same rule,
 sets `coach_notified_at` and writes one `email_outbox` row of kind `move_requested` to the
 coach, `subject_key` `coaching_relationship/<relationship id>`, with `deadline` at the
-session's start. Without `FRONTEND_BASE_URL` the step does nothing.
+earlier of the session's start and the requested start. A database failure leaves the
+request owed for the next tick; any other failure records it handled unemailed and logs it
+at ERROR. Without `FRONTEND_BASE_URL` the step does nothing.
 
 Declining writes one `move_declined` row to the requester, in the same conversation and with
 no deadline, in the decline's transaction, while the requester is still in the
@@ -346,6 +348,12 @@ DATABASE_URL=$DB cargo run -p migration -- up -s refactor_platform
   `a_request_that_ended_before_its_write_is_not_emailed` and
   `notify_coach_locks_the_session_then_the_request_and_writes_the_email_last` in `domain`.
 - The 20-a-tick cap and the oldest-first order: `due_requests_come_oldest_first_up_to_the_limit`.
+- A request to move earlier, whose deadline is the requested start:
+  `a_request_to_move_earlier_is_never_sent_once_the_requested_start_passes`.
+- A request whose email can never be built, recorded handled so it holds back no newer one,
+  and a database failure, which leaves the request owed:
+  `a_request_whose_email_can_never_be_built_is_recorded_handled_and_holds_back_no_newer_one`
+  and `a_database_failure_leaves_the_request_owed`.
 - A delivery failing past the session's start: the outbox's deadline, covered by
   [`email_outbox_manual_testing.md`](email_outbox_manual_testing.md).
 

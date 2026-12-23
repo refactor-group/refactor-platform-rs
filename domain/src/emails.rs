@@ -80,6 +80,11 @@ fn session_when(date: NaiveDateTime, timezone: &str) -> When {
     }
 }
 
+/// The year it is at `now` (UTC) in `timezone`, which dates near now leave out.
+fn this_year(timezone: &str, now: NaiveDateTime) -> i32 {
+    session_when(now, timezone).year
+}
+
 /// `local` formatted for an email, with `zone_suffix` after the time.
 fn when_at<Z: TimeZone>(local: &DateTime<Z>, zone_suffix: &str) -> When
 where
@@ -690,7 +695,7 @@ impl RecipientCopy {
 
     /// The current year in the recipient's zone, which dates near now leave out.
     fn this_year(&self) -> i32 {
-        self.when(Utc::now().naive_utc()).year
+        this_year(&self.timezone, Utc::now().naive_utc())
     }
 
     /// The action-assigned email about `action`, serving the goal titled `goal`, which
@@ -1487,38 +1492,35 @@ impl AssignmentNotice {
 pub(crate) struct MoveRequestNotice {
     composing: Composing,
     parties: InviteParties,
-    /// The participants still in the organization, the only ones it may reach.
+}
+
+/// What the move-declined email names: the move request's [`MoveRequestNotice`] and the
+/// participants still in the organization, the only ones it may reach.
+pub(crate) struct MoveDeclinedNotice {
+    notice: MoveRequestNotice,
     members: Vec<Id>,
 }
 
-impl MoveRequestNotice {
-    /// Loads what the emails about a move request in `relationship` name, or `None` when a
-    /// load failed, which is logged and costs only the email.
+impl MoveDeclinedNotice {
+    /// Loads what the move-declined email in `relationship` names, or `None` when a load
+    /// failed, which is logged and costs only the email.
     pub(crate) async fn of(
         db: &DatabaseConnection,
         config: &Config,
         relationship: &coaching_relationships::Model,
     ) -> Option<Self> {
+        let load = async {
+            let composing = Composing::of(config)?;
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
+            Ok(Self {
+                notice: MoveRequestNotice { composing, parties },
+                members,
+            })
+        };
         loaded_or_warned(
-            Self::load(db, config, relationship).await,
-            format_args!("move request emails for relationship {}", relationship.id),
+            load.await,
+            format_args!("move declined emails for relationship {}", relationship.id),
         )
-    }
-
-    /// Loads what the emails about a move request in `relationship` name. Reads nothing when
-    /// no email can be composed.
-    pub(crate) async fn load(
-        db: &DatabaseConnection,
-        config: &Config,
-        relationship: &coaching_relationships::Model,
-    ) -> Result<Self, Error> {
-        let composing = Composing::of(config)?;
-        let (parties, members) = InviteParties::with_members(db, relationship).await?;
-        Ok(Self {
-            composing,
-            parties,
-            members,
-        })
     }
 
     /// Writes the move-declined email about `declined`, the row the decline wrote, on
@@ -1526,17 +1528,16 @@ impl MoveRequestNotice {
     /// still in the organization, when `notice` was loaded. Call it after the decline's write,
     /// so the outbox's conversation lock is taken last. A copy that fails to render is logged
     /// and costs only the email; only the write fails `txn`.
-    pub(crate) async fn enqueue_declined(
+    pub(crate) async fn enqueue(
         notice: Option<&Self>,
         txn: &DatabaseTransaction,
         session: &coaching_sessions::Model,
         declined: &coaching_session_move_requests::Model,
     ) -> Result<(), Error> {
-        let Some(notice) = notice else {
+        let Some(Self { notice, members }) = notice else {
             return Ok(());
         };
-        let requester: Vec<Id> = notice
-            .members
+        let requester: Vec<Id> = members
             .iter()
             .copied()
             .filter(|id| *id == declined.requester_id)
@@ -1546,10 +1547,25 @@ impl MoveRequestNotice {
         });
         write(txn, emails).await.map(|_| ())
     }
+}
+
+impl MoveRequestNotice {
+    /// Loads what the move-requested email in `relationship` names. Reads nothing when no
+    /// email can be composed. Whom it may reach is the caller's to decide.
+    pub(crate) async fn load(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Result<Self, Error> {
+        let composing = Composing::of(config)?;
+        let parties = InviteParties::load(db, relationship).await?;
+        Ok(Self { composing, parties })
+    }
 
     /// Writes the move-requested email about `request`, pending on `session` as the writing
     /// transaction locked it, to the relationship's coach, never to be sent once the session
-    /// starts. Fails when it does not render, so it is retried.
+    /// starts or the requested start passes, whichever comes first. Fails when it does not
+    /// render.
     pub(crate) async fn enqueue_requested(
         &self,
         txn: &DatabaseTransaction,
@@ -1563,7 +1579,7 @@ impl MoveRequestNotice {
             })
             .into_iter()
             .map(|envelope| Envelope {
-                deadline: Some(session.date),
+                deadline: Some(session.date.min(request.requested_start)),
                 ..envelope
             })
             .collect();
@@ -1667,7 +1683,7 @@ impl ActionsDueNotice {
             .await?
             .into_iter()
             .collect();
-        let this_year = session_when(now, &recipient.timezone).year;
+        let this_year = this_year(&recipient.timezone, now);
         Ok(Self {
             composing,
             actions_url,

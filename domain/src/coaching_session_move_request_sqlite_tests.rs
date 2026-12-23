@@ -10,7 +10,8 @@ use entity_api::coaching_session_move_requests::{self, Status};
 use entity_api::error::EntityApiErrorKind;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, Value,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    Set, Value,
 };
 use service::config::Config;
 
@@ -1774,7 +1775,7 @@ async fn a_request_whose_coach_was_emailed_is_not_due() {
         let s = upcoming().await;
         let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
 
-        coaching_session_move_request::mark_coach_notified(&s.db, &pending(request))
+        coaching_session_move_request::mark_coach_notified(&s.db, request.id)
             .await
             .expect("the coach is marked emailed");
 
@@ -1870,13 +1871,13 @@ async fn due_requests_come_oldest_first_up_to_the_limit() {
 async fn marking_the_coach_emailed_stamps_once() {
     within_time_limit(async {
         let s = upcoming().await;
-        let request = pending(s.request_made(Status::Pending, TimeDelta::hours(1)).await);
+        let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
 
-        coaching_session_move_request::mark_coach_notified(&s.db, &request)
+        coaching_session_move_request::mark_coach_notified(&s.db, request.id)
             .await
             .expect("the coach is marked emailed");
         let first = move_request(&s.db, request.id).await.coach_notified_at;
-        let again = coaching_session_move_request::mark_coach_notified(&s.db, &request)
+        let again = coaching_session_move_request::mark_coach_notified(&s.db, request.id)
             .await
             .expect_err("the coach is marked emailed only once");
 
@@ -1895,12 +1896,11 @@ async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
     within_time_limit(async {
         let s = upcoming().await;
         let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
-        let stale = pending(request.clone());
 
         coaching_session_move_request::withdraw(&s.db, pending(request.clone()))
             .await
             .expect("the request is withdrawn");
-        let refused = coaching_session_move_request::mark_coach_notified(&s.db, &stale)
+        let refused = coaching_session_move_request::mark_coach_notified(&s.db, request.id)
             .await
             .expect_err("an ended request is not marked");
 
@@ -1997,6 +1997,26 @@ async fn a_settled_request_emails_its_coach_once_with_the_note_escaped() {
 
         assert_eq!(s.sweep().await, (0, 0));
         assert_eq!(requested_emails(&s).await.len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_to_move_earlier_is_never_sent_once_the_requested_start_passes() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
+        let earlier = s.session().await.date - TimeDelta::days(2);
+        set_requested_start(&s.db, request.id, earlier).await;
+
+        assert_eq!(s.sweep().await, (1, 1));
+
+        let deadlines: Vec<_> = rows(&s.db)
+            .await
+            .into_iter()
+            .map(|row| row.deadline)
+            .collect();
+        assert_eq!(deadlines, [Some(earlier)]);
     })
     .await;
 }
@@ -2196,6 +2216,67 @@ async fn a_request_already_marked_handled_is_never_emailed() {
 
         assert_eq!(requested_emails(&s).await, Vec::new());
         assert_eq!(s.coach_notified_at(request.id).await, Some(handled_at));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_whose_email_can_never_be_built_is_recorded_handled_and_holds_back_no_newer_one()
+{
+    within_time_limit(async {
+        let s = upcoming().await;
+        let broken = s
+            .request_made(Status::Pending, PAST_THE_SETTLE + TimeDelta::hours(1))
+            .await;
+        let other_coach = seed_user(&s.db).await;
+        seed_membership(&s.db, other_coach, s.organization_id).await;
+        let other = seed_relationship(&s.db, s.organization_id, other_coach, s.coachee).await;
+        let other_session = seed_session_starting_in(&s.db, other, TimeDelta::days(7)).await;
+        let newer = s
+            .request_on(other_session, Status::Pending, PAST_THE_SETTLE)
+            .await;
+        // Orphan the first request's coach so its email names a user that is missing.
+        s.db.execute_unprepared("PRAGMA foreign_keys = OFF")
+            .await
+            .expect("foreign keys are paused");
+        users::Entity::delete_by_id(s.coach)
+            .exec(&s.db)
+            .await
+            .expect("the coach is deleted");
+        s.db.execute_unprepared("PRAGMA foreign_keys = ON")
+            .await
+            .expect("foreign keys are restored");
+
+        assert_eq!(s.sweep().await, (2, 2));
+
+        let recipients: Vec<Id> = rows(&s.db)
+            .await
+            .into_iter()
+            .map(|row| row.recipient_user_id)
+            .collect();
+        assert_eq!(recipients, [other_coach]);
+        assert!(s.coach_notified_at(broken.id).await.is_some());
+        assert!(s.coach_notified_at(newer.id).await.is_some());
+        assert_eq!(s.sweep().await, (0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_database_failure_leaves_the_request_owed() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
+        s.db.execute_unprepared("DROP TABLE refactor_platform.email_outbox")
+            .await
+            .expect("the outbox is dropped");
+
+        notify_coach(&s.db, &composing(), request.id)
+            .await
+            .expect_err("the outbox write fails");
+
+        assert_eq!(s.coach_notified_at(request.id).await, None);
+        assert_eq!(s.due_coach_notices(10).await, vec![request.id]);
     })
     .await;
 }

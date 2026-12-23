@@ -34,7 +34,7 @@ A failed read or render costs only the email; a failed outbox write fails the ch
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Suggested actions**: Written by the `transcript-analysis-effects` job in the transaction that claims the session's one email ever (see [Transcript suggestions](transcript_suggestions.md#effects)). The setting is `suggested_actions_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read or write rolls back and is retried with backoff; a failed render costs only that copy.
-- **Move requested**: Written by the `coaching-session-pending-reschedule` sweep; see [Move Requests](#move-requests). A failed load, render or write rolls back, leaving the request owed for the next tick until the session starts or the requested start passes.
+- **Move requested**: Written by the `coaching-session-pending-reschedule` sweep; see [Move Requests](#move-requests). A database failure rolls back, leaving the request owed for the next tick until the session starts or the requested start passes. Any other failure, such as a copy that does not render or a row it names that is missing, would fail every tick alike, so the request is recorded handled unemailed and logged at ERROR, and it never holds back newer requests.
 - **Move declined**: Its reads run before the decline's transaction. Inside it, after the decline's write, the requester gets an email naming the coach, the session's start, the start they asked for and the coach's note, if any, while they are still in the organization. A failed read or render costs only the email, so the decline still commits; only the outbox write can fail the decline.
 - **Actions due**: Written by the `action-due-reminder` sweep; see [Actions Due Reminders](#actions-due-reminders). The setting is `action_due_reminder_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read, render or write rolls back, leaving its actions unrecorded for the next tick.
 - **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many active organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the organizations read and the outbox write, both on the grant's transaction, can fail the grant.
@@ -179,11 +179,17 @@ coach once the request has stayed pending for `SESSION_RESCHEDULE_SETTLE_SECONDS
 - **One transaction.** What the email names loads first. The transaction then locks the
   session and then the request, rechecks that the coach is still owed it, records
   `coach_notified_at` and writes the email in the relationship's conversation, with the
-  session's start as its outbox deadline. A request or session deleted since counts as
-  handled.
-- **Once.** `coach_notified_at` is set once; a request that is withdrawn, accepted, declined
-  or lapsed before the settle period ends is never emailed. Requests that existed before the
-  column was added are marked handled by its migration.
+  earlier of the session's start and the requested start as its outbox deadline. A request
+  or session deleted since counts as handled.
+- **Once.** `coach_notified_at` is set once: when the coach is emailed, when the column's
+  migration found the request already existing, or when its email could never be built. A
+  request that is withdrawn, accepted, declined or lapsed before the settle period ends is
+  never emailed. One no longer owed for another reason (its session started, its requested
+  start passed, a participant left) stays unset, so a participant who returns in time is
+  still emailed.
+- **Failures.** A database failure leaves the request owed for the next tick. Any other
+  failure would recur on every tick, so the request is recorded handled unemailed and logged
+  at ERROR with its id and the error's kind, never its note.
 - **No email composed.** Without `FRONTEND_BASE_URL` the step does nothing and no request is
   marked emailed.
 - **Batches.** A tick emails at most 20 coaches.

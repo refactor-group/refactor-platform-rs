@@ -102,7 +102,11 @@ pub struct Model {
     /// When the requester saw how their request ended, or when it lapsed if they are never told.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
-    /// When the coach was emailed about the request, or when it stopped being owed an email.
+    /// When the coach was emailed about the request, when the column's migration found the
+    /// request already existing, or when its email could never be built. Null while the coach
+    /// is owed the email, and when it is no longer owed for another reason (the session
+    /// started, the requested start passed, a participant left), so a returning participant is
+    /// still emailed.
     #[serde(skip)]
     pub coach_notified_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]

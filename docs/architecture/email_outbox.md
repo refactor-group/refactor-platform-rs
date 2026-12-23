@@ -69,7 +69,7 @@ codebase already uses (`coaching_session_pending_reschedule`).
 | `state` text | `pending`, `sent` or `failed` (CHECK constraint, not a Postgres enum). |
 | `attempts` smallint | Attempts so far. |
 | `not_before` timestamp | Earliest next attempt. |
-| `deadline` timestamp null | When sending stops being worth it: when the email's link expires, when an actions-due reminder's due day begins, or when the session a move-requested email asks about starts. Unset for every other email. |
+| `deadline` timestamp null | When sending stops being worth it: when the email's link expires, when an actions-due reminder's due day begins, or, for a move-requested email, when its session starts or its requested start passes, whichever is first. Unset for every other email. |
 | `claim_id` uuid null, `lease_until` timestamp null | The current claim and when it lapses. |
 | `last_error` text null | Last failure as Resend described it. Never the body. |
 | `created_at`, `updated_at`, `finished_at` | `finished_at` is set when the row becomes `sent` or `failed`. |
@@ -135,8 +135,8 @@ Any `Envelope` may carry a deadline, for an email whose words go wrong at a know
 with no newer email to replace it; `enqueue` writes it as given, in the usual conversation,
 superseding nothing. The actions-due reminder sets the start of the due day, so a delivery
 delayed past midnight is failed rather than saying "due tomorrow" on the day itself. The
-move-requested email sets its session's start, so the coach is never asked to move a session
-that has begun. Such a failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
+move-requested email sets the earlier of its session's start and its requested start, so the
+coach is never asked to move a session that has begun, or to a time that has passed. Such a failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
 time: every other email leaves it unset and is bounded by the 20-hour cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff

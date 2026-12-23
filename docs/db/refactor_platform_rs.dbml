@@ -436,7 +436,7 @@ Table refactor_platform.coaching_session_move_requests {
   answered_at timestamptz [note: 'When it was accepted or declined']
   answer_note varchar(500) [note: 'What the coach wrote when declining; null when blank']
   requester_seen_at timestamptz [note: 'When the requester saw how it ended']
-  coach_notified_at timestamptz [note: 'When the coach was emailed about it, or when it stopped being owed that email; never sent to clients']
+  coach_notified_at timestamptz [note: 'When the coach was emailed about it, when its migration found it already existing, or when its email could never be built; null while owed and when no longer owed for another reason; never sent to clients']
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
 

@@ -190,7 +190,10 @@ not a record of what was sent.
 A move request's coach email takes no claim. The sweep reads the requests owed one, then
 each is written in a transaction that locks the session and then the request, rechecks the
 same rule, stamps `coach_notified_at` only while it is unset and writes the email, so two
-sweeps write it once. A failure leaves the request owed for the next tick.
+sweeps write it once. A database failure leaves the request owed for the next tick. Any other
+failure (an email that does not render, a row it names that is missing) would recur on every
+tick and keep the oldest requests in the batch, so the request is stamped in a write of its
+own, unemailed, and logged at ERROR with its id and the error's kind.
 
 `LIMIT` bounds one tick's batch, so a backlog (the first run after an outage, say)
 drains over several ticks instead of in one burst of work.

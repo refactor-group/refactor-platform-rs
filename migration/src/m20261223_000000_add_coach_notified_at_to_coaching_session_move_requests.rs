@@ -8,7 +8,9 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
 
-        // When the coach was emailed about a request, or when it stopped being owed an email.
+        // When the coach was emailed, when this migration found the request already existing, or
+        // when its email could never be built; null while owed and when no longer owed for
+        // another reason, so a returning participant is still emailed.
         db.execute_unprepared(
             "ALTER TABLE refactor_platform.coaching_session_move_requests
              ADD COLUMN IF NOT EXISTS coach_notified_at TIMESTAMPTZ",

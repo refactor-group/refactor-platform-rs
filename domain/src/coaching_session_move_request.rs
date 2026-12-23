@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate, user};
+use log::error;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
@@ -18,10 +19,10 @@ use crate::coaching_relationship::{ensure_permits, participant_not_a_member};
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{MovePermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
-use crate::emails::MoveRequestNotice;
+use crate::emails::{MoveDeclinedNotice, MoveRequestNotice};
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
-use crate::{coaching_sessions, users, Id};
+use crate::{coaching_relationships, coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NOTE_LEN};
 
@@ -150,12 +151,12 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
-    let notice = MoveRequestNotice::of(db, config, permit.relationship()).await;
+    let notice = MoveDeclinedNotice::of(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
-    MoveRequestNotice::enqueue_declined(notice.as_ref(), &txn, &locked, &declined).await?;
+    MoveDeclinedNotice::enqueue(notice.as_ref(), &txn, &locked, &declined).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -163,17 +164,22 @@ pub async fn decline(
 
 /// Emails the coach about pending request `request_id` and records that they were emailed, in
 /// one transaction, so each request reaches its coach once. The email shows the session and
-/// request as that transaction locked them and is never sent once the session starts. Writes
-/// nothing when the coach is no longer owed it, by
-/// [`move_request::is_coach_notice_owed`]'s rule; a request or session since deleted counts
-/// as handled. A copy that fails to render fails the write, so it is retried.
+/// request as that transaction locked them and is never sent once the session starts or the
+/// requested start passes. Writes nothing when the coach is no longer owed it, by
+/// [`move_request::is_coach_notice_owed`]'s rule, or when the request or its session has been
+/// deleted.
+///
+/// A database failure is returned, so the request stays owed and is retried. Any other
+/// failure, such as an email that does not render or a row it names that is missing, would
+/// fail every retry alike, so the request is recorded handled unemailed, in a write of its
+/// own, and the failure logged; it then no longer holds back the requests behind it.
 pub(crate) async fn notify_coach(
     db: &DatabaseConnection,
     config: &Config,
     request_id: Id,
 ) -> Result<(), Error> {
     match write_coach_notice(db, config, request_id).await {
-        Err(e) if e.is_not_found() => Ok(()),
+        Err(e) if !e.is_database_failure() => give_up_coach_notice(db, request_id, &e).await,
         written => written,
     }
 }
@@ -185,14 +191,16 @@ async fn write_coach_notice(
     request_id: Id,
 ) -> Result<(), Error> {
     // Loaded outside the transaction, which then only locks, checks, renders and writes.
-    let asked = move_request::find_by_id(db, request_id).await?;
-    let (_, relationship) =
-        coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
-            .await?;
+    let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
+        return Ok(());
+    };
     let notice = MoveRequestNotice::load(db, config, &relationship).await?;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (locked, request) = lock_request(&txn, asked.coaching_session_id, request_id).await?;
+    let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
+    let Some((locked, request)) = unless_missing(locked)? else {
+        return Ok(());
+    };
     let Ok(request) = Pending::verify(request) else {
         return Ok(());
     };
@@ -200,9 +208,48 @@ async fn write_coach_notice(
         return Ok(());
     }
     // The request's write first, so the outbox's conversation lock is taken last.
-    move_request::mark_coach_notified(&txn, &request).await?;
+    move_request::mark_coach_notified(&txn, request.id).await?;
     notice.enqueue_requested(&txn, &locked, &request).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
+    Ok(())
+}
+
+/// Request `request_id` and its session's relationship.
+async fn find_asked(
+    db: &DatabaseConnection,
+    request_id: Id,
+) -> Result<(Model, coaching_relationships::Model), Error> {
+    let asked = move_request::find_by_id(db, request_id).await?;
+    let (_, relationship) =
+        coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
+            .await?;
+    Ok((asked, relationship))
+}
+
+/// What `found` found, or `None` when the row it looked for is missing.
+fn unless_missing<T>(found: Result<T, Error>) -> Result<Option<T>, Error> {
+    match found {
+        Err(e) if e.is_not_found() => Ok(None),
+        found => found.map(Some),
+    }
+}
+
+/// Records request `request_id`'s coach handled after `failure`, which no retry can fix, and
+/// logs it by kind. A request no longer pending or already recorded is left as it is.
+async fn give_up_coach_notice(
+    db: &DatabaseConnection,
+    request_id: Id,
+    failure: &Error,
+) -> Result<(), Error> {
+    unless_missing(
+        move_request::mark_coach_notified(db, request_id)
+            .await
+            .map_err(Error::from),
+    )?;
+    error!(
+        "Giving up on emailing move request {request_id}'s coach: {}",
+        failure.error_kind.label()
+    );
     Ok(())
 }
 
@@ -386,8 +433,8 @@ mod tests {
     use crate::test_utils::coaching_session_move_request::pending;
     use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
-        both_participants_are_members, coaching_relationship, exec_ok, organization, session_in,
-        statements, user_with_email,
+        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok,
+        organization, session_in, statements, user_with_email,
     };
     use crate::test_utils::proof::coach_permit;
 
@@ -571,7 +618,6 @@ mod tests {
             .append_query_results([[(session.clone(), relationship.clone())]])
             .append_query_results([[coach], [coachee]])
             .append_query_results([[organization(relationship.organization_id)]])
-            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[session.clone()]])
             .append_query_results([[request.clone()]])
             .append_query_results([[BTreeMap::from([(
@@ -607,18 +653,15 @@ mod tests {
     /// Fails unless `sql` writes the request, then takes the outbox's conversation lock and
     /// writes the email, all inside one transaction.
     fn assert_writes_request_then_email(sql: &[String]) {
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|statement| statement.starts_with(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
-        let order = [
-            at("BEGIN"),
-            at(r#"UPDATE "refactor_platform"."coaching_session_move_requests""#),
-            at("SELECT pg_advisory_xact_lock"),
-            at(r#"INSERT INTO "refactor_platform"."email_outbox""#),
-            at("COMMIT"),
-        ];
-        assert!(order.is_sorted(), "{order:?}: {sql:?}");
+        assert_in_order(
+            sql,
+            &[
+                "BEGIN",
+                r#"UPDATE "refactor_platform"."coaching_session_move_requests""#,
+                "SELECT pg_advisory_xact_lock",
+                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                "COMMIT",
+            ],
+        );
     }
 }
