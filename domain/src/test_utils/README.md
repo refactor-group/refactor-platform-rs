@@ -16,6 +16,7 @@ items, which `domain/tests/` could not.
 | `config` | `domain`'s tests | `composing` (a config that composes emails and has no provider), `composing_with` (that config plus extra flags) | tests that compose or enqueue an email |
 | `email_composition` | `domain`'s tests | `brand`, `parties`, a sample of each composed email, `every_email`, `copy` (an email's subject, preheader and text, for a snapshot), `bodies` | composed-email snapshots and layout tests, previews |
 | `email_outbox` | `domain`'s tests | `outgoing_email` (a rendered email told apart by its subject) | email outbox tests |
+| `jobs` | `domain`'s tests | `job_context`, `job_context_with` (a job context over a database), `pending_reschedule_tick` (one tick of the pending reschedule sweep and what it handled) | background job tests |
 | `mock` | `domain`'s tests with the `mock` feature | `recording_publisher`, `both_participants_are_members`, `exec_ok` (a one-row write's result), `coaching_relationship` (a coaching relationship of new ids), `organization` (an organization named Acme), `statements` (the SQL a mock database ran, in order), `no_pending_move_requests` (a move finding no pending request) | mock database tests (the default) |
 | `proof` | `domain`'s tests | `coach_permit` (a `SchedulingPermit` with no database) | tests of the `with_permit` functions and `ensure_permits` |
 | `recording_bot` | `domain`'s tests | `ReportingBot` (a recording bot provider that answers each bot's lookup with a set `Report`), `report` | tests of settling recordings from the provider |

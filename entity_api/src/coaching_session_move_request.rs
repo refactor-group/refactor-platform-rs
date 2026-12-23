@@ -62,6 +62,15 @@ pub async fn create(
     .await?)
 }
 
+/// The request `id`.
+///
+/// # Errors
+///
+/// `RecordNotFound` when there is none.
+pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
+    crate::query::find_by_id::<Entity>(db, id).await
+}
+
 /// The request `id`, its row locked until the caller's transaction ends.
 ///
 /// # Errors
@@ -202,16 +211,43 @@ async fn update_pending(
 }
 
 /// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
-/// least `settle` ago, the coach not yet emailed, on a session that hasn't started and has no
-/// schedule change participants haven't been told, with both participants still in the
-/// relationship's organization.
+/// least `settle` ago and owed by [`is_coach_notice_owed`]'s rule.
 pub async fn find_due_coach_notices(
     db: &impl ConnectionTrait,
     now: NaiveDateTime,
     settle: TimeDelta,
     limit: u64,
 ) -> Result<Vec<Id>, Error> {
-    Ok(Entity::find()
+    Ok(owed_coach_notices(now)
+        .filter(Column::CreatedAt.lte(lease::utc(now - settle)))
+        .order_by(Column::CreatedAt, Order::Asc)
+        .order_by(Column::Id, Order::Asc)
+        .limit(limit)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
+/// Whether request `id`'s coach is owed an email at `now`: it is pending, the coach not yet
+/// emailed, on a session that hasn't started and has no schedule change participants haven't
+/// been told, with both participants still in the relationship's organization.
+pub async fn is_coach_notice_owed(
+    db: &impl ConnectionTrait,
+    id: Id,
+    now: NaiveDateTime,
+) -> Result<bool, Error> {
+    Ok(owed_coach_notices(now)
+        .filter(Column::Id.eq(id))
+        .into_tuple::<Id>()
+        .one(db)
+        .await?
+        .is_some())
+}
+
+/// The ids of the requests whose coach is owed an email at `now`, by
+/// [`is_coach_notice_owed`]'s rule.
+fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
+    Entity::find()
         .select_only()
         .column(Column::Id)
         .join(JoinType::InnerJoin, Relation::CoachingSessions.def())
@@ -221,7 +257,6 @@ pub async fn find_due_coach_notices(
         )
         .filter(Column::Status.eq(Status::Pending))
         .filter(Column::CoachNotifiedAt.is_null())
-        .filter(Column::CreatedAt.lte(lease::utc(now - settle)))
         .filter(not_started(now))
         .filter(
             is_unannounced(Expr::col((
@@ -232,12 +267,6 @@ pub async fn find_due_coach_notices(
         )
         .filter(seat_is_member(Seat::CoachId))
         .filter(seat_is_member(Seat::CoacheeId))
-        .order_by(Column::CreatedAt, Order::Asc)
-        .order_by(Column::Id, Order::Asc)
-        .limit(limit)
-        .into_tuple()
-        .all(db)
-        .await?)
 }
 
 /// Records that the coach was emailed about `request`, now.

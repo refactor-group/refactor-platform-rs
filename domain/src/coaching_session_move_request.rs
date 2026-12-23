@@ -161,6 +161,51 @@ pub async fn decline(
     Ok(declined)
 }
 
+/// Emails the coach about pending request `request_id` and records that they were emailed, in
+/// one transaction, so each request reaches its coach once. The email shows the session and
+/// request as that transaction locked them and is never sent once the session starts. Writes
+/// nothing when the coach is no longer owed it, by
+/// [`move_request::is_coach_notice_owed`]'s rule; a request or session since deleted counts
+/// as handled. A copy that fails to render fails the write, so it is retried.
+pub(crate) async fn notify_coach(
+    db: &DatabaseConnection,
+    config: &Config,
+    request_id: Id,
+) -> Result<(), Error> {
+    match write_coach_notice(db, config, request_id).await {
+        Err(e) if e.is_not_found() => Ok(()),
+        written => written,
+    }
+}
+
+/// The write of [`notify_coach`].
+async fn write_coach_notice(
+    db: &DatabaseConnection,
+    config: &Config,
+    request_id: Id,
+) -> Result<(), Error> {
+    // Loaded outside the transaction, which then only locks, checks, renders and writes.
+    let asked = move_request::find_by_id(db, request_id).await?;
+    let (_, relationship) =
+        coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
+            .await?;
+    let notice = MoveRequestNotice::load(db, config, &relationship).await?;
+
+    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let (locked, request) = lock_request(&txn, asked.coaching_session_id, request_id).await?;
+    let Ok(request) = Pending::verify(request) else {
+        return Ok(());
+    };
+    if !move_request::is_coach_notice_owed(&txn, request.id, Utc::now().naive_utc()).await? {
+        return Ok(());
+    }
+    // The request's write first, so the outbox's conversation lock is taken last.
+    move_request::mark_coach_notified(&txn, &request).await?;
+    notice.enqueue_requested(&txn, &locked, &request).await?;
+    txn.commit().await.map_err(entity_api::error::Error::from)?;
+    Ok(())
+}
+
 /// Records that `caller` saw how their request `request_id` on `session` ended, keeping the
 /// first time; changes nothing unless it was accepted, declined or lapsed. Nobody else's page
 /// changes, so nobody is told.
@@ -331,7 +376,9 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
-    use sea_orm::{DatabaseBackend, MockDatabase};
+    use std::collections::BTreeMap;
+
+    use sea_orm::{DatabaseBackend, MockDatabase, Value};
 
     use super::*;
     use crate::coaching_relationships;
@@ -429,10 +476,17 @@ mod tests {
         );
     }
 
-    /// Declining writes the requester's email after the decline, taking the outbox's
-    /// conversation lock last before COMMIT.
-    #[tokio::test]
-    async fn decline_writes_the_email_after_the_decline_in_its_transaction() {
+    /// A coachee's pending request to move a session a week out two hours later, with its
+    /// participants, relationship and session.
+    struct Asked {
+        coach: users::Model,
+        coachee: users::Model,
+        relationship: coaching_relationships::Model,
+        session: coaching_sessions::Model,
+        request: Model,
+    }
+
+    fn asked() -> Asked {
         let (coach, coachee) = (
             user_with_email("coach@example.com"),
             user_with_email("coachee@example.com"),
@@ -447,6 +501,26 @@ mod tests {
             ..session_in(Id::new_v4(), relationship.id)
         };
         let request = pending(&session, coachee.id, session.date + TimeDelta::hours(2));
+        Asked {
+            coach,
+            coachee,
+            relationship,
+            session,
+            request,
+        }
+    }
+
+    /// Declining writes the requester's email after the decline, taking the outbox's
+    /// conversation lock last before COMMIT.
+    #[tokio::test]
+    async fn decline_writes_the_email_after_the_decline_in_its_transaction() {
+        let Asked {
+            coach,
+            coachee,
+            relationship,
+            session,
+            request,
+        } = asked();
         let declined = Model {
             status: Status::Declined,
             answered_by_user_id: Some(coach.id),
@@ -474,7 +548,65 @@ mod tests {
         .await
         .expect("the request is declined");
 
+        assert_writes_request_then_email(&statements(db));
+    }
+
+    /// Emailing the coach records it after locking the session and then the request, and
+    /// writes the email last, taking the outbox's conversation lock last before COMMIT.
+    #[tokio::test]
+    async fn notify_coach_locks_the_session_then_the_request_and_writes_the_email_last() {
+        let Asked {
+            coach,
+            coachee,
+            relationship,
+            session,
+            request,
+        } = asked();
+        let notified = Model {
+            coach_notified_at: Some(Utc::now().fixed_offset()),
+            ..request.clone()
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[request.clone()]])
+            .append_query_results([[(session.clone(), relationship.clone())]])
+            .append_query_results([[coach], [coachee]])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[session.clone()]])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[BTreeMap::from([(
+                "id".to_string(),
+                Value::from(request.id),
+            )])]])
+            .append_query_results([[notified]])
+            .append_exec_results((0..4).map(|_| exec_ok()))
+            .into_connection();
+
+        notify_coach(&db, &composing(), request.id)
+            .await
+            .expect("the coach is emailed");
+
         let sql = statements(db);
+        let session_lock = sql
+            .iter()
+            .position(|q| {
+                q.starts_with(r#"SELECT "coaching_sessions"."#) && q.ends_with("FOR UPDATE")
+            })
+            .unwrap_or_else(|| panic!("no session lock: {sql:?}"));
+        let request_lock = sql
+            .iter()
+            .position(|q| {
+                q.starts_with(r#"SELECT "coaching_session_move_requests"."#)
+                    && q.ends_with("FOR UPDATE")
+            })
+            .unwrap_or_else(|| panic!("no request lock: {sql:?}"));
+        assert!(session_lock < request_lock, "{sql:?}");
+        assert_writes_request_then_email(&sql);
+    }
+
+    /// Fails unless `sql` writes the request, then takes the outbox's conversation lock and
+    /// writes the email, all inside one transaction.
+    fn assert_writes_request_then_email(sql: &[String]) {
         let at = |needle: &str| {
             sql.iter()
                 .position(|statement| statement.starts_with(needle))
