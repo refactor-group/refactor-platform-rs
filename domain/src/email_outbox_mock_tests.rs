@@ -2,6 +2,7 @@ use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, TransactionTrait};
 
 use super::*;
 use crate::test_utils::email_outbox::outgoing_email;
+use crate::test_utils::mock::statements;
 
 fn envelope(subject: Subject, recipient_id: Id) -> Envelope {
     Envelope {
@@ -37,20 +38,15 @@ async fn enqueue_locks_each_conversation_once_before_writing() {
     .expect("the emails are enqueued");
     txn.commit().await.expect("the transaction commits");
 
-    let statements: Vec<String> = db
-        .into_transaction_log()
-        .iter()
-        .flat_map(|transaction| transaction.statements())
-        .map(|statement| statement.sql.clone())
-        .collect();
-    assert_eq!(statements.len(), 5, "{statements:?}");
-    assert_eq!(statements[0], "BEGIN", "{statements:?}");
+    let sql = statements(db);
+    assert_eq!(sql.len(), 5, "{sql:?}");
+    assert_eq!(sql[0], "BEGIN", "{sql:?}");
     assert!(
-        statements[1..3]
+        sql[1..3]
             .iter()
-            .all(|sql| sql.contains("pg_advisory_xact_lock")),
-        "one lock per conversation comes first, inside the transaction: {statements:?}"
+            .all(|statement| statement.contains("pg_advisory_xact_lock")),
+        "one lock per conversation comes first, inside the transaction: {sql:?}"
     );
-    assert!(statements[3].starts_with("INSERT INTO"), "{statements:?}");
-    assert_eq!(statements[4], "COMMIT", "{statements:?}");
+    assert!(sql[3].starts_with("INSERT INTO"), "{sql:?}");
+    assert_eq!(sql[4], "COMMIT", "{sql:?}");
 }

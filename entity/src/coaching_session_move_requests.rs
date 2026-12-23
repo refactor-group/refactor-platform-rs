@@ -102,6 +102,13 @@ pub struct Model {
     /// When the requester saw how their request ended, or when it lapsed if they are never told.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
+    /// When the coach was emailed about the request, when the column's migration found the
+    /// request already existing, or when its email could never be built. Null while the coach
+    /// is owed the email, and when it is no longer owed for another reason (the session
+    /// started, the requested start passed, a participant left), so a returning participant is
+    /// still emailed.
+    #[serde(skip)]
+    pub coach_notified_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeWithTimeZone,
@@ -147,6 +154,7 @@ macro_rules! debug_request_fields {
             .field("answered_at", &$request.answered_at)
             .field("answer_note", &redacted(&$request.answer_note))
             .field("requester_seen_at", &$request.requester_seen_at)
+            .field("coach_notified_at", &$request.coach_notified_at)
             .field("created_at", &$request.created_at)
             .field("updated_at", &$request.updated_at)
     };
@@ -168,6 +176,12 @@ impl fmt::Debug for ModelEx {
 }
 
 impl Model {
+    /// Whether the start this request asks for has passed by `now`, naive UTC like
+    /// `requested_start`.
+    pub fn requested_time_passed(&self, now: DateTime) -> bool {
+        self.requested_start <= now
+    }
+
     /// Whether the requester should still be told how this request on `session` ended, until
     /// they mark it seen: always when it was answered; when it lapsed, only because the coach
     /// moved a session that hadn't started, and not once the move is undone. A kind switch's
@@ -204,6 +218,7 @@ mod tests {
             answered_at: None,
             answer_note: answer_note.map(String::from),
             requester_seen_at: None,
+            coach_notified_at: None,
             created_at: now.into(),
             updated_at: now.into(),
         }

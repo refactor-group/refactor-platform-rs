@@ -1,0 +1,33 @@
+---
+source: domain/src/email_composition/move_request_tests.rs
+expression: copy(&move_requested())
+---
+Subject: Alex Smith asked to move your coaching session on Wed, Mar 4
+Preheader: Requested time: Thursday, March 5 at 2:00 PM. Your current coaching session with Alex remains in place until you accept or decline their request.
+
+Alex Smith requested to reschedule an upcoming coaching session
+
+Hi Jane,
+
+Alex Smith asked to move your coaching session to a new time.
+
+Now: Wednesday, March 4, 2026 at 10:00 AM
+Requested: Thursday, March 5, 2026 at 2:00 PM
+Note from Alex: I have a <b>conflict</b> that morning.
+Could we try the afternoon?
+
+Review request:
+https://app.example.com/coaching-sessions/1
+
+You can accept or decline from the session page. Your current coaching session with Alex remains in place until you accept or decline their request.
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

@@ -283,7 +283,8 @@ pub async fn delete_by_id(
 mod tests {
     use super::*;
     use crate::test_utils::mock::{
-        both_participants_are_members, recording_publisher, user_with_email, Mailbox,
+        assert_in_order, both_participants_are_members, organization, recording_publisher,
+        statements, user_with_email, Mailbox,
     };
     use crate::{coaching_relationships, coaching_sessions};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
@@ -418,16 +419,6 @@ mod tests {
             ..action_model(session_id)
         };
         let now = chrono::Utc::now().fixed_offset();
-        let organization = entity::organizations::Model {
-            id: relationship.organization_id,
-            name: "Acme".into(),
-            logo: None,
-            slug: "acme".into(),
-            created_at: now,
-            updated_at: now,
-            archived_at: None,
-            archived_by: None,
-        };
         let assignment = entity::actions_users::Model {
             id: Id::new_v4(),
             action_id: action.id,
@@ -437,7 +428,7 @@ mod tests {
         };
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([[coach.clone()], [coachee.clone()]])
-            .append_query_results([[organization]])
+            .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[action.clone()]])
             .append_query_results([[assignment]])
@@ -465,30 +456,16 @@ mod tests {
         .expect("the create succeeds");
 
         assert!(mailbox.recipients().is_empty(), "no provider is called");
-        let sql = db
-            .into_transaction_log()
-            .iter()
-            .flat_map(|txn| txn.statements())
-            .map(|stmt| stmt.sql.clone())
-            .collect::<Vec<_>>();
-        let at = |needle: &str| {
-            sql.iter()
-                .position(|q| q.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        };
-        let begin = at("BEGIN");
-        let action_row = at(r#"INSERT INTO "refactor_platform"."actions""#);
-        let assignee_row = at(r#"INSERT INTO "refactor_platform"."actions_users""#);
-        let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
-        let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
-        let commit = at("COMMIT");
-        assert!(
-            begin < action_row
-                && action_row < assignee_row
-                && assignee_row < outbox_lock
-                && outbox_lock < write
-                && write < commit,
-            "{sql:?}"
+        assert_in_order(
+            &statements(db),
+            &[
+                "BEGIN",
+                r#"INSERT INTO "refactor_platform"."actions""#,
+                r#"INSERT INTO "refactor_platform"."actions_users""#,
+                "pg_advisory_xact_lock($1, $2)",
+                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                "COMMIT",
+            ],
         );
     }
 

@@ -20,7 +20,8 @@ use log::debug;
 use sea_orm::{
     entity::prelude::*,
     sea_query::{
-        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, UnionType,
+        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, SimpleExpr,
+        UnionType,
     },
     ActiveValue::Unchanged,
     ConnectionTrait, DatabaseBackend, DatabaseConnection, ExprTrait, FromQueryResult, Iterable,
@@ -230,10 +231,7 @@ pub async fn bulk_create_recurring(
 }
 
 pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// The session transcript analysis `id` read, or `None` when either is gone.
@@ -323,6 +321,12 @@ pub async fn find_future_sessions_by_series_id(
         .filter(Column::Date.gte(boundary))
         .all(db)
         .await?)
+}
+
+/// Sessions that haven't started by `now`, naive UTC: the query form of
+/// [`Model::has_started`].
+pub(crate) fn not_started(now: NaiveDateTime) -> SimpleExpr {
+    Column::Date.gt(now)
 }
 
 /// The sessions of series `series_id`.
@@ -2200,6 +2204,26 @@ mod tests {
             .collect()
     }
 
+    /// `is_unannounced` rendered for session `cs`, as `(table, condition)` spelled the way the
+    /// reminder's raw SQL spells them.
+    fn is_unannounced_parts() -> (String, String) {
+        let sql = Query::select()
+            .expr(crate::coaching_session_pending_reschedule::is_unannounced(
+                Expr::col((Alias::new("cs"), Alias::new("id"))),
+            ))
+            .to_string(PostgresQueryBuilder)
+            .replace('"', "")
+            .replace("coaching_session_pending_reschedules.", "p.");
+        let (_, from) = sql
+            .split_once("SELECT 1 FROM ")
+            .expect("is_unannounced selects");
+        let (table, condition) = from.split_once(" WHERE ").expect("is_unannounced filters");
+        (
+            table.to_string(),
+            condition.trim_end_matches(')').to_string(),
+        )
+    }
+
     /// The reminder claim hand-writes `is_member` in raw SQL; this keeps the two in step.
     #[tokio::test]
     async fn claim_due_reminders_membership_mirrors_is_member() -> Result<(), Error> {
@@ -2238,15 +2262,22 @@ mod tests {
 
         claim_due_reminders(&db, now, chrono::Duration::hours(24), 200).await?;
 
-        let sql = format!("{:?}", db.into_transaction_log()[0]);
+        let log = db.into_transaction_log();
+        let sql = &log[0].statements()[0].sql;
         let not_exists = sql
             .find("NOT EXISTS")
             .expect("the claim must exclude sessions with a pending reschedule");
 
-        assert!(
-            sql[not_exists..].contains("coaching_session_pending_reschedules"),
-            "the exclusion must test the pending reschedules table, got: {sql}"
-        );
+        let (table, condition) = is_unannounced_parts();
+        for part in [
+            format!("SELECT 1 FROM {table} p"),
+            format!("WHERE {condition}"),
+        ] {
+            assert!(
+                sql[not_exists..].contains(&part),
+                "the exclusion must mirror is_unannounced: {part}: {sql}"
+            );
+        }
 
         Ok(())
     }
@@ -3025,6 +3056,7 @@ mod tests {
                 answered_at: None,
                 answer_note: None,
                 requester_seen_at: None,
+                coach_notified_at: None,
                 created_at: now.into(),
                 updated_at: now.into(),
             };

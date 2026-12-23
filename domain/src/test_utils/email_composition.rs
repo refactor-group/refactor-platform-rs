@@ -7,9 +7,9 @@ use crate::email_composition::session::CancelReason;
 use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, ActionsDue, Actor, AddedToOrganization, Bodies,
-    Brand, Email, Parties, PasswordReset, Person, SeriesCancelled, SeriesRescheduled,
-    SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
-    SuggestedActions, Welcome, When,
+    Brand, Email, MoveDeclined, MoveRequested, Parties, PasswordReset, Person, SeriesCancelled,
+    SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled,
+    SessionScheduled, SuggestedActions, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -96,6 +96,38 @@ pub(crate) fn session_reminder() -> SessionReminder {
         title: Some("Quarterly planning".into()),
         when: march_4(),
         duration: "1 hour".into(),
+        url: SESSION_URL.into(),
+    }
+}
+
+/// A note over two lines, with markup that must reach the HTML as text.
+const MOVE_NOTE: &str = "I have a <b>conflict</b> that morning.\nCould we try the afternoon?";
+
+/// A start the sample move requests ask for.
+fn march_5() -> When {
+    when("Thursday, March 5, 2026", "Thu, Mar 5", "2:00 PM")
+}
+
+/// Alex asked Jane, his coach, to move their session, with a note.
+pub(crate) fn move_requested() -> MoveRequested {
+    MoveRequested {
+        parties: parties(),
+        when: march_4(),
+        requested: march_5(),
+        this_year: 2026,
+        note: Some(MOVE_NOTE.into()),
+        url: SESSION_URL.into(),
+    }
+}
+
+/// Alex, Jane's coach, kept their session where it was, with a note.
+pub(crate) fn move_declined() -> MoveDeclined {
+    MoveDeclined {
+        parties: parties(),
+        when: march_4(),
+        requested: march_5(),
+        this_year: 2026,
+        answer_note: Some(MOVE_NOTE.into()),
         url: SESSION_URL.into(),
     }
 }
@@ -366,6 +398,8 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         composed(&session_rescheduled(), brand),
         composed(&session_cancelled(), brand),
         composed(&session_reminder(), brand),
+        composed(&move_requested(), brand),
+        composed(&move_declined(), brand),
         composed(&series_scheduled(), brand),
         composed(&series_rescheduled(), brand),
         (

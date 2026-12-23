@@ -1,0 +1,17 @@
+{% extends "email/base.txt" %}
+
+{% block title %}{{ email.parties.other.full_name }} requested to reschedule an upcoming {{ email.parties.session_label }}{% endblock %}
+
+{% block content -%}
+{{ email.parties.other.full_name }} asked to move your {{ email.parties.session_label }} to a new time.
+
+Now: {{ email.when.date }} at {{ email.when.time }}
+Requested: {{ email.requested.date }} at {{ email.requested.time }}
+{% if let Some(note) = email.note -%}
+Note from {{ email.parties.other.first_name }}: {{ note }}
+{% endif %}
+Review request:
+{{ email.url }}
+
+You can accept or decline from the session page. Your current {{ email.parties.session_label }} with {{ email.parties.other.first_name }} remains in place until you accept or decline their request.
+{%- endblock %}

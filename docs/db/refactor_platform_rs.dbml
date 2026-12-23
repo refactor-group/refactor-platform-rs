@@ -422,6 +422,32 @@ Table refactor_platform.transcript_analysis_effects {
   }
 }
 
+// A participant's request for a session to start at a new time.
+// CHECK coaching_session_move_requests_status: status IN ('pending', 'accepted', 'declined', 'withdrawn', 'lapsed')
+Table refactor_platform.coaching_session_move_requests {
+  id uuid [primary key, not null, default: `gen_random_uuid()`]
+  coaching_session_id uuid [not null, ref: > refactor_platform.coaching_sessions.id, note: 'Deleted with the session']
+  requester_id uuid [not null, ref: > refactor_platform.users.id, note: 'Who asked; deleted with the user']
+  requested_start timestamp [not null, note: 'The start asked for, naive UTC']
+  session_start_at_request timestamp [not null, note: 'The session\'s start when it was asked, naive UTC']
+  note varchar(500) [note: 'What the requester wrote; null when blank']
+  status text [not null, default: 'pending', note: 'pending, accepted, declined, withdrawn or lapsed']
+  answered_by_user_id uuid [ref: > refactor_platform.users.id, note: 'Who accepted or declined it; set null when the user is deleted']
+  answered_at timestamptz [note: 'When it was accepted or declined']
+  answer_note varchar(500) [note: 'What the coach wrote when declining; null when blank']
+  requester_seen_at timestamptz [note: 'When the requester saw how it ended']
+  coach_notified_at timestamptz [note: 'When the coach was emailed about it, when its migration found it already existing, or when its email could never be built; null while owed and when no longer owed for another reason; never sent to clients']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    coaching_session_id [unique, name: "coaching_session_move_requests_one_pending", note: 'WHERE status = \'pending\'']
+    coaching_session_id [name: "coaching_session_move_requests_coaching_session_id_idx"]
+    requester_id [name: "coaching_session_move_requests_requester_id_idx"]
+    created_at [name: "coaching_session_move_requests_coach_unnotified_idx", note: 'WHERE status = \'pending\' AND coach_notified_at IS NULL']
+  }
+}
+
 enum refactor_platform.status {
   not_started
   in_progress

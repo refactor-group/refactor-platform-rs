@@ -70,10 +70,7 @@ pub async fn find_including_deleted_by_id(
     db: &impl ConnectionTrait,
     id: Id,
 ) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 pub async fn update(db: &DatabaseConnection, id: Id, body: String) -> Result<Model, Error> {

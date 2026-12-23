@@ -13,8 +13,10 @@ use super::*;
 use crate::email_outbox::OutgoingEmail;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, emails};
-use crate::test_utils::jobs::job_context_with;
-use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_session_starting_in};
+use crate::test_utils::jobs::{job_context_with, pending_reschedule_tick};
+use crate::test_utils::sqlite::fixture::{
+    move_series_into_the_past, record_move, seed_session_starting_in,
+};
 use crate::test_utils::sqlite::read_back::pending_invites;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, seed_membership, seed_organization,
@@ -212,17 +214,6 @@ async fn written_emails(db: &DatabaseConnection) -> Vec<OutgoingEmail> {
         .collect()
 }
 
-/// Runs one tick of the sweep under `config`; returns how many rows it handled of those it
-/// tried.
-async fn sweep(db: DatabaseConnection, config: Config) -> (crate::jobs::Context, (u64, u64)) {
-    let ctx = job_context_with(db, config);
-    let outcome = Sweep::from_config(&ctx.config)
-        .run(&ctx)
-        .await
-        .expect("the tick runs");
-    (ctx, (outcome.processed, outcome.attempted))
-}
-
 /// Claims every due row as one sweep would; fails unless exactly one is due.
 async fn claim_one(db: &DatabaseConnection) -> Claimed {
     let claimed = coaching_session_pending_reschedule::claim_due(
@@ -245,7 +236,7 @@ async fn a_due_move_is_written_to_both_members_their_notice_stamped_and_settled(
         let seeded = changed_session(&db, Members::Both).await;
         let before = notices(&db, seeded.id).await;
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (1, 1));
         let subject = format!("coaching_relationship/{}", seeded.relationship_id);
@@ -295,7 +286,7 @@ async fn a_length_only_change_names_no_earlier_start() {
             )
             .await;
 
-        let (ctx, _) = sweep(db, composing()).await;
+        let (ctx, _) = pending_reschedule_tick(db, composing()).await;
 
         let emails = written_emails(&ctx.db).await;
         assert_eq!(emails.len(), 2);
@@ -314,7 +305,7 @@ async fn a_member_who_left_is_not_written_to_and_the_change_settles() {
         let seeded = changed_session(&db, Members::CoacheeOnly).await;
         let before = notices(&db, seeded.id).await;
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (1, 1));
         let recipients: Vec<Id> = written(&ctx.db)
@@ -337,7 +328,7 @@ async fn a_change_no_member_is_owed_settles_without_an_email() {
         let db = database().await;
         let seeded = changed_session(&db, Members::Neither).await;
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (1, 1));
         assert_eq!(written(&ctx.db).await, BTreeSet::new());
@@ -425,7 +416,7 @@ async fn a_change_that_cannot_compose_settles_unsent() {
         let seeded = changed_session(&db, Members::Both).await;
         let before = notices(&db, seeded.id).await;
 
-        let (ctx, outcome) = sweep(db, Config::from_args(["test"])).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, Config::from_args(["test"])).await;
 
         assert_eq!(outcome, (1, 1));
         assert_eq!(written(&ctx.db).await, BTreeSet::new());
@@ -442,7 +433,7 @@ async fn nothing_to_tell_settles_without_an_email() {
         let seeded = changed_session(&db, Members::Both).await;
         reschedule(&db, seeded.id, seeded.announced).await;
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (1, 1));
         assert_eq!(written(&ctx.db).await, BTreeSet::new());
@@ -463,7 +454,7 @@ async fn nothing_to_tell_settles_without_loading_the_email() {
             .await
             .expect("membership cannot be read");
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (1, 1));
         assert_eq!(pending(&ctx.db, seeded.id).await, None);
@@ -518,7 +509,7 @@ async fn a_change_that_is_not_due_is_left_alone() {
             .await
             .expect("the change is pending");
 
-        let (ctx, outcome) = sweep(db, composing()).await;
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
 
         assert_eq!(outcome, (0, 0));
         assert_eq!(pending(&ctx.db, seeded.id).await, Some(before));
@@ -884,19 +875,7 @@ async fn an_owed_series_invite_settles_a_move_only_when_it_told_everyone_owed() 
                     .await
                     .expect("the sessions read");
             for moved in &sessions {
-                coaching_session_pending_reschedule::record_change(
-                    &db,
-                    moved.id,
-                    Schedule {
-                        date: moved.date - TimeDelta::hours(1),
-                        duration_minutes: moved.duration_minutes,
-                    },
-                    Schedule::from(moved),
-                    Utc::now().naive_utc(),
-                    coaching_session_pending_reschedule::LEASE,
-                )
-                .await
-                .expect("the move is pending");
+                record_move(&db, moved).await;
             }
             let claimed = coaching_session_pending_invite::claim(
                 &db,

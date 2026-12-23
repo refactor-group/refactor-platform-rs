@@ -153,6 +153,19 @@ where
     }
 }
 
+/// Reads row `id` of `E`.
+///
+/// # Errors
+///
+/// `RecordNotFound` when there is none.
+pub async fn find_by_id<E>(db: &impl ConnectionTrait, id: Id) -> Result<E::Model, Error>
+where
+    E: EntityTrait,
+    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    E::find_by_id(id).one(db).await?.ok_or_else(not_found)
+}
+
 /// Reads row `id` of `E` and locks it until the caller's transaction ends.
 ///
 /// # Errors

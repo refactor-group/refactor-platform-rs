@@ -1,4 +1,4 @@
-use super::error::{only_updated, EntityApiErrorKind, Error};
+use super::error::{only_updated, Error};
 use entity::coaching_session_images::{ActiveModel, Column, Entity, Model};
 use entity::Id;
 use sea_orm::sea_query::{Expr, Func};
@@ -55,10 +55,7 @@ pub async fn create(
 ///
 /// Returns `EntityApiErrorKind::RecordNotFound` when no image has that id.
 pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// Marks the row deleted, leaving an existing timestamp untouched.
@@ -194,6 +191,7 @@ pub async fn delete_by_id(db: &impl ConnectionTrait, id: Id) -> Result<(), Error
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
+    use crate::error::EntityApiErrorKind;
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     fn image_model() -> Model {

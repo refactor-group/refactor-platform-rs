@@ -30,6 +30,7 @@ domain/src/email_composition/
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
   action.rs    ActionAssigned, ActionsDue
   suggestion.rs  SuggestedActions
+  move_request.rs  MoveRequested, MoveDeclined
   organization.rs  AddedToOrganization
   account.rs   Welcome, PasswordReset
 ```
@@ -164,6 +165,26 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   Each suggestion is a dashed block (the design project's suggestion block): its text, one meta line
   (`For you · Due Fri, Mar 6`) and, when flagged, an amber possible-duplicate line. The
   settings line links to the notification settings.
+- **Move requested**: the pending reschedule sweep writes the coach's email about a request
+  that has stayed pending for the settle period, in a transaction that locks the session and
+  then the request, rechecks that the coach is still owed it and records them emailed. A
+  `MoveRequestNotice` loads the parties before the transaction (whom it reaches is the sweep's
+  owed rule);
+  inside it the copy is rendered from the session and request as locked: the other
+  participant's name, the session's start (Now) and the requested start, each in the coach's
+  zone, the requester's note, and a "Review request" button to the session page. It goes in
+  the relationship's conversation with the earlier of the session's start and the requested
+  start as its deadline and carries no calendar part. A copy that does not render fails the
+  write; the sweep then records the request handled unemailed and logs it, since a retry would
+  fail the same way. Without
+  `FRONTEND_BASE_URL` nothing is written or recorded.
+- **Move declined**: the decline writes the requester's email in its transaction, after the
+  request's write, while they are still a member. A `MoveDeclinedNotice` loads the parties and
+  who is still a member before the transaction; the copy is rendered from the declined row and the session as locked: the
+  coach's name, the session's start, which stays, the start they asked for, each in the
+  requester's zone, the coach's note, and an "Open session" button. It goes in the
+  relationship's conversation and carries no calendar part. A load or render failure costs
+  only the email; the decline still commits.
 - **Added to organization**: the grant of a role to an existing user writes their email in
   its transaction, after the membership, relationship and audit writes. Everything it names
   is already read on that transaction (the organization, the locked user, and how many
@@ -209,11 +230,11 @@ Production refuses to start without `FRONTEND_BASE_URL`, next to the email provi
 ## Tests
 
 - `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`,
-  `organization_tests.rs`, `account_tests.rs`: one snapshot
+  `organization_tests.rs`, `account_tests.rs`, `move_request_tests.rs`: one snapshot
   of the subject, preheader and text per email and per branch that changes its copy, plus a
   test per optional fact shown both ways.
 - `email_composition/tests.rs`: one HTML snapshot (the session-scheduled email) as the
-  layout's contract; escaping of user text; every HTML link present in the text; what
+  layout's contract; escaping of user text, a move request's note and its author included; every HTML link present in the text; what
   `compose` addresses and attaches; the inlined stylesheet keeping its `@media` rules.
 - CI runs with `INSTA_UPDATE=no`, so a changed email fails until its snapshot is reviewed
   and accepted (`cargo insta review`, or rerun with `INSTA_UPDATE=always` and read the diff).

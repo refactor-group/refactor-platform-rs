@@ -227,6 +227,20 @@ impl Error {
         )
     }
 
+    /// Whether the database itself failed: unreachable, or refusing or failing a statement,
+    /// as opposed to a missing row or a failure of the caller's own work.
+    pub(crate) fn is_database_failure(&self) -> bool {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<EntityApiError>())
+            .is_some_and(|source| {
+                matches!(
+                    source.error_kind,
+                    EntityApiErrorKind::Transient | EntityApiErrorKind::SystemError
+                )
+            })
+    }
+
     /// A request that cannot apply as things stand, answered with a 409 carrying
     /// machine-readable `details`.
     pub(crate) fn conflict(message: impl Into<String>, details: serde_json::Value) -> Self {

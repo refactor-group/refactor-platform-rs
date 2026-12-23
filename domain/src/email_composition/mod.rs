@@ -22,6 +22,7 @@ use crate::{users, Id};
 
 pub mod account;
 pub mod action;
+pub mod move_request;
 pub mod organization;
 pub mod series;
 pub mod session;
@@ -29,6 +30,7 @@ pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
 pub use action::{ActionAssigned, ActionsDue};
+pub use move_request::{MoveDeclined, MoveRequested};
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};

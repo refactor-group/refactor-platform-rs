@@ -5,6 +5,7 @@ use sea_orm::{ActiveModelTrait, DatabaseBackend, Iterable, MockDatabase};
 
 use super::*;
 use crate::coaching_relationships;
+use crate::test_utils::mock::statements;
 use crate::transcript_participant::{MatchSource, Model as Participant};
 
 fn session(coaching_relationship_id: Id) -> coaching_sessions::Model {
@@ -190,19 +191,6 @@ fn relationship_row(
                     })
                 }),
         )
-        .collect()
-}
-
-/// Every statement the mock saw, in order.
-fn statements(db: DatabaseConnection) -> Vec<String> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| {
-            transaction
-                .statements()
-                .iter()
-                .map(|statement| statement.sql.clone())
-        })
         .collect()
 }
 

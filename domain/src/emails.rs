@@ -18,13 +18,14 @@ use crate::{
     coaching_relationship_kind::{self, Kind, Seat},
     coaching_relationships,
     coaching_session_hydration::Hydrated,
-    coaching_session_series,
+    coaching_session_move_requests, coaching_session_series,
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
         action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction, EarlierSection},
         calendar_attachments, compose,
+        move_request::{MoveDeclined, MoveRequested},
         organization::AddedToOrganization,
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{
@@ -77,6 +78,11 @@ fn session_when(date: NaiveDateTime, timezone: &str) -> When {
             when_at(&utc_dt, " UTC")
         }
     }
+}
+
+/// The year it is at `now` (UTC) in `timezone`, which dates near now leave out.
+fn this_year(timezone: &str, now: NaiveDateTime) -> i32 {
+    session_when(now, timezone).year
 }
 
 /// `local` formatted for an email, with `zone_suffix` after the time.
@@ -687,6 +693,11 @@ impl RecipientCopy {
         session_when(start, &self.timezone)
     }
 
+    /// The current year in the recipient's zone, which dates near now leave out.
+    fn this_year(&self) -> i32 {
+        this_year(&self.timezone, Utc::now().naive_utc())
+    }
+
     /// The action-assigned email about `action`, serving the goal titled `goal`, which
     /// `assigner_id` assigned, opened at `url`. Its due date is shown in the recipient's zone.
     pub(crate) fn action_assigned(
@@ -806,6 +817,40 @@ impl SessionCopy {
         }
     }
 
+    /// The move-requested email about `request`, opened at `url`, with both starts in the
+    /// recipient's zone.
+    pub(crate) fn move_requested(
+        self,
+        request: &coaching_session_move_requests::Model,
+        url: String,
+    ) -> MoveRequested {
+        MoveRequested {
+            requested: self.copy.when(request.requested_start),
+            this_year: self.copy.this_year(),
+            note: request.note.clone(),
+            parties: self.copy.parties,
+            when: self.when,
+            url,
+        }
+    }
+
+    /// The move-declined email about `request`, opened at `url`, with both starts in the
+    /// recipient's zone.
+    pub(crate) fn move_declined(
+        self,
+        request: &coaching_session_move_requests::Model,
+        url: String,
+    ) -> MoveDeclined {
+        MoveDeclined {
+            requested: self.copy.when(request.requested_start),
+            this_year: self.copy.this_year(),
+            answer_note: request.answer_note.clone(),
+            parties: self.copy.parties,
+            when: self.when,
+            url,
+        }
+    }
+
     /// The session-reminder email about `session`, lasting `duration` and opened at `url`.
     pub(crate) fn reminder(
         self,
@@ -851,9 +896,9 @@ fn recipient_envelopes<E: Email>(
         .collect()
 }
 
-/// The email for each of `parties`' participants that `reach` names, each in their own
-/// conversation, so they never wait behind a session's invites.
-fn personal_envelopes<E: Email>(
+/// The email for each of `parties`' participants that `reach` names, with no calendar part, in
+/// the conversation of `relationship_id`.
+fn relationship_envelopes<E: Email>(
     composing: &Composing,
     parties: &InviteParties,
     relationship_id: Id,
@@ -871,12 +916,24 @@ fn personal_envelopes<E: Email>(
         &[],
         email_for,
     )
-    .into_iter()
-    .map(|envelope| Envelope {
-        subject: Subject::User(envelope.recipient_id),
-        ..envelope
-    })
-    .collect()
+}
+
+/// The email for each of `parties`' participants that `reach` names, each in their own
+/// conversation, so they never wait behind a session's invites.
+fn personal_envelopes<E: Email>(
+    composing: &Composing,
+    parties: &InviteParties,
+    relationship_id: Id,
+    reach: &[Id],
+    email_for: impl Fn(RecipientCopy) -> E,
+) -> Vec<Envelope> {
+    relationship_envelopes(composing, parties, relationship_id, reach, email_for)
+        .into_iter()
+        .map(|envelope| Envelope {
+            subject: Subject::User(envelope.recipient_id),
+            ..envelope
+        })
+        .collect()
 }
 
 /// The session-cancelled email for each participant `audience` may reach, carrying the
@@ -1038,6 +1095,14 @@ pub(crate) fn can_compose(config: &Config, tag: &str, what: &str) -> bool {
         .is_ok()
 }
 
+/// What a load returned, or `None` once its failure is logged as failing to load `what`,
+/// which costs only the email.
+fn loaded_or_warned<T>(loaded: Result<T, Error>, what: impl Display) -> Option<T> {
+    loaded
+        .inspect_err(|e| warn!("Failed to load the {what}: {e:?}"))
+        .ok()
+}
+
 /// What every composed email needs from config: the brand, and where a session's page is.
 struct Composing {
     brand: Brand,
@@ -1124,20 +1189,16 @@ impl SessionNotice {
         config: &Config,
         session: &coaching_sessions::Model,
     ) -> Option<Self> {
-        async {
+        let load = async {
             let composing = Composing::of(config)?;
             let (parties, reach) =
                 InviteParties::everyone(db, session.coaching_relationship_id).await?;
             Self::load(db, composing, parties, reach, session).await
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the session cancelled emails for session {}: {e:?}",
-                session.id
-            )
-        })
-        .ok()
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!("session cancelled emails for session {}", session.id),
+        )
     }
 
     /// Loads what the invite of `draft`, a session of `relationship` in `organization` about
@@ -1152,19 +1213,18 @@ impl SessionNotice {
         reach: &[Id],
         draft: &coaching_sessions::Model,
     ) -> Option<Self> {
-        async {
+        let load = async {
             let composing = Composing::of(config)?;
             let parties = InviteParties::of(db, relationship, organization.clone()).await?;
             Self::load(db, composing, parties, reach.to_vec(), draft).await
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the session scheduled emails for relationship {}: {e:?}",
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!(
+                "session scheduled emails for relationship {}",
                 relationship.id
-            )
-        })
-        .ok()
+            ),
+        )
     }
 
     /// Loads what `session`'s invite, as it stands, names for `reach`, and its agenda.
@@ -1369,27 +1429,24 @@ impl AssignmentNotice {
         if assignees.is_empty() {
             return None;
         }
-        async {
+        let load = async {
             let composing = Composing::at(config, ACTION_PAGE_PATH)?;
-            // One after another, so assigning holds one pooled connection.
-            let parties = InviteParties::load(db, relationship).await?;
-            let members = notify_member_ids(db, relationship).await?;
-            Ok::<_, Error>(Self {
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
+            Ok(Self {
                 composing,
                 parties,
                 relationship_id: relationship.id,
                 members,
                 goal: goal_title(db, goal_id).await,
             })
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the action assigned emails for relationship {}: {e:?}",
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!(
+                "action assigned emails for relationship {}",
                 relationship.id
-            )
-        })
-        .ok()
+            ),
+        )
     }
 
     /// Writes the action-assigned email of `action`, which `assigner_id`, one of the
@@ -1427,6 +1484,124 @@ impl AssignmentNotice {
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
         );
         write(txn, emails).await.map(|_| ())
+    }
+}
+
+/// What a move request's emails name, loaded before the transaction that writes one, so that
+/// transaction only renders and writes it.
+pub(crate) struct MoveRequestNotice {
+    composing: Composing,
+    parties: InviteParties,
+}
+
+/// What the move-declined email names: the move request's [`MoveRequestNotice`] and the
+/// participants still in the organization, the only ones it may reach.
+pub(crate) struct MoveDeclinedNotice {
+    notice: MoveRequestNotice,
+    members: Vec<Id>,
+}
+
+impl MoveDeclinedNotice {
+    /// Loads what the move-declined email in `relationship` names, or `None` when a load
+    /// failed, which is logged and costs only the email.
+    pub(crate) async fn of(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Option<Self> {
+        let load = async {
+            let composing = Composing::of(config)?;
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
+            Ok(Self {
+                notice: MoveRequestNotice { composing, parties },
+                members,
+            })
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!("move declined emails for relationship {}", relationship.id),
+        )
+    }
+
+    /// Writes the move-declined email about `declined`, the row the decline wrote, on
+    /// `session`, as the declining transaction locked it, to its requester while they are
+    /// still in the organization, when `notice` was loaded. Call it after the decline's write,
+    /// so the outbox's conversation lock is taken last. A copy that fails to render is logged
+    /// and costs only the email; only the write fails `txn`.
+    pub(crate) async fn enqueue(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        declined: &coaching_session_move_requests::Model,
+    ) -> Result<(), Error> {
+        let Some(Self { notice, members }) = notice else {
+            return Ok(());
+        };
+        if !members.contains(&declined.requester_id) {
+            return Ok(());
+        }
+        let emails = notice.envelopes(session, &[declined.requester_id], |copy, url| {
+            copy.move_declined(declined, url)
+        });
+        write(txn, emails).await.map(|_| ())
+    }
+}
+
+impl MoveRequestNotice {
+    /// Loads what the move-requested email in `relationship` names. Reads nothing when no
+    /// email can be composed. Whom it may reach is the caller's to decide.
+    pub(crate) async fn load(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Result<Self, Error> {
+        let composing = Composing::of(config)?;
+        let parties = InviteParties::load(db, relationship).await?;
+        Ok(Self { composing, parties })
+    }
+
+    /// Writes the move-requested email about `request`, pending on `session` as the writing
+    /// transaction locked it, to the relationship's coach, never to be sent once the session
+    /// starts or the requested start passes, whichever comes first. Fails when it does not
+    /// render.
+    pub(crate) async fn enqueue_requested(
+        &self,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        request: &coaching_session_move_requests::Model,
+    ) -> Result<(), Error> {
+        let coach = [self.parties.participants().coach.id];
+        let emails = self
+            .envelopes(session, &coach, |copy, url| {
+                copy.move_requested(request, url)
+            })
+            .into_iter()
+            .map(|envelope| Envelope {
+                deadline: Some(session.date.min(request.requested_start)),
+                ..envelope
+            })
+            .collect();
+        write(txn, require_all(&coach, emails, MoveRequested::KIND)?)
+            .await
+            .map(|_| ())
+    }
+
+    /// The email `email_for` builds about `session` for each of `reach`, from their copy and
+    /// the session's link, in the relationship's conversation.
+    fn envelopes<E: Email>(
+        &self,
+        session: &coaching_sessions::Model,
+        reach: &[Id],
+        email_for: impl Fn(SessionCopy, String) -> E,
+    ) -> Vec<Envelope> {
+        let url = self.composing.page.session(session.id);
+        relationship_envelopes(
+            &self.composing,
+            &self.parties,
+            session.coaching_relationship_id,
+            reach,
+            |copy| email_for(SessionCopy::of(copy, session), url.clone()),
+        )
     }
 }
 
@@ -1506,7 +1681,7 @@ impl ActionsDueNotice {
             .await?
             .into_iter()
             .collect();
-        let this_year = session_when(now, &recipient.timezone).year;
+        let this_year = this_year(&recipient.timezone, now);
         Ok(Self {
             composing,
             actions_url,
@@ -1649,8 +1824,7 @@ impl SuggestedActionsNotice {
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, SUGGESTIONS_PAGE_PATH)?;
         let relationship = coaching_relationship::find_by_id(txn, relationship_id).await?;
-        let parties = InviteParties::load(txn, &relationship).await?;
-        let members = notify_member_ids(txn, &relationship).await?;
+        let (parties, members) = InviteParties::with_members(txn, &relationship).await?;
         let reach = user_notification_settings::find_by_user_ids(txn, &members)
             .await?
             .into_iter()
@@ -2242,24 +2416,23 @@ impl SeriesNotice {
         relationship: &coaching_relationships::Model,
         reach: Vec<Id>,
     ) -> Option<Self> {
-        async {
+        let load = async {
             let composing = Composing::of(config)?;
             let parties = InviteParties::load(db, relationship).await?;
-            Ok::<_, Error>(Self {
+            Ok(Self {
                 composing,
                 parties,
                 reach,
                 goal_titles: Vec::new(),
             })
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the series scheduled emails for relationship {}: {e:?}",
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!(
+                "series scheduled emails for relationship {}",
                 relationship.id
-            )
-        })
-        .ok()
+            ),
+        )
     }
 
     /// Loads what a series' invite, as it stands, names for `reach`, and the goals the first of
@@ -2284,15 +2457,13 @@ impl SeriesNotice {
         reach: Vec<Id>,
         anchor: Id,
     ) -> Option<Self> {
-        Self::loading(db, config, relationship, reach, Some(anchor))
-            .await
-            .inspect_err(|e| {
-                warn!(
-                    "Failed to load the series rescheduled emails for relationship {}: {e:?}",
-                    relationship.id
-                )
-            })
-            .ok()
+        loaded_or_warned(
+            Self::loading(db, config, relationship, reach, Some(anchor)).await,
+            format_args!(
+                "series rescheduled emails for relationship {}",
+                relationship.id
+            ),
+        )
     }
 
     /// Loads what a series' emails in `relationship` name for `reach`, with the goals `anchor`
@@ -2325,24 +2496,20 @@ impl SeriesNotice {
         config: &Config,
         relationship_id: Id,
     ) -> Option<Self> {
-        async {
+        let load = async {
             let composing = Composing::of(config)?;
             let (parties, reach) = InviteParties::everyone(db, relationship_id).await?;
-            Ok::<_, Error>(Self {
+            Ok(Self {
                 composing,
                 parties,
                 reach,
                 goal_titles: Vec::new(),
             })
-        }
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "Failed to load the series cancelled emails for relationship {relationship_id}: \
-                 {e:?}"
-            )
-        })
-        .ok()
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!("series cancelled emails for relationship {relationship_id}"),
+        )
     }
 
     /// Renders the email `email_for` builds for each participant this notice reaches, about
@@ -2873,6 +3040,18 @@ impl InviteParties {
         let parties = Self::load(db, &coaching_relationship::find_by_id(db, id).await?).await?;
         let reach = parties.participants().ids().to_vec();
         Ok((parties, reach))
+    }
+
+    /// The parties of `relationship`, and those of its participants still in its organization,
+    /// the only ones its emails may reach. Read one after another, so the caller holds one
+    /// pooled connection.
+    pub(crate) async fn with_members(
+        db: &impl ConnectionTrait,
+        relationship: &coaching_relationships::Model,
+    ) -> Result<(Self, Vec<Id>), Error> {
+        let parties = Self::load(db, relationship).await?;
+        let members = notify_member_ids(db, relationship).await?;
+        Ok((parties, members))
     }
 
     /// The parties of `relationship`, whose `organization` the caller already holds.

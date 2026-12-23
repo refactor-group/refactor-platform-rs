@@ -26,20 +26,34 @@
 //! releases the row to retry, and a row is dropped unsent when no email can be composed. A
 //! switch can owe many invites at once, so a tick claims at most [`INVITE_BATCH`] of them.
 //!
+//! Last, it emails the coach of each move request that has stayed pending for the settle
+//! period, so a request replaced quickly by another is emailed once, about the newer one. Each
+//! is written in one transaction that locks the session and then the request, rechecks that the
+//! coach is still owed it, and records them emailed; the email is never sent once the session
+//! starts or the requested start passes. A request on a session with a reschedule participants
+//! haven't been told waits until they have been. A database failure leaves the request owed for
+//! the next tick, until the session starts or the requested start passes; any other failure
+//! would recur on every tick, so the request is recorded handled unemailed and logged at ERROR,
+//! and it never holds back newer ones. With no email to compose the step does nothing, so no
+//! request is marked emailed.
+//! A tick emails at most [`COACH_NOTICE_BATCH`] coaches.
+//!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{TimeDelta, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
+use entity_api::coaching_session_move_request;
 use entity_api::coaching_session_pending_invite::{self, Target};
 use entity_api::coaching_session_pending_reschedule::{self, Claimed, Released, Timing};
 use log::*;
 use sea_orm::DatabaseConnection;
 use service::config::Config;
 
+use crate::emails;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
-use crate::jobs::{Context, FirstRun, Job, Outcome};
+use crate::jobs::{count_handled, Context, FirstRun, Job, Outcome};
 use crate::Id;
 
 /// How often the sweep looks for due rows.
@@ -51,6 +65,9 @@ const BATCH: u64 = 50;
 /// Most owed invites one tick will claim, so a large switch drains over several ticks.
 const INVITE_BATCH: u64 = 10;
 
+/// Most move request coaches one tick emails, so a burst drains over several ticks.
+const COACH_NOTICE_BATCH: u64 = 20;
+
 /// Settle period used when the configured one does not fit a `TimeDelta`.
 const DEFAULT_SETTLE: TimeDelta = TimeDelta::seconds(60);
 
@@ -59,6 +76,8 @@ const DEFAULT_SETTLE_MAX: TimeDelta = TimeDelta::seconds(300);
 
 pub struct Sweep {
     timing: Timing,
+    /// Whether emails can be composed, without which no coach is emailed.
+    emails_coaches: bool,
 }
 
 impl Sweep {
@@ -78,7 +97,31 @@ impl Sweep {
                 ),
                 lease: coaching_session_pending_reschedule::LEASE,
             },
+            emails_coaches: emails::can_compose(
+                config,
+                "coaching-session-pending-reschedule",
+                "move request emails to coaches",
+            ),
         }
+    }
+
+    /// The move requests whose coach is owed an email at `now`: none when no email can be
+    /// composed, or when the read fails, which is logged and leaves them for the next tick.
+    async fn due_coach_notices(&self, ctx: &Context, now: NaiveDateTime) -> Vec<Id> {
+        if !self.emails_coaches {
+            return Vec::new();
+        }
+        coaching_session_move_request::find_due_coach_notices(
+            &*ctx.db,
+            now,
+            self.timing.settle,
+            COACH_NOTICE_BATCH,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            warn!("[coaching-session-pending-reschedule] could not read the move requests owed a coach email: {e:?}");
+            Vec::new()
+        })
     }
 }
 
@@ -130,6 +173,17 @@ async fn enqueue_invite(ctx: &Context, claimed: &coaching_session_pending_invite
             retry_invite(db, claimed).await
         }
     }
+}
+
+/// Emails the coach of move request `request_id`; returns whether it was handled. A database
+/// failure leaves the request owed for the next tick.
+async fn notify_coach(ctx: &Context, request_id: Id) -> bool {
+    crate::coaching_session_move_request::notify_coach(&ctx.db, &ctx.config, request_id)
+        .await
+        .inspect_err(|e| {
+            warn!("[coaching-session-pending-reschedule] could not email move request {request_id}'s coach: {e:?}")
+        })
+        .is_ok()
 }
 
 /// Converts a configured duration, falling back to `default` when it overflows.
@@ -229,21 +283,14 @@ impl Job for Sweep {
             coaching_session_pending_invite::claim(&*ctx.db, now, Id::new_v4(), INVITE_BATCH)
                 .await?;
 
-        let mut handled = 0;
-        for row in &claimed {
-            if enqueue_reschedule(ctx, row).await {
-                handled += 1;
-            }
-        }
-        for row in &owed {
-            if enqueue_invite(ctx, row).await {
-                handled += 1;
-            }
-        }
+        let rescheduled = count_handled(&claimed, |row| enqueue_reschedule(ctx, row)).await;
+        let invited = count_handled(&owed, |row| enqueue_invite(ctx, row)).await;
+        let coach_notices = self.due_coach_notices(ctx, now).await;
+        let notified = count_handled(&coach_notices, |id| notify_coach(ctx, *id)).await;
 
         Ok(Outcome::partial(
-            handled,
-            (claimed.len() + owed.len()) as u64,
+            rescheduled + invited + notified,
+            (claimed.len() + owed.len() + coach_notices.len()) as u64,
         ))
     }
 }

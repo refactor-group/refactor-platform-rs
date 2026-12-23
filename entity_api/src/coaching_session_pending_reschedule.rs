@@ -273,6 +273,18 @@ pub async fn find(
         .map_err(Into::into)
 }
 
+/// Whether the session `coaching_session_id` names has a schedule change participants have
+/// not been told.
+pub(crate) fn is_unannounced(coaching_session_id: impl Into<SimpleExpr>) -> SimpleExpr {
+    Expr::exists(
+        Query::select()
+            .expr(Expr::cust("1"))
+            .from(Entity.table_ref())
+            .and_where(Expr::col((Entity, Column::CoachingSessionId)).eq(coaching_session_id))
+            .to_owned(),
+    )
+}
+
 /// Unclaimed, or its lease has run out.
 fn claimable(now: NaiveDateTime, lease: TimeDelta) -> Condition {
     Condition::any()

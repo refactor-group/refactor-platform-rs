@@ -190,10 +190,7 @@ pub async fn find_by_id(db: &impl ConnectionTrait, id: Id) -> Result<Model, Erro
 /// their name, email, and timezone. Returning an empty `roles` is safe for those and
 /// wrong for anyone making an authorization decision, so reach for `find_by_id` there.
 pub async fn find_by_id_without_roles(db: &impl ConnectionTrait, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or(Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// `find_by_id` holding an exclusive lock on the row until the transaction ends.

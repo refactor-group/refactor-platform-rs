@@ -38,7 +38,7 @@ use service::config::Config;
 use crate::coaching_session::{self, DueReminder};
 use crate::emails;
 use crate::error::Error;
-use crate::jobs::{Context, FirstRun, Job, Outcome};
+use crate::jobs::{count_handled, Context, FirstRun, Job, Outcome};
 
 /// Most reminders one tick will claim, bounding the work a tick does. A backlog (first run
 /// after a long outage, say) drains over several ticks; rows past the cap stay due.
@@ -119,12 +119,7 @@ impl Job for Sweep {
             return Ok(Outcome::IDLE);
         }
 
-        let mut handled = 0;
-        for reminder in &due {
-            if enqueue(ctx, reminder).await {
-                handled += 1;
-            }
-        }
+        let handled = count_handled(&due, |reminder| enqueue(ctx, reminder)).await;
         Ok(Outcome::partial(handled, due.len() as u64))
     }
 }

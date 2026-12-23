@@ -25,6 +25,7 @@ use entity::{
     transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
     transcription, user_role_changes, user_roles, users, Id,
 };
+use entity_api::coaching_session_pending_reschedule::{self, Schedule};
 use entity_api::user::generate_hash;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
@@ -399,17 +400,50 @@ pub async fn request_move(
     .await
 }
 
-/// Makes move request `request_id` ask for `start`, which a request can't be made for once
-/// that has passed.
-pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+/// Records that `session` moved an hour later than participants were last told.
+pub async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::Model) {
+    coaching_session_pending_reschedule::record_change(
+        db,
+        session.id,
+        Schedule {
+            date: session.date - TimeDelta::hours(1),
+            duration_minutes: session.duration_minutes,
+        },
+        Schedule::from(session),
+        Utc::now().naive_utc(),
+        coaching_session_pending_reschedule::LEASE,
+    )
+    .await
+    .expect("the change is pending");
+}
+
+/// Writes `changes` to move request `request_id`, with no checks.
+pub async fn change_move_request(
+    db: &DatabaseConnection,
+    request_id: Id,
+    changes: coaching_session_move_requests::ActiveModel,
+) {
     coaching_session_move_requests::ActiveModel {
         id: Set(request_id),
-        requested_start: Set(start),
-        ..Default::default()
+        ..changes
     }
     .update(db)
     .await
-    .expect("the requested start is set");
+    .expect("the request changes");
+}
+
+/// Makes move request `request_id` ask for `start`, which a request can't be made for once
+/// that has passed.
+pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
+    change_move_request(
+        db,
+        request_id,
+        coaching_session_move_requests::ActiveModel {
+            requested_start: Set(start),
+            ..Default::default()
+        },
+    )
+    .await;
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.

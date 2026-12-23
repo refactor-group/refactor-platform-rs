@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_session_series as series_entity;
-use entity_api::coaching_session_pending_reschedule::{self, Schedule};
+use entity_api::coaching_session_pending_reschedule;
 use mockito::{Matcher, Server, ServerGuard};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
@@ -19,7 +19,7 @@ use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with};
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
-use crate::test_utils::sqlite::fixture::{move_series_into_the_past, seed_goal};
+use crate::test_utils::sqlite::fixture::{move_series_into_the_past, record_move, seed_goal};
 use crate::test_utils::sqlite::read_back::{
     series_state, session_ical_sequence, take_outbox_addressees,
 };
@@ -736,23 +736,6 @@ async fn a_series_reschedule_whose_commit_fails_writes_nothing() {
 /// Enough to compose an email, with a provider configured to send it.
 fn resending() -> Config {
     composing_with(&["--resend-api-key=test_api_key"])
-}
-
-/// Records that `session` moved an hour later than participants were last told.
-async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::Model) {
-    coaching_session_pending_reschedule::record_change(
-        db,
-        session.id,
-        Schedule {
-            date: session.date - TimeDelta::hours(1),
-            duration_minutes: session.duration_minutes,
-        },
-        Schedule::from(session),
-        Utc::now().naive_utc(),
-        coaching_session_pending_reschedule::LEASE,
-    )
-    .await
-    .expect("the change is pending");
 }
 
 async fn is_pending(db: &DatabaseConnection, session_id: Id) -> bool {

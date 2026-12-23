@@ -2,25 +2,11 @@ use super::*;
 use crate::audit_event::DatabaseRecorder;
 use crate::error::DomainErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::mock::Mailbox;
+use crate::test_utils::mock::{full_statements, organization, statements, Mailbox};
 use crate::working_hours::{Field, Invalid};
-use crate::{coaching_relationships, organizations, user_roles, IntoUpdateMap, UpdateMap};
+use crate::{coaching_relationships, user_roles, IntoUpdateMap, UpdateMap};
 use chrono::NaiveTime;
 use sea_orm::{DatabaseBackend, DbErr, MockDatabase, MockExecResult, Value};
-
-fn organization(id: Id) -> organizations::Model {
-    let now = chrono::Utc::now();
-    organizations::Model {
-        id,
-        name: "Test Org".to_owned(),
-        logo: None,
-        slug: "test-org".to_owned(),
-        created_at: now.into(),
-        updated_at: now.into(),
-        archived_at: None,
-        archived_by: None,
-    }
-}
 
 fn user(id: Id) -> users::Model {
     let now = chrono::Utc::now();
@@ -55,19 +41,6 @@ fn user_role_model(user_id: Id, organization_id: Id) -> user_roles::Model {
         created_at: now.into(),
         updated_at: now.into(),
     }
-}
-
-/// Every statement the mock saw, flattened across transactions.
-fn statements(db: sea_orm::DatabaseConnection) -> Vec<String> {
-    db.into_transaction_log()
-        .iter()
-        .flat_map(|transaction| {
-            transaction
-                .statements()
-                .iter()
-                .map(|statement| statement.sql.clone())
-        })
-        .collect()
 }
 
 /// Mocks the queries `entity_api::user::create_by_organization` issues,
@@ -197,11 +170,7 @@ async fn create_in_organization_audits_the_default_role_inside_the_transaction()
     )
     .await?;
 
-    let statements: Vec<sea_orm::Statement> = db
-        .into_transaction_log()
-        .iter()
-        .flat_map(|transaction| transaction.statements().to_vec())
-        .collect();
+    let statements = full_statements(db);
 
     let audits: Vec<&sea_orm::Statement> = statements
         .iter()

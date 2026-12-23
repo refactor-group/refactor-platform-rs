@@ -9,7 +9,7 @@ use sea_orm::{
     QueryOrder, QuerySelect,
 };
 
-use super::error::{EntityApiErrorKind, Error};
+use super::error::Error;
 
 /// Inserts suggestions in one statement, returned in input order; an empty batch is a no-op.
 pub async fn create_batch<C: ConnectionTrait>(
@@ -34,10 +34,7 @@ pub async fn create_batch<C: ConnectionTrait>(
 
 /// The suggestion with `id`; a `RecordNotFound` error when there is none.
 pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: Id) -> Result<Model, Error> {
-    Entity::find_by_id(id).one(db).await?.ok_or_else(|| Error {
-        source: None,
-        error_kind: EntityApiErrorKind::RecordNotFound,
-    })
+    crate::query::find_by_id::<Entity>(db, id).await
 }
 
 /// The suggestions transcript analysis `transcript_analysis_id` stored that still wait for

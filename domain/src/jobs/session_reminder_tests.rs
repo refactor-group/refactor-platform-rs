@@ -8,8 +8,8 @@ use sea_orm::{DatabaseBackend, MockDatabase, Value};
 
 use super::*;
 use crate::test_utils::config::composing_with;
-use crate::test_utils::mock::{both_participants_are_members, exec_ok};
-use crate::{coaching_relationships, coaching_sessions, organizations, users, Id};
+use crate::test_utils::mock::{both_participants_are_members, exec_ok, organization};
+use crate::{coaching_relationships, coaching_sessions, users, Id};
 use entity::coaching_session_reminders;
 
 /// One claimed `(session, recipient)` row as `claim_due_reminders` returns it.
@@ -67,19 +67,6 @@ fn user(first_name: &str) -> users::Model {
         reschedule_notice_hours: crate::users::DEFAULT_RESCHEDULE_NOTICE_HOURS,
         working_hours_start: crate::working_hours::default_start(),
         working_hours_end: crate::working_hours::default_end(),
-    }
-}
-
-fn organization(id: Id) -> organizations::Model {
-    organizations::Model {
-        id,
-        name: "Acme".to_string(),
-        logo: None,
-        slug: "acme".to_string(),
-        archived_at: None,
-        archived_by: None,
-        created_at: Utc::now().into(),
-        updated_at: Utc::now().into(),
     }
 }
 

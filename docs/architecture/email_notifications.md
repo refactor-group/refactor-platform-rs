@@ -1,6 +1,6 @@
 # Email Notifications Architecture
 
-Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, the session reminder by the reminder sweep in the transaction that keeps its claim, the actions-due reminder by its sweep in the transaction that records it, the suggested actions email by the transcript analysis effects job in the transaction that claims the session's one email, and a resent session or series invite in the transaction that bumps its `SEQUENCE`. The backend handles all email logic; the frontend has no involvement.
+Transactional emails are sent via [Resend](https://resend.com/). Every email is composed in the backend from in-repo templates (see [Email composition](email_composition.md)) and none uses a Resend-hosted template: the session-scheduled email is written to the [email outbox](email_outbox.md) in the transaction that creates the session, the cancellation in the one that deletes it, the series-scheduled email in the one that creates the series, the series-rescheduled email in the one that reschedules it, the series cancellation in the one that deletes the series, the action-assigned email in the one that creates the action or adds its assignees, the added-to-organization email in the one that grants the membership, the welcome email with its setup link in the one that creates the member or resends their invite, the password reset email with its reset link in the reset request's background task, the session-rescheduled email by the pending reschedule sweep in the transaction that settles the change, the session reminder by the reminder sweep in the transaction that keeps its claim, the actions-due reminder by its sweep in the transaction that records it, the suggested actions email by the transcript analysis effects job in the transaction that claims the session's one email, the move-requested email by the pending reschedule sweep in the transaction that records the coach emailed, the move-declined email in the transaction that declines the request, and a resent session or series invite in the transaction that bumps its `SEQUENCE`. The backend handles all email logic; the frontend has no involvement.
 
 ## Notification Types
 
@@ -15,8 +15,10 @@ Transactional emails are sent via [Resend](https://resend.com/). Every email is 
 | Actions Due | Periodic sweep, from the start of the assignee's working hours the day before their open actions are due | Each assignee, one email per organization listing every action due that day, with `action_due_reminder_email_enabled` on (the default) |
 | Added to Organization | An admin grants an existing user a role in an organization | The attached user, unless they added themselves |
 | Suggested Actions | A session's first transcript scan that suggests at least one action, once per session ever | Coach + coachee, each with `suggested_actions_email_enabled` on (the default) |
+| Move Requested | Periodic sweep, once a coachee's request to move a session has stayed pending for the settle period | The coach |
+| Move Declined | The coach declines a request to move a session | The requester |
 
-Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments, actions due, suggested actions) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
+Every email about a coaching relationship (sessions, series, reminders, reschedules, action assignments, actions due, suggested actions, move requests) goes only to participants who are still members of the relationship's organization; resending an invite to a participant who is no longer a member is refused with a 409 (`details.reason` = `participant_not_a_member`). Cancellations go to both participants regardless of membership, so a removed member's calendar is cleaned up.
 
 ## How Emails Are Written
 
@@ -32,6 +34,8 @@ A failed read or render costs only the email; a failed outbox write fails the ch
 - **Series cancelled**: Its reads run before the delete's transaction. Inside it, after the session locks and the series row, both participants' emails are written with the series `CANCEL` and a `CANCEL` for each legacy member's standalone event; the subject tells the canceller "You cancelled...". A series with nothing upcoming writes nothing. A failed read or render costs only the email; only the outbox write can fail the delete.
 - **Action assigned**: Its reads (both participants, the organization, who is still a member and the goal's title) run before the transaction that creates the action, adds its assignees, or accepts the suggestion. Inside it, after the action and its assignees are written, each new assignee still in the organization gets an email naming who assigned it, the action, its due date in their zone (or that it has none), and its goal. A failed read or render costs only the email; only the outbox write can fail the change.
 - **Suggested actions**: Written by the `transcript-analysis-effects` job in the transaction that claims the session's one email ever (see [Transcript suggestions](transcript_suggestions.md#effects)). The setting is `suggested_actions_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read or write rolls back and is retried with backoff; a failed render costs only that copy.
+- **Move requested**: Written by the `coaching-session-pending-reschedule` sweep; see [Move Requests](#move-requests). A database failure rolls back, leaving the request owed for the next tick until the session starts or the requested start passes. Any other failure, such as a copy that does not render or a row it names that is missing, would fail every tick alike, so the request is recorded handled unemailed and logged at ERROR, and it never holds back newer requests.
+- **Move declined**: Its reads run before the decline's transaction. Inside it, after the decline's write, the requester gets an email naming the coach, the session's start, the start they asked for and the coach's note, if any, while they are still in the organization. A failed read or render costs only the email, so the decline still commits; only the outbox write can fail the decline.
 - **Actions due**: Written by the `action-due-reminder` sweep; see [Actions Due Reminders](#actions-due-reminders). The setting is `action_due_reminder_email_enabled` (`GET`/`PUT /users/{user_id}/notification_settings`, on when never set). A failed read, render or write rolls back, leaving its actions unrecorded for the next tick.
 - **Added to organization**: Everything it names is read inside the transaction that grants the role (the organization, the locked user, and how many active organizations they now belong to) or passed in (the admin and the role). After the membership, relationship and audit writes, the attached user gets an email in their own conversation naming the admin, the organization and the role, linking to `/dashboard`, and telling a user who now belongs to several organizations to pick this one from the switcher. A user who added themselves gets none. A stack that cannot compose or a failed render costs only the email; only the organizations read and the outbox write, both on the grant's transaction, can fail the grant.
 - **Welcome**: Written in the transaction that creates the member, after the user, relationship and audit writes, together with their setup link: the email is written with `email_outbox::replace` in the user's `setup` token conversation with the token's expiry as its deadline, so it is never sent after the link expires, then the link's token is stored (ending any older setup link). The email is rendered before the audit writes, so the audit lock is never held while it renders. Everything it names (the admin, the organization, the new user and their relationship's kind) is passed in. It names the admin and the organization, lists three first steps, and calls sessions by the invitee's relationship kind (`coaching session`, else `session` when they have none or both kinds). A stack that cannot compose, a link lifetime out of range, or a failed render skips both the link and the email and the member is still created; only the token and outbox writes can fail the create. Resending the invite issues a new link and writes a new email in one transaction, which fails any older welcome email not yet sent; there any failure fails the request, including a stack with no email provider, which is refused before anything is written.
@@ -160,6 +164,40 @@ tries again. The email's envelope carries the start of the due day as its outbox
 so a late delivery is failed rather than saying "due tomorrow" on the due day. Not
 scheduled, with one startup warning, when `FRONTEND_BASE_URL` is unset.
 
+## Move Requests
+
+A coachee's request to move a session (`POST /coaching_sessions/{id}/move_requests`) does
+not email the coach right away. The `coaching-session-pending-reschedule` sweep emails the
+coach once the request has stayed pending for `SESSION_RESCHEDULE_SETTLE_SECONDS` (default
+60), so a request replaced quickly by a newer one sends one email, about the newer one.
+
+- **Who is owed it.** A request is owed its email while it is pending, its coach has not
+  been emailed, its requested start and its session's start are both still ahead, the
+  session has no reschedule participants haven't been told, and both participants are still
+  in the relationship's organization. A request on a session with an untold reschedule waits
+  until that email is written.
+- **One transaction.** What the email names loads first. The transaction then locks the
+  session and then the request, rechecks that the coach is still owed it, records
+  `coach_notified_at` and writes the email in the relationship's conversation, with the
+  earlier of the session's start and the requested start as its outbox deadline. A request
+  or session deleted since counts as handled.
+- **Once.** `coach_notified_at` is set once: when the coach is emailed, when the column's
+  migration found the request already existing, or when its email could never be built. A
+  request that is withdrawn, accepted, declined or lapsed before the settle period ends is
+  never emailed. One no longer owed for another reason (its session started, its requested
+  start passed, a participant left) stays unset, so a participant who returns in time is
+  still emailed.
+- **Failures.** A database failure leaves the request owed for the next tick. Any other
+  failure would recur on every tick, so the request is recorded handled unemailed and logged
+  at ERROR with its id and the error's kind, never its note.
+- **No email composed.** Without `FRONTEND_BASE_URL` the step does nothing and no request is
+  marked emailed.
+- **Batches.** A tick emails at most 20 coaches.
+
+Declining a request writes the move-declined email to the requester in the decline's
+transaction. Accepting needs no email of its own: the session moves, and the settled
+reschedule tells both participants.
+
 ## Calendar invite descriptions
 
 The `.ics` DESCRIPTION has no template. One invite goes to both participants, so it names
@@ -259,7 +297,7 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 | `SESSION_REMINDER_POLL_MINUTES` | How often the reminder sweep runs (default: `15`) |
 | `SESSION_RESCHEDULE_SETTLE_SECONDS` | How long a single session's schedule must be quiet before its reschedule is emailed (default: `60`, minimum `1`) |
 | `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS` | Longest a reschedule waits for its email after the first unannounced change (default: `300`, never below the settle period) |
-| `FRONTEND_BASE_URL` | Base URL for email links (e.g. `https://app.myrefactor.com`), and for the composed emails' logo and privacy link. Unset disables the reminder sweep and the suggested actions email |
+| `FRONTEND_BASE_URL` | Base URL for email links (e.g. `https://app.myrefactor.com`), and for the composed emails' logo and privacy link. Unset disables the reminder sweep, the suggested actions email and the move-requested email |
 
 ## Key Files
 
@@ -269,6 +307,7 @@ Session dates are stored as UTC. `session_when()` converts them to each recipien
 | `domain/src/email_composition/` | Composed emails: the `Email` trait, `compose`, the shared view pieces |
 | `domain/src/gateway/resend.rs` | HTTP client delivering outbox email under an idempotency key |
 | `domain/src/jobs/session_reminder.rs` | The reminder sweep |
-| `domain/src/jobs/coaching_session_pending_reschedule.rs` | The settled-reschedule sweep |
+| `domain/src/jobs/coaching_session_pending_reschedule.rs` | The settled-reschedule sweep, which also emails coaches about move requests |
+| `domain/src/coaching_session_move_request.rs` | Move requests: the decline that writes its email, and the coach email the sweep writes |
 | `domain/src/transcript_suggestion/suggested_actions.rs` | The effect that writes the suggested actions email |
 | `service/src/config.rs` | Link path and lifetime config |
