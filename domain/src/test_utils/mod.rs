@@ -14,6 +14,8 @@ pub(crate) mod jobs;
 #[cfg(all(test, feature = "mock"))]
 pub(crate) mod mock;
 #[cfg(test)]
+pub(crate) mod model;
+#[cfg(test)]
 pub(crate) mod proof;
 #[cfg(test)]
 pub(crate) mod recording_bot;

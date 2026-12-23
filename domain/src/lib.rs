@@ -28,6 +28,7 @@ pub mod action_review;
 pub mod agreement;
 pub mod audit_event;
 pub mod authorized_session;
+pub mod busy_time;
 pub mod coaching_relationship;
 pub mod coaching_session;
 pub(crate) mod coaching_session_goal;

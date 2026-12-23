@@ -14,7 +14,9 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 use super::*;
 use crate::coaching_relationship::Membership;
 use crate::coaching_relationships::Visibility;
-use crate::test_utils::sqlite::fixture::{self, make_colleagues, set_google_meeting_url};
+use crate::test_utils::sqlite::fixture::{
+    self, make_colleagues, member_relationship, set_google_meeting_url,
+};
 use crate::test_utils::sqlite::{
     coach_of, database, member_of, mirror_migration_defaults, organization_of,
     seed_lapsed_membership, seed_membership, seed_organization, seed_user, within_time_limit,
@@ -1164,19 +1166,6 @@ async fn a_coaching_session_with_no_provider_never_links_with_the_coachees_conne
         assert_eq!(created.meeting_url_created_by_user_id, None);
     })
     .await;
-}
-
-/// A relationship in `organization_id` whose two people both hold a role there.
-async fn member_relationship(
-    db: &DatabaseConnection,
-    organization_id: Id,
-    coach_id: Id,
-    coachee_id: Id,
-) -> Id {
-    for user_id in [coach_id, coachee_id] {
-        seed_membership(db, user_id, organization_id).await;
-    }
-    fixture::seed_relationship(db, organization_id, coach_id, coachee_id).await
 }
 
 /// The ids of `viewer`'s sessions starting in `window`, in the order read.
