@@ -149,6 +149,7 @@ fn a_note_and_its_author_are_escaped_in_html_and_verbatim_in_text() {
     let author = Parties {
         other: Person {
             first_name: "<i>Al</i>".into(),
+            full_name: "<i>Al</i> Smith".into(),
             ..parties().other
         },
         ..parties()

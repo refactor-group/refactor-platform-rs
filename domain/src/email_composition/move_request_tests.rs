@@ -53,3 +53,25 @@ fn each_move_email_shows_the_note_only_when_there_is_one() {
     assert_eq!(shows_a_note(&move_declined()), (true, true));
     assert_eq!(shows_a_note(&without_answer_note), (false, false));
 }
+
+#[test]
+fn each_preheader_names_the_year_only_when_it_is_not_this_year() {
+    let requested = copy(&MoveRequested {
+        this_year: 2025,
+        ..move_requested()
+    });
+    let declined = copy(&MoveDeclined {
+        this_year: 2025,
+        ..move_declined()
+    });
+
+    assert!(
+        requested.contains("\nPreheader: Requested time: Thursday, March 5, 2026 at 2:00 PM."),
+        "{requested}"
+    );
+    assert!(
+        declined
+            .contains("\nPreheader: Your coaching session stays on Wednesday, March 4, 2026 at"),
+        "{declined}"
+    );
+}

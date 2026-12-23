@@ -185,6 +185,7 @@ pub async fn decline(
 
     let request = MoveRequestApi::decline(
         app_state.db_conn_ref(),
+        &app_state.config,
         app_state.event_publisher.as_ref(),
         &permit,
         &session,

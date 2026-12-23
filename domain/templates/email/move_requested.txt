@@ -1,6 +1,6 @@
 {% extends "email/base.txt" %}
 
-{% block title %}Move requested{% endblock %}
+{% block title %}{{ email.parties.other.full_name }} requested to reschedule an upcoming {{ email.parties.session_label }}{% endblock %}
 
 {% block content -%}
 {{ email.parties.other.full_name }} asked to move your {{ email.parties.session_label }} to a new time.

@@ -10,6 +10,8 @@ pub struct MoveRequested {
     pub when: When,
     /// The start they asked for.
     pub requested: When,
+    /// The current year in the recipient's zone, which dates near now leave out.
+    pub this_year: i32,
     /// What they wrote with the request.
     pub note: Option<String>,
     pub url: String,
@@ -48,6 +50,8 @@ pub struct MoveDeclined {
     pub when: When,
     /// The start the recipient asked for.
     pub requested: When,
+    /// The current year in the recipient's zone, which dates near now leave out.
+    pub this_year: i32,
     /// What the coach wrote when declining.
     pub answer_note: Option<String>,
     pub url: String,

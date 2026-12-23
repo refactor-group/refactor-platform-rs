@@ -25,6 +25,8 @@ use crate::coaching_session_series::{
 use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::config::composing;
+use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, record_move, remove_roles, request_move, seed_content_free_session,
     seed_relationship, seed_session_starting_in,
@@ -675,6 +677,7 @@ impl Scene {
     async fn decline(&self, request_id: Id, note: Option<String>) -> Result<Model, Error> {
         decline(
             &self.db,
+            &composing(),
             &EventPublisher::new(),
             &self.scheduling_permit().await,
             &self.session().await,
@@ -1165,7 +1168,16 @@ async fn a_request_of_another_session_is_not_found() {
 
         for err in [
             accept(&s.db, &publisher, &permit, &other, request.id).await,
-            decline(&s.db, &publisher, &permit, &other, request.id, None).await,
+            decline(
+                &s.db,
+                &Config::default(),
+                &publisher,
+                &permit,
+                &other,
+                request.id,
+                None,
+            )
+            .await,
             withdraw(&s.db, &publisher, &coachee, &other, request.id).await,
         ] {
             assert_eq!(refusal(err.expect_err("refused")).0, 404);
@@ -1232,6 +1244,118 @@ async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
             (decline.id, decline.status, decline.answer_note.as_deref()),
             (request.id, Status::Declined, Some("That week is full"))
         );
+    })
+    .await;
+}
+
+/// The recipient and HTML of each outbox row, each a move-declined email in the
+/// relationship's conversation.
+async fn declined_emails(s: &Scene) -> Vec<(Id, String)> {
+    emails(&s.db)
+        .await
+        .into_iter()
+        .map(|(row, email)| {
+            assert_eq!(
+                (row.kind.as_str(), row.subject_key),
+                (
+                    "move_declined",
+                    format!("coaching_relationship/{}", s.relationship_id)
+                )
+            );
+            (row.recipient_user_id, email.html)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn declining_emails_the_requester_the_note_escaped() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        s.decline(request.id, Some("<b>That week</b> is full".into()))
+            .await
+            .expect("declined");
+
+        let [(recipient, html)] = <[_; 1]>::try_from(declined_emails(&s).await)
+            .unwrap_or_else(|emails| panic!("one email, not {emails:?}"));
+        assert_eq!(recipient, s.coachee);
+        assert!(
+            html.contains("&lt;b&gt;That week&lt;/b&gt; is full"),
+            "{html}"
+        );
+        assert!(!html.contains("<b>That week"), "{html}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn declining_with_a_blank_note_emails_no_note() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        s.decline(request.id, Some("  ".into()))
+            .await
+            .expect("declined");
+
+        let [(recipient, html)] = <[_; 1]>::try_from(declined_emails(&s).await)
+            .unwrap_or_else(|emails| panic!("one email, not {emails:?}"));
+        assert_eq!(recipient, s.coachee);
+        assert!(!html.contains("Note from"), "{html}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_decline_emails_nobody() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let withdrawn = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        s.withdraw(s.coachee, withdrawn.id)
+            .await
+            .expect("withdrawn");
+
+        let err = s.decline(withdrawn.id, None).await.expect_err("refused");
+
+        assert_eq!(reason(err), (409, "move_request_not_pending".to_string()));
+        assert_eq!(declined_emails(&s).await, Vec::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn declining_twice_emails_the_requester_once() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+
+        s.decline(request.id, None).await.expect("declined");
+        s.decline(request.id, None)
+            .await
+            .expect_err("already declined");
+
+        let recipients: Vec<Id> = declined_emails(&s)
+            .await
+            .into_iter()
+            .map(|(recipient, _)| recipient)
+            .collect();
+        assert_eq!(recipients, [s.coachee]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        remove_roles(&s.db, s.coachee, s.organization_id).await;
+
+        let declined = s.decline(request.id, None).await.expect("declined");
+
+        assert_eq!(declined.status, Status::Declined);
+        assert_eq!(declined_emails(&s).await, Vec::new());
     })
     .await;
 }

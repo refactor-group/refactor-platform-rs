@@ -12,11 +12,13 @@ use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate, user};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use service::config::Config;
 
 use crate::coaching_relationship::{ensure_permits, participant_not_a_member};
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{MovePermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
+use crate::emails::MoveRequestNotice;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::{coaching_sessions, users, Id};
@@ -132,13 +134,15 @@ pub async fn accept(
 }
 
 /// Turns down request `request_id` on `session`, which stays where it is, with `note` for the
-/// requester. A blank `note` is stored as null.
+/// requester. A blank `note` is stored as null. The requester is emailed the decline while
+/// they are still in the organization.
 ///
 /// Refuses: a permit for another relationship (403); a request of another session (404); a
 /// request no longer pending (409 `move_request_not_pending`); a session that has started (409
 /// `session_started`); a note over [`MAX_NOTE_LEN`] characters (422).
 pub async fn decline(
     db: &DatabaseConnection,
+    config: &Config,
     event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
     session: &coaching_sessions::Model,
@@ -146,10 +150,12 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
+    let notice = MoveRequestNotice::of(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
+    MoveRequestNotice::enqueue_declined(notice.as_ref(), &txn, &locked, &declined).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -328,10 +334,13 @@ mod tests {
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
+    use crate::coaching_relationships;
     use crate::coaching_session_move_requests::Status;
     use crate::test_utils::coaching_session_move_request::pending;
+    use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
-        both_participants_are_members, coaching_relationship, exec_ok, session_in,
+        both_participants_are_members, coaching_relationship, exec_ok, organization, session_in,
+        statements, user_with_email,
     };
     use crate::test_utils::proof::coach_permit;
 
@@ -418,5 +427,66 @@ mod tests {
                 .starts_with(r#"UPDATE "refactor_platform"."coaching_session_move_requests""#)),
             "the request is settled in the same transaction: {txn:?}"
         );
+    }
+
+    /// Declining writes the requester's email after the decline, taking the outbox's
+    /// conversation lock last before COMMIT.
+    #[tokio::test]
+    async fn decline_writes_the_email_after_the_decline_in_its_transaction() {
+        let (coach, coachee) = (
+            user_with_email("coach@example.com"),
+            user_with_email("coachee@example.com"),
+        );
+        let relationship = coaching_relationships::Model {
+            coach_id: coach.id,
+            coachee_id: coachee.id,
+            ..coaching_relationship()
+        };
+        let session = coaching_sessions::Model {
+            date: (Utc::now() + TimeDelta::days(7)).naive_utc(),
+            ..session_in(Id::new_v4(), relationship.id)
+        };
+        let request = pending(&session, coachee.id, session.date + TimeDelta::hours(2));
+        let declined = Model {
+            status: Status::Declined,
+            answered_by_user_id: Some(coach.id),
+            ..request.clone()
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[coach], [coachee]])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[session.clone()]])
+            .append_query_results([[request.clone()], [declined]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_exec_results((0..4).map(|_| exec_ok()))
+            .into_connection();
+
+        decline(
+            &db,
+            &composing(),
+            &EventPublisher::new(),
+            &coach_permit(relationship),
+            &session,
+            request.id,
+            None,
+        )
+        .await
+        .expect("the request is declined");
+
+        let sql = statements(db);
+        let at = |needle: &str| {
+            sql.iter()
+                .position(|statement| statement.starts_with(needle))
+                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
+        };
+        let order = [
+            at("BEGIN"),
+            at(r#"UPDATE "refactor_platform"."coaching_session_move_requests""#),
+            at("SELECT pg_advisory_xact_lock"),
+            at(r#"INSERT INTO "refactor_platform"."email_outbox""#),
+            at("COMMIT"),
+        ];
+        assert!(order.is_sorted(), "{order:?}: {sql:?}");
     }
 }

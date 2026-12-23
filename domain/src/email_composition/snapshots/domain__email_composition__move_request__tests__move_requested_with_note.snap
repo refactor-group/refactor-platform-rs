@@ -3,9 +3,9 @@ source: domain/src/email_composition/move_request_tests.rs
 expression: copy(&move_requested())
 ---
 Subject: Alex Smith asked to move your coaching session on Wed, Mar 4
-Preheader: Alex asked for Thursday, March 5, 2026 at 2:00 PM.
+Preheader: Requested time: Thursday, March 5 at 2:00 PM. Nothing changes until you accept or decline.
 
-Move requested
+Alex Smith requested to reschedule an upcoming coaching session
 
 Hi Jane,
 

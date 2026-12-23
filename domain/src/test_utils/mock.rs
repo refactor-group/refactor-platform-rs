@@ -1,13 +1,13 @@
 //! Helpers for mock database tests: a recording event publisher and membership fixtures.
 
-use crate::coaching_relationships;
 use crate::events::{DomainEvent, EventPublisher};
 use crate::test_utils::config::composing_with;
 use crate::Id;
+use crate::{coaching_relationships, organizations};
 use async_trait::async_trait;
 use events::EventHandler;
 use mockito::{Matcher, Mock, ServerGuard};
-use sea_orm::{MockExecResult, Transaction, Value};
+use sea_orm::{DatabaseConnection, MockExecResult, Transaction, Value};
 use service::config::Config;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -67,6 +67,21 @@ pub(crate) fn coaching_relationship() -> coaching_relationships::Model {
     }
 }
 
+/// Organization `id`, named Acme.
+pub(crate) fn organization(id: Id) -> organizations::Model {
+    let now = chrono::Utc::now().fixed_offset();
+    organizations::Model {
+        id,
+        name: "Acme".into(),
+        logo: None,
+        slug: "acme".into(),
+        created_at: now,
+        updated_at: now,
+        archived_at: None,
+        archived_by: None,
+    }
+}
+
 /// A scheduled session `id` of relationship `relationship_id`, starting now.
 pub(crate) fn session_in(id: Id, relationship_id: Id) -> crate::coaching_sessions::Model {
     let now = chrono::Utc::now();
@@ -110,6 +125,15 @@ pub(crate) fn membership_statements(log: &[Transaction]) -> usize {
                 .contains(r#"FROM "refactor_platform"."user_roles""#)
         })
         .count()
+}
+
+/// The SQL of every statement `db` ran, in order, across its transactions.
+pub(crate) fn statements(db: DatabaseConnection) -> Vec<String> {
+    db.into_transaction_log()
+        .iter()
+        .flat_map(Transaction::statements)
+        .map(|statement| statement.sql.clone())
+        .collect()
 }
 
 /// One mock server standing in for Tiptap and Resend, recording who each email went to.

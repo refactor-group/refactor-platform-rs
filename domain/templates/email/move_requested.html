@@ -1,9 +1,9 @@
 {% extends "email/base.html" -%}
 {% import "email/macros.html" as m -%}
 
-{% block preheader %}{{ email.parties.other.first_name }} asked for {{ email.requested.date }} at {{ email.requested.time }}.{% endblock %}
+{% block preheader %}Requested time: {{ email.requested.date_near(*email.this_year) }} at {{ email.requested.time }}. Nothing changes until you accept or decline.{% endblock %}
 
-{% block title %}Move requested{% endblock %}
+{% block title %}{{ email.parties.other.full_name }} requested to reschedule an upcoming {{ email.parties.session_label }}{% endblock %}
 
 {% block content -%}
 <p><strong>{{ email.parties.other.full_name }}</strong> asked to move your {{ email.parties.session_label }} to a new time.</p>

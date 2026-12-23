@@ -114,6 +114,7 @@ pub(crate) fn move_requested() -> MoveRequested {
         parties: parties(),
         when: march_4(),
         requested: march_5(),
+        this_year: 2026,
         note: Some(MOVE_NOTE.into()),
         url: SESSION_URL.into(),
     }
@@ -125,6 +126,7 @@ pub(crate) fn move_declined() -> MoveDeclined {
         parties: parties(),
         when: march_4(),
         requested: march_5(),
+        this_year: 2026,
         answer_note: Some(MOVE_NOTE.into()),
         url: SESSION_URL.into(),
     }

@@ -1,6 +1,6 @@
 {% extends "email/base.txt" %}
 
-{% block title %}Move request declined{% endblock %}
+{% block title %}Your requested {{ email.parties.session_label }} reschedule was declined{% endblock %}
 
 {% block content -%}
 {{ email.parties.other.full_name }} wasn't able to move your {{ email.parties.session_label }}, so it stays at its current time.

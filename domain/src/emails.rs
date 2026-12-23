@@ -688,6 +688,11 @@ impl RecipientCopy {
         session_when(start, &self.timezone)
     }
 
+    /// The current year in the recipient's zone, which dates near now leave out.
+    fn this_year(&self) -> i32 {
+        self.when(Utc::now().naive_utc()).year
+    }
+
     /// The action-assigned email about `action`, serving the goal titled `goal`, which
     /// `assigner_id` assigned, opened at `url`. Its due date is shown in the recipient's zone.
     pub(crate) fn action_assigned(
@@ -820,6 +825,7 @@ impl SessionCopy {
     ) -> MoveRequested {
         MoveRequested {
             requested: self.copy.when(request.requested_start),
+            this_year: self.copy.this_year(),
             note: request.note.clone(),
             parties: self.copy.parties,
             when: self.when,
@@ -829,10 +835,6 @@ impl SessionCopy {
 
     /// The move-declined email about `request`, opened at `url`, with both starts in the
     /// recipient's zone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the move request email writes call it")
-    )]
     pub(crate) fn move_declined(
         self,
         request: &coaching_session_move_requests::Model,
@@ -840,6 +842,7 @@ impl SessionCopy {
     ) -> MoveDeclined {
         MoveDeclined {
             requested: self.copy.when(request.requested_start),
+            this_year: self.copy.this_year(),
             answer_note: request.answer_note.clone(),
             parties: self.copy.parties,
             when: self.when,
@@ -892,9 +895,9 @@ fn recipient_envelopes<E: Email>(
         .collect()
 }
 
-/// The email for each of `parties`' participants that `reach` names, each in their own
-/// conversation, so they never wait behind a session's invites.
-fn personal_envelopes<E: Email>(
+/// The email for each of `parties`' participants that `reach` names, with no calendar part, in
+/// the conversation of `relationship_id`.
+fn relationship_envelopes<E: Email>(
     composing: &Composing,
     parties: &InviteParties,
     relationship_id: Id,
@@ -912,12 +915,24 @@ fn personal_envelopes<E: Email>(
         &[],
         email_for,
     )
-    .into_iter()
-    .map(|envelope| Envelope {
-        subject: Subject::User(envelope.recipient_id),
-        ..envelope
-    })
-    .collect()
+}
+
+/// The email for each of `parties`' participants that `reach` names, each in their own
+/// conversation, so they never wait behind a session's invites.
+fn personal_envelopes<E: Email>(
+    composing: &Composing,
+    parties: &InviteParties,
+    relationship_id: Id,
+    reach: &[Id],
+    email_for: impl Fn(RecipientCopy) -> E,
+) -> Vec<Envelope> {
+    relationship_envelopes(composing, parties, relationship_id, reach, email_for)
+        .into_iter()
+        .map(|envelope| Envelope {
+            subject: Subject::User(envelope.recipient_id),
+            ..envelope
+        })
+        .collect()
 }
 
 /// The session-cancelled email for each participant `audience` may reach, carrying the
@@ -1412,9 +1427,7 @@ impl AssignmentNotice {
         }
         async {
             let composing = Composing::at(config, ACTION_PAGE_PATH)?;
-            // One after another, so assigning holds one pooled connection.
-            let parties = InviteParties::load(db, relationship).await?;
-            let members = notify_member_ids(db, relationship).await?;
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
             Ok::<_, Error>(Self {
                 composing,
                 parties,
@@ -1466,6 +1479,74 @@ impl AssignmentNotice {
             notice.relationship_id,
             &reach,
             |copy| copy.action_assigned(action, assigner_id, notice.goal.clone(), url.clone()),
+        );
+        write(txn, emails).await.map(|_| ())
+    }
+}
+
+/// What a move request's emails name, loaded before the transaction that writes one, so that
+/// transaction only renders and writes it.
+pub(crate) struct MoveRequestNotice {
+    composing: Composing,
+    parties: InviteParties,
+    /// The participants still in the organization, the only ones it may reach.
+    members: Vec<Id>,
+}
+
+impl MoveRequestNotice {
+    /// Loads what the emails about a move request in `relationship` name, or `None` when a
+    /// load failed, which is logged and costs only the email.
+    pub(crate) async fn of(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Option<Self> {
+        async {
+            let composing = Composing::of(config)?;
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
+            Ok::<_, Error>(Self {
+                composing,
+                parties,
+                members,
+            })
+        }
+        .await
+        .inspect_err(|e| {
+            warn!(
+                "Failed to load the move request emails for relationship {}: {e:?}",
+                relationship.id
+            )
+        })
+        .ok()
+    }
+
+    /// Writes the move-declined email about `declined`, the row the decline wrote, on
+    /// `session`, as the declining transaction locked it, to its requester while they are
+    /// still in the organization, when `notice` was loaded. Call it after the decline's write,
+    /// so the outbox's conversation lock is taken last. A copy that fails to render is logged
+    /// and costs only the email; only the write fails `txn`.
+    pub(crate) async fn enqueue_declined(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        declined: &coaching_session_move_requests::Model,
+    ) -> Result<(), Error> {
+        let Some(notice) = notice else {
+            return Ok(());
+        };
+        let requester: Vec<Id> = notice
+            .members
+            .iter()
+            .copied()
+            .filter(|id| *id == declined.requester_id)
+            .collect();
+        let url = notice.composing.page.session(session.id);
+        let emails = relationship_envelopes(
+            &notice.composing,
+            &notice.parties,
+            session.coaching_relationship_id,
+            &requester,
+            |copy| SessionCopy::of(copy, session).move_declined(declined, url.clone()),
         );
         write(txn, emails).await.map(|_| ())
     }
@@ -1690,8 +1771,7 @@ impl SuggestedActionsNotice {
     ) -> Result<Self, Error> {
         let composing = Composing::at(config, SUGGESTIONS_PAGE_PATH)?;
         let relationship = coaching_relationship::find_by_id(txn, relationship_id).await?;
-        let parties = InviteParties::load(txn, &relationship).await?;
-        let members = notify_member_ids(txn, &relationship).await?;
+        let (parties, members) = InviteParties::with_members(txn, &relationship).await?;
         let reach = user_notification_settings::find_by_user_ids(txn, &members)
             .await?
             .into_iter()
@@ -2914,6 +2994,18 @@ impl InviteParties {
         let parties = Self::load(db, &coaching_relationship::find_by_id(db, id).await?).await?;
         let reach = parties.participants().ids().to_vec();
         Ok((parties, reach))
+    }
+
+    /// The parties of `relationship`, and those of its participants still in its organization,
+    /// the only ones its emails may reach. Read one after another, so the caller holds one
+    /// pooled connection.
+    pub(crate) async fn with_members(
+        db: &impl ConnectionTrait,
+        relationship: &coaching_relationships::Model,
+    ) -> Result<(Self, Vec<Id>), Error> {
+        let parties = Self::load(db, relationship).await?;
+        let members = notify_member_ids(db, relationship).await?;
+        Ok((parties, members))
     }
 
     /// The parties of `relationship`, whose `organization` the caller already holds.
