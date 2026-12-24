@@ -13,6 +13,7 @@ use crate::coaching_session_hydration::{
 };
 use crate::coaching_session_image;
 use crate::coaching_session_move_request::{self, Moved};
+use crate::coaching_session_request::{self, Settle};
 use crate::coaching_sessions::Model;
 use crate::emails::{
     self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
@@ -328,8 +329,9 @@ impl SessionDate {
     }
 }
 
-/// Creates a standalone session scheduled by `acting_user_id`. Any scheduler or link creator
-/// on `coaching_session_model` is ignored.
+/// Creates a standalone session scheduled by `acting_user_id`, settling `settle`'s session
+/// request with it when given, and returns the session and the request as settled. Any
+/// scheduler or link creator on `coaching_session_model` is ignored.
 pub(crate) async fn create(
     db: &DatabaseConnection,
     config: &Config,
@@ -337,7 +339,8 @@ pub(crate) async fn create(
     mut coaching_session_model: Model,
     acting_user_id: Id,
     requested_duration: Option<Duration>,
-) -> Result<Model, Error> {
+    settle: Option<Settle>,
+) -> Result<(Model, Option<coaching_session_request::Model>), Error> {
     let coaching_relationship =
         coaching_relationship::find_by_id(db, coaching_session_model.coaching_relationship_id)
             .await?;
@@ -345,6 +348,8 @@ pub(crate) async fn create(
     ensure_not_archived(&organization)?;
     let member_ids = coaching_relationship::notify_member_ids(db, &coaching_relationship).await?;
     ensure_required_participants_are_members(&coaching_relationship, &member_ids)?;
+    // Before the meeting link and the document, so a request that can't settle costs neither.
+    coaching_session_request::ensure_settleable(db, settle, coaching_relationship.id).await?;
     let owner_id = coaching_relationship.schedule_owner_id(acting_user_id);
 
     coaching_session_model.date = SessionDate::new(coaching_session_model.date)?.into_inner();
@@ -401,7 +406,16 @@ pub(crate) async fn create(
     // succeed or fail atomically. If the transaction fails, compensate by
     // deleting the Tiptap document we just created.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let result: Result<(Model, Vec<DomainEvent>), Error> = async {
+    let result: Result<
+        (
+            Model,
+            Option<coaching_session_request::Model>,
+            Vec<DomainEvent>,
+        ),
+        Error,
+    > = async {
+        let request =
+            coaching_session_request::lock_settled(&txn, settle, &coaching_relationship).await?;
         let session = coaching_session::create(
             &txn,
             coaching_session_model,
@@ -419,6 +433,8 @@ pub(crate) async fn create(
             member_ids: &member_ids,
         };
         let hydrated = run_coaching_session_hydration_tasks(&ctx).await?;
+        let settled =
+            coaching_session_request::settle(&txn, request, &session, acting_user_id).await?;
         if let Some(notice) = &notice {
             let agenda = Agenda::carried(&hydrated);
             let scheduled = notice.scheduled_by(&session, acting_user_id);
@@ -428,16 +444,16 @@ pub(crate) async fn create(
         }
 
         txn.commit().await.map_err(entity_api::error::Error::from)?;
-        Ok((session, hydrated.events))
+        Ok((session, settled, hydrated.events))
     }
     .await;
 
     // Publish after commit so subscribers never refetch against goal links
     // that a rolled-back transaction never persisted.
     match result {
-        Ok((session, events)) => {
+        Ok((session, settled, events)) => {
             publish_events(event_publisher, events).await;
-            Ok(session)
+            Ok((session, settled))
         }
         Err(e) => {
             discard_document(&tiptap, &document_name, "a DB error").await;
@@ -1816,6 +1832,7 @@ mod tests {
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -1868,6 +1885,7 @@ mod tests {
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await;
 
@@ -1952,6 +1970,7 @@ mod tests {
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2011,13 +2030,14 @@ mod tests {
             .into_connection();
 
         let config = test_config(&server.url());
-        let result = create(
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2057,6 +2077,7 @@ mod tests {
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2115,6 +2136,7 @@ mod tests {
             session,
             coach.id,
             Some(Duration::default()),
+            None,
         )
         .await
         .expect("the session is created");
@@ -2374,6 +2396,7 @@ mod tests {
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2824,13 +2847,14 @@ mod tests {
             .into_connection();
 
         let config = test_config(&server.url());
-        let result = create(
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2882,13 +2906,14 @@ mod tests {
             .into_connection();
 
         let config = test_config(&server.url());
-        let result = create(
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 

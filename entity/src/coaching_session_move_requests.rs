@@ -124,12 +124,6 @@ impl fmt::Debug for ModelEx {
 }
 
 impl Model {
-    /// Whether the start this request asks for has passed by `now`, naive UTC like
-    /// `requested_start`.
-    pub fn requested_time_passed(&self, now: DateTime) -> bool {
-        requests::time_passed(self.requested_start, now)
-    }
-
     /// Whether the requester should still be told how this request on `session` ended, until
     /// they mark it seen: always when it was answered; when it lapsed, only because the coach
     /// moved a session that hadn't started, and not once the move is undone. A kind switch's

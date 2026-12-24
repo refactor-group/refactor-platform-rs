@@ -608,24 +608,9 @@ async fn documents() -> (ServerGuard, Mock, Config) {
 
 /// A new session on `rel` as a create request carries it.
 fn new_session(rel: &Relationship, provider: Option<Provider>) -> coaching_sessions::Model {
-    let now = Utc::now();
     coaching_sessions::Model {
-        id: Id::nil(),
-        coaching_relationship_id: rel.id,
-        coaching_session_series_id: None,
-        ical_sequence: 0,
-        ical_recurrence_id: None,
-        collab_document_name: None,
-        date: days_from_around(1),
-        duration_minutes: 60,
-        title: None,
-        meeting_url: None,
         provider,
-        created_at: now.into(),
-        updated_at: now.into(),
-        hydrated_at: None,
-        scheduled_by_user_id: Id::nil(),
-        meeting_url_created_by_user_id: None,
+        ..coaching_sessions::Model::draft(rel.id, days_from_around(1), 60)
     }
 }
 
@@ -635,12 +620,13 @@ async fn create_as(
     session: coaching_sessions::Model,
     acting_user_id: Id,
 ) -> coaching_sessions::Model {
-    let created = create(
+    let (created, _) = create(
         db,
         config,
         &EventPublisher::new(),
         session,
         acting_user_id,
+        None,
         None,
     )
     .await
@@ -706,6 +692,7 @@ async fn create_deletes_the_document_when_its_create_fails() {
             &EventPublisher::new(),
             new_session(&rel, None),
             rel.coach_id,
+            None,
             None,
         )
         .await;

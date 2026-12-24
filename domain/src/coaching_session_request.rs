@@ -3,25 +3,125 @@
 //! A participant whose seat can't schedule asks with an [`AskPermit`]; one who can declines with
 //! a [`SchedulingPermit`]. A relationship holds at most one pending request. Each write locks
 //! the relationship's pair before the request row, and tells the relationship's members once it
-//! commits.
+//! commits. Accepting, or scheduling a session that names the request, settles it inside the
+//! session create, through [`Settle`].
 
 use chrono::{NaiveDateTime, Utc};
 use entity_api::coaching_relationship;
-use entity_api::coaching_session_request as session_request;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use entity_api::coaching_session_request::{self as session_request, Pending};
+use futures::future::OptionFuture;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use service::config::Config;
 
 use crate::coaching_relationship::{ensure_permits, within};
 use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
-use crate::coaching_session::{publish_sessions_changed, SessionDate};
-use crate::error::{reason, Error};
+use crate::coaching_session::{
+    parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
+};
+use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
 use crate::requested_time;
-use crate::{users, Id};
+use crate::{coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_request::{
     find_by_id, find_shown_to, Model, SessionRequest, MAX_NOTE_LEN,
 };
+
+/// The pending request a new session settles, and the rule it is settled under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    /// Accepting the request: its requested start must still be ahead.
+    Accept(Id),
+    /// Scheduling a session that names the request, at any time the scheduler picks.
+    Schedule(Id),
+}
+
+impl Settle {
+    /// The request this settles.
+    fn request_id(self) -> Id {
+        match self {
+            Self::Accept(id) | Self::Schedule(id) => id,
+        }
+    }
+
+    /// `request` as pending and, when accepting, still ahead.
+    fn verify(self, request: Model) -> Result<Pending, Error> {
+        let request = verify_pending(request, reason::SESSION_REQUEST_NOT_PENDING)?;
+        if let Self::Accept(_) = self {
+            requested_time::ensure_still_ahead(request.requested_start, Utc::now().naive_utc())?;
+        }
+        Ok(request)
+    }
+}
+
+/// Checks, without locking, that `settle`'s request in relationship `relationship_id` can be
+/// settled, so a create that can't settle it stops before any work outside the database.
+///
+/// Refuses: a request of another relationship or none (422 `invalid_session_request`); a
+/// request no longer pending (409 `session_request_not_pending`, with `status`); when
+/// accepting, a requested start that has passed (409 `requested_time_passed`).
+pub(crate) async fn ensure_settleable(
+    db: &impl ConnectionTrait,
+    settle: Option<Settle>,
+    relationship_id: Id,
+) -> Result<(), Error> {
+    OptionFuture::from(settle.map(|settle| async move {
+        settle.verify(
+            find_in(
+                db,
+                relationship_id,
+                settle.request_id(),
+                invalid_session_request,
+            )
+            .await?,
+        )
+    }))
+    .await
+    .transpose()
+    .map(drop)
+}
+
+/// Takes `relationship`'s pair lock and then `settle`'s request row on `txn`, the order every
+/// request write takes them, and checks the request again as [`ensure_settleable`] does.
+pub(crate) async fn lock_settled(
+    txn: &DatabaseTransaction,
+    settle: Option<Settle>,
+    relationship: &coaching_relationships::Model,
+) -> Result<Option<Pending>, Error> {
+    OptionFuture::from(settle.map(|settle| async move {
+        let (_, request) = lock_request(
+            txn,
+            relationship,
+            settle.request_id(),
+            invalid_session_request,
+        )
+        .await?;
+        settle.verify(request)
+    }))
+    .await
+    .transpose()
+}
+
+/// Ends `request` with `session`, scheduled by `answered_by`: `accepted` when the session
+/// starts at the requested minute, `lapsed` otherwise. Both starts are stored on the minute.
+pub(crate) async fn settle(
+    txn: &DatabaseTransaction,
+    request: Option<Pending>,
+    session: &coaching_sessions::Model,
+    answered_by: Id,
+) -> Result<Option<Model>, Error> {
+    OptionFuture::from(request.map(|request| async move {
+        if session.date == request.requested_start {
+            session_request::accept(txn, request, answered_by, session.id).await
+        } else {
+            session_request::lapse_scheduled(txn, request, answered_by, session.id).await
+        }
+    }))
+    .await
+    .transpose()
+    .map_err(Error::from)
+}
 
 /// Records `permit`'s user asking for a session at `requested_start` in relationship
 /// `coaching_relationship_id`, truncated to the minute like every session start and as long as
@@ -81,6 +181,50 @@ pub async fn ask(
     Ok(SessionRequest::new(request, relationship.organization_id))
 }
 
+/// Schedules the session request `request_id` in `permit`'s relationship asks for, at its
+/// requested start and length, exactly as `permit`'s user creating it there would: the same
+/// meeting link, invite and event. The request becomes `accepted`, naming the session.
+///
+/// Refuses: a request of another relationship (404); a request no longer pending (409
+/// `session_request_not_pending`, with `status`); a requested start that has passed (409
+/// `requested_time_passed`); and whatever creating the session refuses.
+pub async fn accept(
+    db: &DatabaseConnection,
+    config: &Config,
+    event_publisher: &EventPublisher,
+    permit: &SchedulingPermit,
+    request_id: Id,
+) -> Result<SessionRequest, Error> {
+    let request = find_in(db, permit.relationship().id, request_id, Error::not_found).await?;
+    let (_, accepted) = with_permit::create(
+        db,
+        config,
+        event_publisher,
+        permit,
+        coaching_sessions::Model::draft(
+            request.coaching_relationship_id,
+            request.requested_start,
+            request.duration_minutes,
+        ),
+        parse_duration_minutes(Some(request.duration_minutes))?,
+        Some(Settle::Accept(request.id)),
+    )
+    .await?;
+    accepted
+        .map(|accepted| SessionRequest::new(accepted, permit.relationship().organization_id))
+        .ok_or_else(|| unsettled(request.id))
+}
+
+/// The create meant to settle request `id` committed without settling it.
+fn unsettled(id: Id) -> Error {
+    Error {
+        source: None,
+        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(format!(
+            "session request {id} was not settled by the session created for it"
+        ))),
+    }
+}
+
 /// Takes back `caller`'s pending request `request_id` in `relationship`, even inside the notice
 /// period.
 ///
@@ -94,7 +238,8 @@ pub async fn withdraw(
     request_id: Id,
 ) -> Result<SessionRequest, Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (relationship, request) = lock_request(&txn, relationship, request_id).await?;
+    let (relationship, request) =
+        lock_request(&txn, relationship, request_id, Error::not_found).await?;
     ensure_requester(&request, caller)?;
     let request = verify_pending(request, reason::SESSION_REQUEST_NOT_PENDING)?;
     let withdrawn = session_request::withdraw(&txn, request).await?;
@@ -116,7 +261,8 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<SessionRequest, Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (relationship, request) = lock_request(&txn, permit.relationship(), request_id).await?;
+    let (relationship, request) =
+        lock_request(&txn, permit.relationship(), request_id, Error::not_found).await?;
     let request = verify_pending(request, reason::SESSION_REQUEST_NOT_PENDING)?;
     let declined = session_request::decline(&txn, request, permit.user_id(), note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
@@ -136,7 +282,7 @@ pub async fn mark_seen(
     request_id: Id,
 ) -> Result<(), Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let (_, request) = lock_request(&txn, relationship, request_id).await?;
+    let (_, request) = lock_request(&txn, relationship, request_id, Error::not_found).await?;
     ensure_requester(&request, caller)?;
     session_request::mark_seen(&txn, request.id).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
@@ -144,12 +290,13 @@ pub async fn mark_seen(
 }
 
 /// `relationship` under its pair lock and its request `request_id` with its row locked, on
-/// `txn`, the pair first. A request of another relationship is a 404, so nothing acts on it
-/// through this one.
+/// `txn`, the pair first. A request of another relationship, or none, is `refusal`, so nothing
+/// acts on it through this one.
 async fn lock_request(
     txn: &DatabaseTransaction,
     relationship: &coaching_relationships::Model,
     request_id: Id,
+    refusal: impl FnOnce() -> Error,
 ) -> Result<(coaching_relationships::Model, Model), Error> {
     let relationship = coaching_relationship::find_locked(txn, relationship).await?;
     let request = within(
@@ -158,9 +305,27 @@ async fn lock_request(
             .map_err(Error::from),
         |request| request.coaching_relationship_id,
         relationship.id,
-        Error::not_found,
+        refusal,
     )?;
     Ok((relationship, request))
+}
+
+/// Request `request_id` of relationship `relationship_id`, unlocked; one of another
+/// relationship, or none, is `refusal`.
+async fn find_in(
+    db: &impl ConnectionTrait,
+    relationship_id: Id,
+    request_id: Id,
+    refusal: impl FnOnce() -> Error,
+) -> Result<Model, Error> {
+    within(
+        session_request::find_by_id(db, request_id)
+            .await
+            .map_err(Error::from),
+        |request| request.coaching_relationship_id,
+        relationship_id,
+        refusal,
+    )
 }
 
 /// Refuses a `replaces_request_id` that names anything but relationship `relationship_id`'s
@@ -173,22 +338,15 @@ async fn ensure_replaces(
     let Some(named) = replaces_request_id else {
         return Ok(());
     };
-    let named = within(
-        session_request::find_by_id(txn, named)
-            .await
-            .map_err(Error::from),
-        |request| request.coaching_relationship_id,
-        relationship_id,
-        invalid_session_request,
-    )?;
+    let named = find_in(txn, relationship_id, named, invalid_session_request).await?;
     verify_pending(named, reason::SESSION_REQUEST_NOT_PENDING).map(drop)
 }
 
-/// The 422 for a `replaces_request_id` that names no request of the relationship.
+/// The 422 for a request id that names no request of the relationship.
 fn invalid_session_request() -> Error {
     Error::invalid_because(
         reason::INVALID_SESSION_REQUEST,
-        "The request to replace is not in this coaching relationship.",
+        "The session request is not in this coaching relationship.",
     )
 }
 
@@ -209,17 +367,21 @@ mod sqlite_tests;
 #[cfg(feature = "mock")]
 mod tests {
     use chrono::TimeDelta;
+    use mockito::{Matcher, Server};
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
     use crate::coaching_session_requests;
+    use crate::goals;
     use crate::requests::Status;
+    use crate::test_utils::config::{composing_with, tiptap};
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, members,
-        statements,
+        organization, session_in, statements, user_with_email,
     };
     use crate::test_utils::proof::{coach_permit, coachee_permit, member};
+    use crate::test_utils::sqlite::refusal_reason;
 
     /// `relationship`'s coachee's pending request for a session a month ahead.
     fn pending(relationship: &coaching_relationships::Model) -> Model {
@@ -242,24 +404,36 @@ mod tests {
         }
     }
 
+    const REQUESTS: &str = r#""refactor_platform"."coaching_session_requests""#;
+
+    /// The statement in `sql` that locks a request row.
+    fn request_lock(sql: &[String]) -> &str {
+        sql.iter()
+            .find(|statement| statement.contains(REQUESTS) && statement.ends_with("FOR UPDATE"))
+            .expect("a request row is locked")
+    }
+
     /// Fails unless `sql` takes the pair lock, then locks a request row, then writes `write`
     /// to the requests table, inside one transaction.
     fn assert_locks_pair_then_request(sql: &[String], write: &str) {
-        let requests = r#""refactor_platform"."coaching_session_requests""#;
-        let lock = sql
-            .iter()
-            .find(|statement| statement.contains(requests) && statement.ends_with("FOR UPDATE"))
-            .expect("a request row is locked");
         assert_in_order(
             sql,
             &[
                 "BEGIN",
                 "SELECT pg_advisory_xact_lock",
-                lock,
-                &format!("{write} {requests}"),
+                request_lock(sql),
+                &format!("{write} {REQUESTS}"),
                 "COMMIT",
             ],
         );
+    }
+
+    /// `relationship`'s participant `id`, with an address to invite.
+    fn participant(id: Id) -> users::Model {
+        users::Model {
+            id,
+            ..user_with_email(&format!("{id}@example.com"))
+        }
     }
 
     /// Asking takes the pair lock before it locks the relationship's pending request, and once
@@ -370,5 +544,121 @@ mod tests {
 
         let sql = statements(db);
         assert_eq!(sql.last().map(String::as_str), Some("COMMIT"), "{sql:?}");
+    }
+
+    /// Accepting a request that is no longer pending stops at the unlocked check: no
+    /// transaction, no document, and no meeting link.
+    #[tokio::test]
+    async fn accepting_an_ended_request_stops_before_any_outside_work() {
+        let relationship = coaching_relationship();
+        let withdrawn = Model {
+            status: Status::Withdrawn,
+            ..pending(&relationship)
+        };
+        let mut server = Server::new_async().await;
+        let documents = server
+            .mock("POST", Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let config = composing_with(&[
+            "--tiptap-auth-key=test-auth-key",
+            &format!("--tiptap-url={}", server.url()),
+        ]);
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[withdrawn.clone()]])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[withdrawn.clone()]])
+            .into_connection();
+
+        let refused = accept(
+            &db,
+            &config,
+            &EventPublisher::new(),
+            &coach_permit(relationship.clone()),
+            withdrawn.id,
+        )
+        .await
+        .err()
+        .expect("an ended request is refused");
+
+        assert_eq!(
+            refusal_reason(refused),
+            (409, reason::SESSION_REQUEST_NOT_PENDING.to_string())
+        );
+        let sql = statements(db);
+        assert!(
+            sql.last().is_some_and(|last| last.contains(REQUESTS)),
+            "the request check is the last statement: {sql:?}"
+        );
+        assert!(!sql.iter().any(|statement| statement == "BEGIN"), "{sql:?}");
+        documents.assert_async().await;
+    }
+
+    /// Accepting takes the pair lock and then the request row at the start of the create's
+    /// transaction, inserts the session, accepts the request, and writes the invites last.
+    #[tokio::test]
+    async fn accepting_locks_the_pair_then_the_request_before_the_insert_and_settles_it_before_the_invites(
+    ) {
+        let relationship = coaching_relationship();
+        let request = pending(&relationship);
+        let session = coaching_sessions::Model {
+            date: request.requested_start,
+            ..session_in(Id::new_v4(), relationship.id)
+        };
+        let accepted = Model {
+            status: Status::Accepted,
+            coaching_session_id: Some(session.id),
+            answered_by_user_id: Some(relationship.coach_id),
+            ..request.clone()
+        };
+        let (_tiptap, config) = tiptap().await;
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            // the pair lock, the notice stamp, a lock per conversation and the outbox write
+            .append_exec_results([exec_ok(), exec_ok(), exec_ok(), exec_ok(), exec_ok()])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[request.clone()]])
+            .append_query_results([
+                [participant(relationship.coach_id)],
+                [participant(relationship.coachee_id)],
+            ])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[session.clone()]])
+            .append_query_results([Vec::<goals::Model>::new()])
+            .append_query_results([Vec::<coaching_sessions::Model>::new()])
+            .append_query_results([[accepted]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .into_connection();
+
+        let reply = accept(
+            &db,
+            &config,
+            &EventPublisher::new(),
+            &coach_permit(relationship.clone()),
+            request.id,
+        )
+        .await
+        .expect("the request is accepted");
+
+        assert_eq!(reply.status, Status::Accepted);
+        let sql = statements(db);
+        assert_in_order(
+            &sql,
+            &[
+                "BEGIN",
+                "SELECT pg_advisory_xact_lock",
+                request_lock(&sql),
+                r#"INSERT INTO "refactor_platform"."coaching_sessions""#,
+                &format!("UPDATE {REQUESTS}"),
+                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                "COMMIT",
+            ],
+        );
     }
 }

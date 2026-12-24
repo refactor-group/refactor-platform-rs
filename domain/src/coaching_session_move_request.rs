@@ -118,7 +118,7 @@ pub async fn accept(
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let now = Utc::now().naive_utc();
     let request = ensure_open(&locked, request, now)?;
-    ensure_requested_time_ahead(&request, now)?;
+    requested_time::ensure_still_ahead(request.requested_start, now)?;
     // The move itself accepts the request, through `settle_on_move`.
     let moved = update_locked(
         &txn,
@@ -347,18 +347,6 @@ fn ensure_not_started(session: &coaching_sessions::Model, now: NaiveDateTime) ->
         return Err(Error::conflict_because(
             reason::SESSION_STARTED,
             "This session has already started.",
-            serde_json::json!({}),
-        ));
-    }
-    Ok(())
-}
-
-/// Refuses (409) a request whose requested start has passed by `now`.
-fn ensure_requested_time_ahead(request: &Model, now: NaiveDateTime) -> Result<(), Error> {
-    if request.requested_time_passed(now) {
-        return Err(Error::conflict_because(
-            reason::REQUESTED_TIME_PASSED,
-            "The time this request asks for has passed.",
             serde_json::json!({}),
         ));
     }

@@ -78,6 +78,7 @@ pub async fn create(
             recurrence: params.recurrence,
             requested_duration,
         },
+        None,
     )
     .await?;
 

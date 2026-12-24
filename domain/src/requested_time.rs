@@ -19,6 +19,21 @@ pub(crate) fn ensure_not_in_past(
     Ok(())
 }
 
+/// Refuses (409) answering a request whose `requested_start` has passed by `now`.
+pub(crate) fn ensure_still_ahead(
+    requested_start: NaiveDateTime,
+    now: NaiveDateTime,
+) -> Result<(), Error> {
+    if requests::time_passed(requested_start, now) {
+        return Err(Error::conflict_because(
+            reason::REQUESTED_TIME_PASSED,
+            "The time this request asks for has passed.",
+            serde_json::json!({}),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses (409), with `message`, a `start` within `notice_hours` of `now`, the coach's notice.
 pub(crate) fn ensure_outside_notice(
     start: NaiveDateTime,

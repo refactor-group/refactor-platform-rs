@@ -219,13 +219,14 @@ pub async fn create(
     let requested_duration = CoachingSessionApi::parse_duration_minutes(params.duration_minutes)?;
     let coaching_session_model = params.into_model();
 
-    let coaching_session = CoachingSessionApi::with_permit::create(
+    let (coaching_session, _) = CoachingSessionApi::with_permit::create(
         app_state.db_conn_ref(),
         &app_state.config,
         app_state.event_publisher.as_ref(),
         &permit,
         coaching_session_model,
         requested_duration,
+        None,
     )
     .await?;
 

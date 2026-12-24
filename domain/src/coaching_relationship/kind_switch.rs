@@ -304,8 +304,8 @@ struct Switched {
 /// Under the pair's lock, switches `relationship` as it now stands to what `request` asks,
 /// marks as sent the reminders the switch newly owes for sessions inside the reminder window,
 /// owes both participants the invite of every upcoming session and series, lapses every pending
-/// move request and the pending session request, and records the switch as `actor`'s, in one transaction. Returns `None` when
-/// it already was what `request` asks, writing nothing.
+/// move request and the pending session request, and records the switch as `actor`'s, in one
+/// transaction. Returns `None` when it already was what `request` asks, writing nothing.
 async fn apply(
     db: &DatabaseConnection,
     config: &Config,

@@ -1,22 +1,30 @@
 //! What session request writes leave behind, which requests a reader is shown, and the rules
-//! for asking, withdrawing, declining and marking a request seen, against a real SQL engine.
+//! for asking, withdrawing, declining, accepting, scheduling against and marking a request
+//! seen, against a real SQL engine.
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, DurationRound, NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_request::{self, Model, Pending, SessionRequest};
 use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
-use super::{ask, decline, mark_seen, withdraw, MAX_NOTE_LEN};
+use super::{accept, ask, decline, mark_seen, withdraw, Settle, MAX_NOTE_LEN};
 use crate::coaching_relationships::{self, AskPermit, SchedulingPermit, Visibility};
+use crate::coaching_session::{with_permit, Frequency, Recurrence};
 use crate::coaching_session_requests;
+use crate::coaching_session_series::{self, Timing};
 use crate::duration::Duration;
 use crate::error::{DomainErrorKind, Error};
 use crate::events::EventPublisher;
 use crate::requests::Status;
+use crate::test_utils::config::{composing, tiptap};
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, permit, remove_roles, seed_content_free_session, seed_relationship,
 };
-use crate::test_utils::sqlite::read_back::session_request;
+use crate::test_utils::sqlite::read_back::{
+    relationship_series, relationship_sessions, session_request,
+};
 use crate::test_utils::sqlite::{
     a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason, seed_membership,
     seed_organization, seed_user, within_time_limit,
@@ -594,6 +602,78 @@ impl Pair {
         .await
     }
 
+    /// The coach accepts request `request_id`.
+    async fn accept(
+        &self,
+        db: &DatabaseConnection,
+        request_id: Id,
+    ) -> Result<SessionRequest, Error> {
+        let (_tiptap, config) = tiptap().await;
+        accept(
+            db,
+            &config,
+            &EventPublisher::new(),
+            &self.scheduling_permit(db).await,
+            request_id,
+        )
+        .await
+    }
+
+    /// The coach schedules a session at `date`, naming request `request_id`.
+    async fn schedule(
+        &self,
+        db: &DatabaseConnection,
+        date: NaiveDateTime,
+        request_id: Id,
+    ) -> Result<coaching_sessions::Model, Error> {
+        let (_tiptap, config) = tiptap().await;
+        with_permit::create(
+            db,
+            &config,
+            &EventPublisher::new(),
+            &self.scheduling_permit(db).await,
+            coaching_sessions::Model::draft(self.relationship_id, date, 60),
+            None,
+            Some(Settle::Schedule(request_id)),
+        )
+        .await
+        .map(|(session, _)| session)
+    }
+
+    /// The coach schedules a weekly series of two from `start_at`, naming request `request_id`.
+    async fn schedule_series(
+        &self,
+        db: &DatabaseConnection,
+        start_at: NaiveDateTime,
+        request_id: Id,
+    ) -> Result<Vec<coaching_sessions::Model>, Error> {
+        coaching_session_series::with_permit::create_with_sessions(
+            db,
+            &composing(),
+            &EventPublisher::new(),
+            &self.scheduling_permit(db).await,
+            Timing {
+                start_at,
+                recurrence: Recurrence {
+                    frequency: Frequency::Weekly,
+                    interval: 1,
+                    by_weekdays: None,
+                    count: Some(2),
+                    until: None,
+                },
+                requested_duration: None,
+            },
+            Some(Settle::Schedule(request_id)),
+        )
+        .await
+        .map(|(_, sessions)| sessions)
+    }
+
+    /// The relationship's sessions.
+    async fn sessions(&self, db: &DatabaseConnection) -> BTreeSet<Id> {
+        relationship_sessions(db, self.relationship_id).await
+    }
+
     /// User `by` marks request `request_id` seen.
     async fn mark_seen(
         &self,
@@ -1099,6 +1179,10 @@ async fn a_request_of_another_relationship_is_not_found() {
             404
         );
         assert_eq!(
+            refusal(refused(second.accept(&db, request.id).await)).0,
+            404
+        );
+        assert_eq!(
             refusal(refused(
                 second.mark_seen(&db, second.coachee, request.id).await
             ))
@@ -1109,6 +1193,294 @@ async fn a_request_of_another_relationship_is_not_found() {
             session_request(&db, request.id).await.status,
             Status::Pending
         );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn accepting_schedules_the_requested_session_and_accepts_the_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                default_coaching_session_duration_minutes: Set(45),
+                ..Default::default()
+            },
+        )
+        .await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        let accepted = p.accept(&db, request.id).await.expect("the coach accepts");
+
+        let sessions = p.sessions(&db).await;
+        assert_eq!(sessions.len(), 1, "one session is created");
+        let session_id = sessions.first().copied();
+        let session = coaching_sessions::Entity::find_by_id(session_id.expect("a session"))
+            .one(&db)
+            .await
+            .expect("the session reads")
+            .expect("the session exists");
+        assert_eq!(
+            (session.date, session.duration_minutes),
+            (request.requested_start, 45)
+        );
+        assert_eq!(
+            (
+                accepted.status,
+                accepted.coaching_session_id,
+                accepted.organization_id
+            ),
+            (Status::Accepted, session_id, p.organization_id)
+        );
+        let row = session_request(&db, request.id).await;
+        assert_eq!(
+            (row.status, row.coaching_session_id, row.answered_by_user_id),
+            (Status::Accepted, session_id, Some(p.coach))
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_coachee_gets_no_permit_to_accept() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+
+        assert!(
+            SchedulingPermit::verify(p.relationship(&db).await, &user(&db, p.coachee).await)
+                .is_none()
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn accepting_an_ended_request_is_refused_with_its_status_and_creates_nothing() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        for (status, named) in [
+            (Status::Withdrawn, "withdrawn"),
+            (Status::Declined, "declined"),
+            (Status::Accepted, "accepted"),
+        ] {
+            let request = request_in(&db, &p, status).await;
+
+            let (code, details) = refusal(refused(p.accept(&db, request.id).await));
+
+            assert_eq!(
+                (code, details["reason"].clone(), details["status"].clone()),
+                (409, "session_request_not_pending".into(), named.into())
+            );
+        }
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn accepting_after_the_requested_start_passed_is_refused_and_creates_nothing() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = seed_request(
+            &db,
+            p.relationship_id,
+            p.coachee,
+            Status::Pending,
+            (Utc::now() - TimeDelta::hours(1)).naive_utc(),
+            Utc::now(),
+        )
+        .await;
+
+        let refused_with = refusal_reason(refused(p.accept(&db, request.id).await));
+
+        assert_eq!(refused_with, (409, "requested_time_passed".to_string()));
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn accepting_when_the_coachee_left_is_refused_as_creating_is_and_keeps_the_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        remove_roles(&db, p.coachee, p.organization_id).await;
+
+        let refused_with = refusal_reason(refused(p.accept(&db, request.id).await));
+
+        assert_eq!(refused_with, (409, "participant_not_a_member".to_string()));
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Pending
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_naming_the_request_accepts_it_at_its_minute_and_lapses_it_at_another() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        for (offset, settled) in [
+            (TimeDelta::zero(), Status::Accepted),
+            (TimeDelta::hours(1), Status::Lapsed),
+        ] {
+            let p = pair(&db).await;
+            let request = p.ask(&db).await.expect("the ask succeeds");
+
+            let session = p
+                .schedule(&db, request.requested_start + offset, request.id)
+                .await
+                .expect("the session is created");
+
+            let row = session_request(&db, request.id).await;
+            assert_eq!(
+                (row.status, row.coaching_session_id, row.answered_by_user_id),
+                (settled, Some(session.id), Some(p.coach)),
+                "{offset:?}"
+            );
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_naming_a_request_whose_start_passed_still_settles_it() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = seed_request(
+            &db,
+            p.relationship_id,
+            p.coachee,
+            Status::Pending,
+            (Utc::now() - TimeDelta::hours(1)).naive_utc(),
+            Utc::now(),
+        )
+        .await;
+
+        let session = p
+            .schedule(&db, a_month_ahead(), request.id)
+            .await
+            .expect("the session is created");
+
+        let row = session_request(&db, request.id).await;
+        assert_eq!(
+            (row.status, row.coaching_session_id),
+            (Status::Lapsed, Some(session.id))
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_naming_another_relationships_request_none_or_an_ended_one_is_not_created() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let other = pair(&db).await;
+        let others = other.ask(&db).await.expect("the ask succeeds");
+        let ended = request_in(&db, &p, Status::Declined).await;
+        let at = a_month_ahead();
+
+        for named in [others.id, Id::new_v4()] {
+            assert_eq!(
+                refusal_reason(refused(p.schedule(&db, at, named).await)),
+                (422, "invalid_session_request".to_string())
+            );
+        }
+        let (code, details) = refusal(refused(p.schedule(&db, at, ended.id).await));
+        assert_eq!(
+            (code, details["reason"].clone(), details["status"].clone()),
+            (409, "session_request_not_pending".into(), "declined".into())
+        );
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+        assert_eq!(
+            session_request(&db, others.id).await.status,
+            Status::Pending
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_series_settles_the_request_by_its_first_session() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        for (offset, settled) in [
+            (TimeDelta::zero(), Status::Accepted),
+            (TimeDelta::days(1), Status::Lapsed),
+        ] {
+            let p = pair(&db).await;
+            let request = p.ask(&db).await.expect("the ask succeeds");
+
+            let sessions = p
+                .schedule_series(&db, request.requested_start + offset, request.id)
+                .await
+                .expect("the series is created");
+
+            let first = sessions.iter().min_by_key(|session| session.date);
+            let row = session_request(&db, request.id).await;
+            assert_eq!(
+                (row.status, row.coaching_session_id, row.answered_by_user_id),
+                (settled, first.map(|session| session.id), Some(p.coach)),
+                "{offset:?}"
+            );
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_series_naming_another_relationships_request_is_not_created() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let other = pair(&db).await;
+        let others = other.ask(&db).await.expect("the ask succeeds");
+
+        let refused_with = refusal_reason(refused(
+            p.schedule_series(&db, a_month_ahead(), others.id).await,
+        ));
+
+        assert_eq!(refused_with, (422, "invalid_session_request".to_string()));
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+        assert_eq!(
+            relationship_series(&db, p.relationship_id).await,
+            BTreeSet::new()
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_one_create_settled_refuses_the_next_and_nothing_more_is_written() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        p.accept(&db, request.id).await.expect("the coach accepts");
+        let sessions = p.sessions(&db).await;
+
+        let again = p.schedule(&db, request.requested_start, request.id).await;
+
+        let (code, details) = refusal(refused(again));
+        assert_eq!(
+            (code, details["reason"].clone(), details["status"].clone()),
+            (409, "session_request_not_pending".into(), "accepted".into())
+        );
+        assert_eq!(p.sessions(&db).await, sessions);
     })
     .await
 }

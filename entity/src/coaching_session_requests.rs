@@ -129,14 +129,6 @@ impl fmt::Debug for ModelEx {
     }
 }
 
-impl Model {
-    /// Whether the start this request asks for has passed by `now`, naive UTC like
-    /// `requested_start`.
-    pub fn requested_time_passed(&self, now: DateTime) -> bool {
-        requests::time_passed(self.requested_start, now)
-    }
-}
-
 impl ActiveModelBehavior for ActiveModel {}
 
 impl Request for Model {

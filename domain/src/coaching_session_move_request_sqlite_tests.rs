@@ -726,6 +726,7 @@ impl Scene {
                 },
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");

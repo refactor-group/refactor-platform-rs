@@ -17,6 +17,7 @@ use crate::coaching_session;
 use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
 use crate::coaching_session_move_request::{self, Moved};
+use crate::coaching_session_request::{self, Settle};
 use crate::coaching_sessions;
 use crate::duration::Duration;
 use crate::emails;
@@ -99,6 +100,8 @@ impl SeriesRule {
 /// 5. Bulk-inserts the materialized sessions linked back to the series via
 ///    `coaching_session_series_id`.
 ///
+/// With `settle`, its first session settles that session request.
+///
 /// Returns `(series, sessions)`. Tiptap docs, meeting URLs, and goal links
 /// are NOT created here — those run lazily on first read via
 /// `coaching_session::ensure_hydrated`.
@@ -108,6 +111,7 @@ pub(crate) async fn create_with_sessions(
     coaching_relationship_id: Id,
     acting_user_id: Id,
     timing: Timing,
+    settle: Option<Settle>,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
     let Timing {
         start_at,
@@ -118,6 +122,7 @@ pub(crate) async fn create_with_sessions(
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
+    coaching_session_request::ensure_settleable(db, settle, relationship.id).await?;
     let owner_id = relationship.schedule_owner_id(acting_user_id);
     let zone = publication_zone(db, owner_id).await?;
 
@@ -136,6 +141,7 @@ pub(crate) async fn create_with_sessions(
     let notice = emails::SeriesNotice::scheduled(db, config, &relationship, member_ids).await;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let request = coaching_session_request::lock_settled(&txn, settle, &relationship).await?;
 
     let series_input = Model {
         id: Id::nil(),
@@ -161,6 +167,9 @@ pub(crate) async fn create_with_sessions(
     // RETURNING promises no order, and the email dates the first and last.
     sessions.sort_by_key(|session| session.date);
     coaching_session::stamp_inserted_notice(&txn, &relationship, &sessions).await?;
+    if let Some(first) = sessions.first() {
+        coaching_session_request::settle(&txn, request, first, acting_user_id).await?;
+    }
     // The new rows are written, so the outbox's conversation lock comes last.
     if let Some(notice) = &notice {
         notice
@@ -1726,6 +1735,7 @@ mod tests {
                 recurrence: rule,
                 requested_duration: None,
             },
+            None,
         )
         .await?;
 
@@ -1802,6 +1812,7 @@ mod tests {
                 recurrence: bad_rule,
                 requested_duration: Some(Duration::default()),
             },
+            None,
         )
         .await;
         assert!(result.is_err());

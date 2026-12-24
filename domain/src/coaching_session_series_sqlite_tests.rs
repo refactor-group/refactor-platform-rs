@@ -507,6 +507,7 @@ async fn a_created_series_records_the_acting_user_on_every_session() {
                 recurrence: weekly(3),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -554,6 +555,7 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
                 recurrence: weekly(3),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -664,6 +666,7 @@ async fn a_colleague_series_follows_the_zone_of_the_colleague_who_created_it() {
                 recurrence: weekly(4),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -701,6 +704,7 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
                 recurrence: weekly(2),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -740,6 +744,7 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
                 recurrence: weekly(2),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -770,6 +775,7 @@ async fn series_with_pending_moves(
             recurrence: weekly(3),
             requested_duration: None,
         },
+        None,
     )
     .await
     .expect("the series is created");
@@ -982,6 +988,7 @@ async fn upcoming_series(
             recurrence: weekly(count),
             requested_duration: None,
         },
+        None,
     )
     .await
     .expect("the series is created");
