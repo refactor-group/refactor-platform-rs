@@ -2,7 +2,7 @@ use super::*;
 use crate::audit_event::DatabaseRecorder;
 use crate::error::DomainErrorKind;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::mock::{full_statements, organization, statements, Mailbox};
+use crate::test_utils::mock::{full_statements, organization, statements, Mailbox, OUTBOX_WRITE};
 use crate::working_hours::{Field, Invalid};
 use crate::{coaching_relationships, user_roles, IntoUpdateMap, UpdateMap};
 use chrono::NaiveTime;
@@ -277,7 +277,7 @@ async fn create_in_organization_writes_the_email_then_its_setup_link_after_the_a
         .iter()
         .rposition(|statement| statement.contains("pg_advisory_xact_lock($1, $2)"))
         .expect("the outbox locks its conversation");
-    let write = at(r#"INSERT INTO "refactor_platform"."email_outbox""#);
+    let write = at(OUTBOX_WRITE);
     let old_link = at(r#"DELETE FROM "refactor_platform"."magic_link_tokens""#);
     let link = at(r#"INSERT INTO "refactor_platform"."magic_link_tokens""#);
     let commit = at("COMMIT");

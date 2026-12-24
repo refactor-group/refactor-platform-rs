@@ -8,6 +8,7 @@ use chrono::{DateTime, DurationRound, NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_request::{self, Model, Pending, View};
 use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use service::config::Config;
 
 use super::{accept, ask, decline, mark_seen, withdraw, Settle, MAX_NOTE_LEN};
 use crate::coaching_relationships::{self, AskPermit, SchedulingPermit, Visibility};
@@ -19,8 +20,11 @@ use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
+use crate::test_utils::email_outbox::{
+    only_relationship_email, only_row, relationship_emails, rows,
+};
 use crate::test_utils::model::weekly;
-use crate::test_utils::request::{pending, ENDED, SETTLE};
+use crate::test_utils::request::{ended, pending, SETTLE};
 use crate::test_utils::sqlite::fixture::{
     archive_organization, make_colleagues, member_relationship, permit, remove_roles,
     seed_content_free_session,
@@ -33,6 +37,9 @@ use crate::test_utils::sqlite::{
     seed_organization, seed_user, within_time_limit,
 };
 use crate::{coaching_sessions, users, Id};
+
+/// The outbox kind of the email a decline writes.
+const DECLINED: &str = "session_request_declined";
 
 /// A coaching relationship in its own organization, both participants members of it.
 struct Pair {
@@ -570,14 +577,31 @@ impl Pair {
         request_id: Id,
         note: Option<String>,
     ) -> Result<View, Error> {
+        self.decline_with(db, &composing(), request_id, note).await
+    }
+
+    /// [`Self::decline`] under `config`.
+    async fn decline_with(
+        &self,
+        db: &DatabaseConnection,
+        config: &Config,
+        request_id: Id,
+        note: Option<String>,
+    ) -> Result<View, Error> {
         decline(
             db,
+            config,
             &EventPublisher::new(),
             &self.scheduling_permit(db).await,
             request_id,
             note,
         )
         .await
+    }
+
+    /// The recipient and HTML of each session-request-declined email in the relationship.
+    async fn declined_emails(&self, db: &DatabaseConnection) -> Vec<(Id, String)> {
+        relationship_emails(db, self.relationship_id, DECLINED).await
     }
 
     /// The coach accepts request `request_id`.
@@ -1627,7 +1651,7 @@ async fn an_ended_request_is_not_due() {
     within_time_limit(async {
         let db = mirrored_database().await;
         let p = pair(&db).await;
-        for status in ENDED {
+        for status in ended() {
             p.asked_ago(&db, status, TimeDelta::hours(1)).await;
         }
 
@@ -1762,6 +1786,157 @@ async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
         assert_eq!(
             session_request(&db, request.id).await.coach_notified_at,
             None
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declining_emails_the_requester_alone_the_note_escaped_with_no_deadline() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        p.decline(&db, request.id, Some("<b>That week</b> is full".into()))
+            .await
+            .expect("the coach declines");
+
+        let (recipient, html) = only_relationship_email(&db, p.relationship_id, DECLINED).await;
+        assert_eq!(recipient, p.coachee);
+        assert!(
+            html.contains("&lt;b&gt;That week&lt;/b&gt; is full"),
+            "{html}"
+        );
+        assert!(!html.contains("<b>That week"), "{html}");
+        assert_eq!(only_row(&db).await.deadline, None);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declining_with_a_blank_note_emails_no_note() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        p.decline(&db, request.id, Some("  ".into()))
+            .await
+            .expect("the coach declines");
+
+        let (_, html) = only_relationship_email(&db, p.relationship_id, DECLINED).await;
+        assert!(!html.contains("Note from"), "{html}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_decline_emails_nobody() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        p.withdraw(&db, p.coachee, request.id)
+            .await
+            .expect("the coachee withdraws");
+
+        let refused = refused(p.decline(&db, request.id, None).await);
+
+        assert_eq!(
+            refusal_reason(refused),
+            (409, "session_request_not_pending".to_string())
+        );
+        assert_eq!(p.declined_emails(&db).await, Vec::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declining_twice_emails_the_requester_once() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        p.decline(&db, request.id, None)
+            .await
+            .expect("the coach declines");
+        refused(p.decline(&db, request.id, None).await);
+
+        let recipients: Vec<Id> = p
+            .declined_emails(&db)
+            .await
+            .into_iter()
+            .map(|(recipient, _)| recipient)
+            .collect();
+        assert_eq!(recipients, [p.coachee]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        remove_roles(&db, p.coachee, p.organization_id).await;
+
+        let declined = p
+            .decline(&db, request.id, None)
+            .await
+            .expect("the coach declines");
+
+        assert_eq!(declined.status, Status::Declined);
+        assert_eq!(p.declined_emails(&db).await, Vec::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declining_where_no_email_composes_succeeds_and_writes_none() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        let declined = p
+            .decline_with(&db, &Config::default(), request.id, None)
+            .await
+            .expect("the coach declines");
+
+        assert_eq!(declined.status, Status::Declined);
+        let written = rows(&db).await;
+        assert!(written.is_empty(), "{written:?}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn withdrawing_accepting_and_lapsing_email_no_session_request_email() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let withdrawn = p.ask(&db).await.expect("the ask succeeds");
+        p.withdraw(&db, p.coachee, withdrawn.id)
+            .await
+            .expect("the coachee withdraws");
+        let accepted = p.ask(&db).await.expect("the ask succeeds");
+        p.accept(&db, accepted.id).await.expect("the coach accepts");
+        let lapsed = p.ask(&db).await.expect("the ask succeeds");
+        p.schedule(&db, lapsed.requested_start + TimeDelta::hours(1), lapsed.id)
+            .await
+            .expect("the session is created");
+
+        assert_eq!(session_request(&db, lapsed.id).await.status, Status::Lapsed);
+        let kinds: Vec<String> = rows(&db).await.into_iter().map(|row| row.kind).collect();
+        assert!(
+            !kinds.is_empty()
+                && kinds
+                    .iter()
+                    .all(|kind| !kind.starts_with("session_request")),
+            "{kinds:?}"
         );
     })
     .await

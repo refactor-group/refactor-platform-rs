@@ -285,7 +285,7 @@ mod tests {
     use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, organization, statements, user_with_email,
-        Mailbox,
+        Mailbox, OUTBOX_WRITE,
     };
     use crate::{coaching_relationships, coaching_sessions};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};
@@ -464,7 +464,7 @@ mod tests {
                 r#"INSERT INTO "refactor_platform"."actions""#,
                 r#"INSERT INTO "refactor_platform"."actions_users""#,
                 "pg_advisory_xact_lock($1, $2)",
-                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                OUTBOX_WRITE,
                 "COMMIT",
             ],
         );

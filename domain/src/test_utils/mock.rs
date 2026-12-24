@@ -96,21 +96,19 @@ pub(crate) fn statements(db: DatabaseConnection) -> Vec<String> {
         .collect()
 }
 
-/// Fails unless each of `needles` is in some statement of `sql`, the first statement holding
-/// each coming after the first holding the needle before it.
+/// The start of every outbox write.
+pub(crate) const OUTBOX_WRITE: &str = r#"INSERT INTO "refactor_platform"."email_outbox""#;
+
+/// Fails unless each of `needles` is in a statement of `sql` after the one holding the needle
+/// before it, so a needle may name a repeated statement.
 pub(crate) fn assert_in_order(sql: &[String], needles: &[&str]) {
-    let at: Vec<usize> = needles
-        .iter()
-        .map(|needle| {
-            sql.iter()
-                .position(|statement| statement.contains(needle))
-                .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
-        })
-        .collect();
-    assert!(
-        at.windows(2).all(|pair| pair[0] < pair[1]),
-        "{needles:?} at {at:?}: {sql:?}"
-    );
+    needles.iter().fold(0, |from, needle| {
+        sql[from..]
+            .iter()
+            .position(|statement| statement.contains(needle))
+            .map(|at| from + at + 1)
+            .unwrap_or_else(|| panic!("no {needle} after statement {from}: {sql:?}"))
+    });
 }
 
 /// One mock server standing in for Tiptap and Resend, recording who each email went to.

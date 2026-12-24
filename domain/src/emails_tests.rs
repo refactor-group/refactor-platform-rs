@@ -7,6 +7,8 @@ use crate::test_utils::config::composing;
 #[cfg(feature = "mock")]
 use crate::test_utils::config::composing_with;
 use crate::test_utils::email_composition::brand;
+#[cfg(feature = "mock")]
+use crate::test_utils::mock::OUTBOX_WRITE;
 use crate::{coaching_sessions, organizations, users, Id};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -1326,9 +1328,7 @@ async fn test_a_delete_writes_its_cancellations_inside_its_transaction() {
 
     let delete_txn = delete_transaction(&log);
     let deleted = delete_txn.iter().position(|q| q.starts_with("DELETE"));
-    let enqueued = delete_txn
-        .iter()
-        .position(|q| q.contains(r#"INSERT INTO "refactor_platform"."email_outbox""#));
+    let enqueued = delete_txn.iter().position(|q| q.contains(OUTBOX_WRITE));
     assert!(
         enqueued.is_some() && enqueued > deleted,
         "the outbox write follows the delete in its transaction: {delete_txn:?}"

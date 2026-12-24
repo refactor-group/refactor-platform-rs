@@ -18,7 +18,7 @@ use service::config::Config;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
-use crate::emails::{MoveDeclinedNotice, MoveRequestNotice};
+use crate::emails::{DeclinedNotice, RequestNotice};
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
@@ -150,12 +150,12 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
-    let notice = MoveDeclinedNotice::of(db, config, permit.relationship()).await;
+    let notice = DeclinedNotice::of_move(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
-    MoveDeclinedNotice::enqueue(notice.as_ref(), &txn, &locked, &declined).await?;
+    DeclinedNotice::enqueue_move(notice.as_ref(), &txn, &locked, &declined).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
@@ -193,7 +193,7 @@ async fn write_coach_notice(
     let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
         return Ok(());
     };
-    let notice = MoveRequestNotice::load(db, config, &relationship).await?;
+    let notice = RequestNotice::load(db, config, &relationship).await?;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
@@ -388,7 +388,7 @@ mod tests {
     use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok,
-        organization, statements, user_with_email,
+        organization, statements, user_with_email, OUTBOX_WRITE,
     };
     use crate::test_utils::model::session_in;
     use crate::test_utils::proof::coach_permit;
@@ -607,7 +607,7 @@ mod tests {
                 "BEGIN",
                 r#"UPDATE "refactor_platform"."coaching_session_move_requests""#,
                 "SELECT pg_advisory_xact_lock",
-                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                OUTBOX_WRITE,
                 "COMMIT",
             ],
         );

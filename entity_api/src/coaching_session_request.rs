@@ -6,13 +6,13 @@
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use sea_orm::{
-    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, ExprTrait, JoinType, Order,
-    QueryOrder, QuerySelect, QueryTrait, SelectTwo,
+    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, JoinType, Order, QueryOrder,
+    QuerySelect, QueryTrait, SelectTwo,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::coaching_relationship::{accessible_to, both_seats_are_members, organization_archived};
+use crate::coaching_relationship::{accessible_to, both_members_and_not_archived};
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
@@ -360,7 +360,6 @@ impl Table for Entity {
     fn coach_notice_rule(query: Select<Entity>, _now: NaiveDateTime) -> Select<Entity> {
         query
             .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
-            .filter(both_seats_are_members())
-            .filter(organization_archived().not())
+            .filter(both_members_and_not_archived())
     }
 }

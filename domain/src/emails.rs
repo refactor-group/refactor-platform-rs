@@ -43,6 +43,7 @@ use crate::{
     magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
+    requests::Request,
     status::Status,
     text::capitalized,
     token_purpose::TokenPurpose,
@@ -772,10 +773,6 @@ impl RecipientCopy {
 
     /// The session-request-declined email about `request`, opened at `url`, with the requested
     /// start in the recipient's zone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the session request decline email calls it")
-    )]
     pub(crate) fn session_request_declined(
         self,
         request: &coaching_session_requests::Model,
@@ -1540,67 +1537,15 @@ impl AssignmentNotice {
     }
 }
 
-/// What a move request's emails name, loaded before the transaction that writes one, so that
+/// What a request's emails name, loaded before the transaction that writes one, so that
 /// transaction only renders and writes it.
-pub(crate) struct MoveRequestNotice {
+pub(crate) struct RequestNotice {
     composing: Composing,
     parties: InviteParties,
+    relationship_id: Id,
 }
 
-/// What the move-declined email names: the move request's [`MoveRequestNotice`] and the
-/// participants still in the organization, the only ones it may reach.
-pub(crate) struct MoveDeclinedNotice {
-    notice: MoveRequestNotice,
-    members: Vec<Id>,
-}
-
-impl MoveDeclinedNotice {
-    /// Loads what the move-declined email in `relationship` names, or `None` when a load
-    /// failed, which is logged and costs only the email.
-    pub(crate) async fn of(
-        db: &DatabaseConnection,
-        config: &Config,
-        relationship: &coaching_relationships::Model,
-    ) -> Option<Self> {
-        let load = async {
-            let composing = Composing::of(config)?;
-            let (parties, members) = InviteParties::with_members(db, relationship).await?;
-            Ok(Self {
-                notice: MoveRequestNotice { composing, parties },
-                members,
-            })
-        };
-        loaded_or_warned(
-            load.await,
-            format_args!("move declined emails for relationship {}", relationship.id),
-        )
-    }
-
-    /// Writes the move-declined email about `declined`, the row the decline wrote, on
-    /// `session`, as the declining transaction locked it, to its requester while they are
-    /// still in the organization, when `notice` was loaded. Call it after the decline's write,
-    /// so the outbox's conversation lock is taken last. A copy that fails to render is logged
-    /// and costs only the email; only the write fails `txn`.
-    pub(crate) async fn enqueue(
-        notice: Option<&Self>,
-        txn: &DatabaseTransaction,
-        session: &coaching_sessions::Model,
-        declined: &coaching_session_move_requests::Model,
-    ) -> Result<(), Error> {
-        let Some(Self { notice, members }) = notice else {
-            return Ok(());
-        };
-        if !members.contains(&declined.requester_id) {
-            return Ok(());
-        }
-        let emails = notice.envelopes(session, &[declined.requester_id], |copy, url| {
-            copy.move_declined(declined, url)
-        });
-        write(txn, emails).await.map(|_| ())
-    }
-}
-
-impl MoveRequestNotice {
+impl RequestNotice {
     /// Loads what the move-requested email in `relationship` names. Reads nothing when no
     /// email can be composed. Whom it may reach is the caller's to decide.
     pub(crate) async fn load(
@@ -1610,7 +1555,11 @@ impl MoveRequestNotice {
     ) -> Result<Self, Error> {
         let composing = Composing::of(config)?;
         let parties = InviteParties::load(db, relationship).await?;
-        Ok(Self { composing, parties })
+        Ok(Self {
+            composing,
+            parties,
+            relationship_id: relationship.id,
+        })
     }
 
     /// Writes the move-requested email about `request`, pending on `session` as the writing
@@ -1624,9 +1573,10 @@ impl MoveRequestNotice {
         request: &coaching_session_move_requests::Model,
     ) -> Result<(), Error> {
         let coach = [self.parties.participants().coach.id];
+        let url = self.composing.page.session(session.id);
         let emails = self
-            .envelopes(session, &coach, |copy, url| {
-                copy.move_requested(request, url)
+            .envelopes(&coach, |copy| {
+                SessionCopy::of(copy, session).move_requested(request, url.clone())
             })
             .into_iter()
             .map(|envelope| Envelope {
@@ -1639,22 +1589,129 @@ impl MoveRequestNotice {
             .map(|_| ())
     }
 
-    /// The email `email_for` builds about `session` for each of `reach`, from their copy and
-    /// the session's link, in the relationship's conversation.
+    /// The email `email_for` builds for each of `reach` from their copy, in the relationship's
+    /// conversation.
     fn envelopes<E: Email>(
         &self,
-        session: &coaching_sessions::Model,
         reach: &[Id],
-        email_for: impl Fn(SessionCopy, String) -> E,
+        email_for: impl Fn(RecipientCopy) -> E,
     ) -> Vec<Envelope> {
-        let url = self.composing.page.session(session.id);
         relationship_envelopes(
             &self.composing,
             &self.parties,
-            session.coaching_relationship_id,
+            self.relationship_id,
             reach,
-            |copy| email_for(SessionCopy::of(copy, session), url.clone()),
+            email_for,
         )
+    }
+}
+
+/// What a declined email names: its request's [`RequestNotice`] and the participants still in
+/// the organization, the only ones it may reach.
+pub(crate) struct DeclinedNotice {
+    notice: RequestNotice,
+    members: Vec<Id>,
+}
+
+impl DeclinedNotice {
+    /// Loads what the move-declined email in `relationship` names, as [`Self::of`] does.
+    pub(crate) async fn of_move(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Option<Self> {
+        Self::of(db, config, relationship, SESSION_PAGE_PATH, "move declined").await
+    }
+
+    /// Loads what the session-request-declined email in `relationship` names, as [`Self::of`]
+    /// does.
+    pub(crate) async fn of_session_request(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Option<Self> {
+        Self::of(
+            db,
+            config,
+            relationship,
+            DASHBOARD_PATH,
+            "session request declined",
+        )
+        .await
+    }
+
+    /// Loads what the `what` email in `relationship`, opening a page at `path_template`, names,
+    /// or `None` when a load failed, which is logged and costs only the email.
+    async fn of(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+        path_template: &str,
+        what: &str,
+    ) -> Option<Self> {
+        let load = async {
+            let composing = Composing::at(config, path_template)?;
+            let (parties, members) = InviteParties::with_members(db, relationship).await?;
+            Ok(Self {
+                notice: RequestNotice {
+                    composing,
+                    parties,
+                    relationship_id: relationship.id,
+                },
+                members,
+            })
+        };
+        loaded_or_warned(
+            load.await,
+            format_args!("{what} emails for relationship {}", relationship.id),
+        )
+    }
+
+    /// Writes the move-declined email about `declined` on `session`, as the declining
+    /// transaction locked it, as [`Self::write_to_requester`] does.
+    pub(crate) async fn enqueue_move(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        session: &coaching_sessions::Model,
+        declined: &coaching_session_move_requests::Model,
+    ) -> Result<(), Error> {
+        Self::write_to_requester(notice, txn, declined, |copy, page| {
+            SessionCopy::of(copy, session).move_declined(declined, page.session(session.id))
+        })
+        .await
+    }
+
+    /// Writes the session-request-declined email about `declined`, as
+    /// [`Self::write_to_requester`] does.
+    pub(crate) async fn enqueue_session_request(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        declined: &coaching_session_requests::Model,
+    ) -> Result<(), Error> {
+        Self::write_to_requester(notice, txn, declined, |copy, page| {
+            copy.session_request_declined(declined, page.url())
+        })
+        .await
+    }
+
+    /// Writes the email `email_for` builds about `declined`, the row the decline wrote, from
+    /// the requester's copy and the notice's page, to its requester while they are still in
+    /// the organization, when `notice` was loaded. Call it after the decline's write, so the
+    /// outbox's conversation lock is taken last. A copy that fails to render is logged and
+    /// costs only the email; only the write fails `txn`.
+    async fn write_to_requester<E: Email>(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        declined: &impl Request,
+        email_for: impl Fn(RecipientCopy, &SessionUrlBuilder) -> E,
+    ) -> Result<(), Error> {
+        let requester = declined.requester_id();
+        let Some(Self { notice, .. }) = notice.filter(|notice| notice.members.contains(&requester))
+        else {
+            return Ok(());
+        };
+        let emails = notice.envelopes(&[requester], |copy| email_for(copy, &notice.composing.page));
+        write(txn, emails).await.map(|_| ())
     }
 }
 

@@ -1,16 +1,16 @@
 //! What the tests of every request table share.
 
 use chrono::TimeDelta;
+use sea_orm::Iterable;
 
 use crate::requests::{Pending, Request, Status};
 
 /// Every status a request can end in.
-pub(crate) const ENDED: [Status; 4] = [
-    Status::Accepted,
-    Status::Declined,
-    Status::Withdrawn,
-    Status::Lapsed,
-];
+pub(crate) fn ended() -> Vec<Status> {
+    Status::iter()
+        .filter(|status| *status != Status::Pending)
+        .collect()
+}
 
 /// How long a request waits before its coach is owed an email, in the coach notice tests.
 pub(crate) const SETTLE: TimeDelta = TimeDelta::minutes(10);

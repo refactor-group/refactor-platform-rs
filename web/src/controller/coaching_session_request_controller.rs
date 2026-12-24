@@ -147,7 +147,8 @@ pub async fn accept(
 /// POST decline a session request
 ///
 /// No session is scheduled. The body is optional: a `note` tells the requester why, and is
-/// returned as `answer_note`. The requester sees the decline until they mark it seen.
+/// returned as `answer_note`. The requester is emailed the decline, with any note, and sees it
+/// until they mark it seen.
 #[utoipa::path(
     post,
     path = "/coaching_session_requests/{id}/decline",
@@ -177,6 +178,7 @@ pub async fn decline(
 
     let request = SessionRequestApi::decline(
         app_state.db_conn_ref(),
+        &app_state.config,
         app_state.event_publisher.as_ref(),
         &permit,
         request.id,

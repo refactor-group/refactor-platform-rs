@@ -13,7 +13,7 @@ use sea_orm::{
     JoinType, Order, QueryOrder, QuerySelect,
 };
 
-use crate::coaching_relationship::{both_seats_are_members, organization_archived};
+use crate::coaching_relationship::both_members_and_not_archived;
 use crate::coaching_session::not_started;
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation};
 use crate::coaching_session_pending_reschedule::is_unannounced;
@@ -317,7 +317,6 @@ impl Table for Entity {
                 )))
                 .not(),
             )
-            .filter(both_seats_are_members())
-            .filter(organization_archived().not())
+            .filter(both_members_and_not_archived())
     }
 }

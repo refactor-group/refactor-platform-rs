@@ -28,10 +28,10 @@ use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
-use crate::test_utils::email_outbox::{emails, rows};
+use crate::test_utils::email_outbox::{only_relationship_email, relationship_emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
-use crate::test_utils::request::{pending, ENDED, SETTLE};
+use crate::test_utils::request::{ended, pending, SETTLE};
 use crate::test_utils::sqlite::fixture::{
     archive_organization, change_move_request, make_colleagues, member_relationship, permit,
     record_move, remove_roles, request_move, seed_content_free_session, seed_relationship,
@@ -1217,29 +1217,6 @@ async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
     .await;
 }
 
-/// The recipient and HTML of each outbox row, each a `kind` email in the relationship's
-/// conversation.
-async fn move_emails(s: &Scene, kind: &str) -> Vec<(Id, String)> {
-    emails(&s.db)
-        .await
-        .into_iter()
-        .map(|(row, email)| {
-            assert_eq!(
-                (row.kind.as_str(), row.subject_key),
-                (kind, format!("coaching_relationship/{}", s.relationship_id))
-            );
-            (row.recipient_user_id, email.html)
-        })
-        .collect()
-}
-
-/// The recipient and HTML of the only outbox row, a `kind` email as [`move_emails`] reads it.
-async fn only_email(s: &Scene, kind: &str) -> (Id, String) {
-    let [email] = <[_; 1]>::try_from(move_emails(s, kind).await)
-        .unwrap_or_else(|emails| panic!("one email, not {emails:?}"));
-    email
-}
-
 #[tokio::test]
 async fn declining_emails_the_requester_the_note_escaped() {
     within_time_limit(async {
@@ -1250,7 +1227,8 @@ async fn declining_emails_the_requester_the_note_escaped() {
             .await
             .expect("declined");
 
-        let (recipient, html) = only_email(&s, "move_declined").await;
+        let (recipient, html) =
+            only_relationship_email(&s.db, s.relationship_id, "move_declined").await;
         assert_eq!(recipient, s.coachee);
         assert!(
             html.contains("&lt;b&gt;That week&lt;/b&gt; is full"),
@@ -1271,7 +1249,8 @@ async fn declining_with_a_blank_note_emails_no_note() {
             .await
             .expect("declined");
 
-        let (recipient, html) = only_email(&s, "move_declined").await;
+        let (recipient, html) =
+            only_relationship_email(&s.db, s.relationship_id, "move_declined").await;
         assert_eq!(recipient, s.coachee);
         assert!(!html.contains("Note from"), "{html}");
     })
@@ -1293,7 +1272,10 @@ async fn a_refused_decline_emails_nobody() {
             refusal_reason(err),
             (409, "move_request_not_pending".to_string())
         );
-        assert_eq!(move_emails(&s, "move_declined").await, Vec::new());
+        assert_eq!(
+            relationship_emails(&s.db, s.relationship_id, "move_declined").await,
+            Vec::new()
+        );
     })
     .await;
 }
@@ -1309,7 +1291,7 @@ async fn declining_twice_emails_the_requester_once() {
             .await
             .expect_err("already declined");
 
-        let recipients: Vec<Id> = move_emails(&s, "move_declined")
+        let recipients: Vec<Id> = relationship_emails(&s.db, s.relationship_id, "move_declined")
             .await
             .into_iter()
             .map(|(recipient, _)| recipient)
@@ -1329,7 +1311,10 @@ async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
         let declined = s.decline(request.id, None).await.expect("declined");
 
         assert_eq!(declined.status, Status::Declined);
-        assert_eq!(move_emails(&s, "move_declined").await, Vec::new());
+        assert_eq!(
+            relationship_emails(&s.db, s.relationship_id, "move_declined").await,
+            Vec::new()
+        );
     })
     .await;
 }
@@ -1747,7 +1732,7 @@ async fn a_request_whose_coach_was_emailed_is_not_due() {
 async fn an_ended_request_is_not_due() {
     within_time_limit(async {
         let s = upcoming().await;
-        for status in ENDED {
+        for status in ended() {
             let session_id = s.another_session().await;
             s.request_on(session_id, status, TimeDelta::hours(1)).await;
         }
@@ -1937,7 +1922,7 @@ impl Scene {
 
 /// The move-requested emails' recipients and HTML.
 async fn requested_emails(s: &Scene) -> Vec<(Id, String)> {
-    move_emails(s, "move_requested").await
+    relationship_emails(&s.db, s.relationship_id, "move_requested").await
 }
 
 #[tokio::test]
@@ -1955,7 +1940,8 @@ async fn a_settled_request_emails_its_coach_once_with_the_note_escaped() {
         .await;
 
         assert_eq!(s.sweep().await, (1, 1));
-        let (recipient, html) = only_email(&s, "move_requested").await;
+        let (recipient, html) =
+            only_relationship_email(&s.db, s.relationship_id, "move_requested").await;
         assert_eq!(recipient, s.coach);
         assert!(html.contains("&lt;b&gt;Tuesday&lt;/b&gt; works"), "{html}");
         assert!(!html.contains("<b>Tuesday"), "{html}");
@@ -2029,15 +2015,15 @@ async fn a_request_replaced_quickly_emails_once_about_the_newer_one_once_it_sett
 async fn a_request_that_ended_before_its_write_is_not_emailed() {
     within_time_limit(async {
         let s = upcoming().await;
-        for _ in ENDED {
+        for _ in ended() {
             let session_id = s.another_session().await;
             s.request_on(session_id, Status::Pending, PAST_THE_SETTLE)
                 .await;
         }
         let due = s.due_coach_notices(10).await;
-        assert_eq!(due.len(), ENDED.len());
+        assert_eq!(due.len(), ended().len());
 
-        for (id, status) in due.iter().zip(ENDED) {
+        for (id, status) in due.iter().zip(ended()) {
             s.change_request(
                 *id,
                 coaching_session_move_requests::ActiveModel {

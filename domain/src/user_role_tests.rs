@@ -2,7 +2,7 @@ use super::*;
 use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::mock::{
-    assert_in_order, full_statements, statements, user_with_email, Mailbox,
+    assert_in_order, full_statements, statements, user_with_email, Mailbox, OUTBOX_WRITE,
 };
 use crate::Actor;
 use crate::{coaching_relationships, organizations, user_roles};
@@ -348,7 +348,7 @@ async fn attach_to_organization_writes_the_email_last_in_its_transaction() -> Re
             r#"INSERT INTO "refactor_platform"."user_roles""#,
             r#"INSERT INTO "refactor_platform"."user_role_changes""#,
             "pg_advisory_xact_lock($1, $2)",
-            r#"INSERT INTO "refactor_platform"."email_outbox""#,
+            OUTBOX_WRITE,
             "COMMIT",
         ],
     );

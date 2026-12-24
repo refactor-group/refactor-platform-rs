@@ -18,6 +18,7 @@ use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
 use crate::coaching_session::{
     parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
 };
+use crate::emails::DeclinedNotice;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::organization::ensure_active;
@@ -264,22 +265,26 @@ pub async fn withdraw(
 }
 
 /// Turns down request `request_id` in `permit`'s relationship, with `note` for the requester.
-/// A blank `note` is stored as null.
+/// A blank `note` is stored as null. The requester is emailed the decline while they are still
+/// in the organization.
 ///
 /// Refuses: a request of another relationship (404); a request no longer pending (409
 /// `session_request_not_pending`, with `status`); a note over [`MAX_NOTE_LEN`] characters (422).
 pub async fn decline(
     db: &DatabaseConnection,
+    config: &Config,
     event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
     request_id: Id,
     note: Option<String>,
 ) -> Result<View, Error> {
+    let notice = DeclinedNotice::of_session_request(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (relationship, request) =
         lock_request(&txn, permit.relationship(), request_id, Error::not_found).await?;
     let request = verify_pending(request, reason::SESSION_REQUEST_NOT_PENDING)?;
     let declined = session_request::decline(&txn, request, permit.user_id(), note).await?;
+    DeclinedNotice::enqueue_session_request(notice.as_ref(), &txn, &declined).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_changed(db, event_publisher, &relationship).await;
     Ok(View::new(declined, relationship.organization_id))
@@ -388,11 +393,11 @@ mod tests {
     use crate::goals;
     use crate::requests::Status;
     use crate::test_utils::coaching_session_request::pending;
-    use crate::test_utils::config::{pointing_at_tiptap_with, tiptap, COMPOSING};
+    use crate::test_utils::config::{composing, pointing_at_tiptap_with, tiptap, COMPOSING};
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, members,
-        organization, statements, user_with_email,
+        organization, statements, user_with_email, OUTBOX_WRITE,
     };
     use crate::test_utils::model::session_in;
     use crate::test_utils::proof::{coach_permit, coachee_permit, member};
@@ -473,10 +478,11 @@ mod tests {
         assert_locks_pair_then_request(&statements(db), "INSERT INTO");
     }
 
-    /// REQ-30: declining takes the pair lock before it locks the request row, in the
-    /// transaction that declines it, and once it commits tells the members, naming no session.
+    /// REQ-30: declining takes the pair lock before it locks the request row, writes the
+    /// requester's email after the decline, taking the outbox's conversation lock last before
+    /// COMMIT, and once it commits tells the members, naming no session.
     #[tokio::test]
-    async fn decline_locks_the_pair_before_the_request_and_tells_the_members() {
+    async fn decline_locks_the_pair_then_the_request_writes_the_email_last_and_tells_the_members() {
         let relationship = coaching_relationship();
         let request = pending(&relationship);
         let declined = Model {
@@ -485,7 +491,14 @@ mod tests {
             ..request.clone()
         };
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_exec_results([exec_ok()])
+            // the pair lock, the outbox's conversation lock and its write
+            .append_exec_results([exec_ok(), exec_ok(), exec_ok()])
+            .append_query_results([
+                [participant(relationship.coach_id)],
+                [participant(relationship.coachee_id)],
+            ])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[request.clone()], [declined]])
             .append_query_results([both_participants_are_members(&relationship)])
@@ -494,6 +507,7 @@ mod tests {
 
         decline(
             &db,
+            &composing(),
             &event_publisher,
             &coach_permit(relationship.clone()),
             request.id,
@@ -510,7 +524,19 @@ mod tests {
                 true
             )]
         );
-        assert_locks_pair_then_request(&statements(db), "UPDATE");
+        let sql = statements(db);
+        assert_in_order(
+            &sql,
+            &[
+                "BEGIN",
+                "SELECT pg_advisory_xact_lock",
+                request_lock(&sql),
+                &format!("UPDATE {REQUESTS}"),
+                "SELECT pg_advisory_xact_lock",
+                OUTBOX_WRITE,
+                "COMMIT",
+            ],
+        );
     }
 
     /// REQ-30: marking seen ends with its commit: it looks up nobody to tell.
@@ -652,7 +678,7 @@ mod tests {
                 request_lock(&sql),
                 r#"INSERT INTO "refactor_platform"."coaching_sessions""#,
                 &format!("UPDATE {REQUESTS}"),
-                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                OUTBOX_WRITE,
                 "COMMIT",
             ],
         );

@@ -567,8 +567,14 @@ pub(crate) fn both_seats_are_members() -> Condition {
         .add(seat_is_member(Seat::CoacheeId))
 }
 
+/// Whether both participants of the relationship in the query still hold a role in its
+/// organization, and that organization is not archived.
+pub(crate) fn both_members_and_not_archived() -> Condition {
+    both_seats_are_members().add(organization_archived().not())
+}
+
 /// Whether the organization of the relationship in the query is archived.
-pub(crate) fn organization_archived() -> SimpleExpr {
+fn organization_archived() -> SimpleExpr {
     coaching_relationships::Column::OrganizationId.in_subquery(
         organizations::Entity::find()
             .select_only()
