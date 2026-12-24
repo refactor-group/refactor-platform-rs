@@ -75,14 +75,26 @@ impl Scene {
         Ok(may_view(&self.db, caller_id, user_id).await?.is_some())
     }
 
+    /// CALLER's proof that they may view TARGET.
+    async fn viewer(&self) -> Result<Viewer, Error> {
+        Ok(may_view(&self.db, self.caller, self.target)
+            .await?
+            .expect("the caller may view the target"))
+    }
+
     /// TARGET's busy times as CALLER sees them, leaving out `except_session_id`.
     async fn busy(&self, except_session_id: Option<Id>) -> Result<Vec<Block>, Error> {
-        let viewer = may_view(&self.db, self.caller, self.target)
-            .await?
-            .expect("the caller may view the target");
-        Ok(find(&self.db, &viewer, window(), except_session_id)
-            .await?
-            .busy)
+        Ok(
+            find(&self.db, &self.viewer().await?, window(), except_session_id)
+                .await?
+                .busy,
+        )
+    }
+
+    /// Whether TARGET is busy for the hour from `slot_hour`, leaving out `except`.
+    async fn busy_at(&self, slot_hour: i64, except: Id) -> Result<bool, Error> {
+        let slot = hours(slot_hour)..hours(slot_hour + 1);
+        is_busy(&self.db, &self.viewer().await?, slot, Some(except)).await
     }
 }
 
@@ -262,23 +274,8 @@ async fn a_session_with_someone_else_is_not_left_out() -> Result<(), Error> {
 async fn only_a_shared_session_is_left_out_of_a_busy_slot() -> Result<(), Error> {
     within_time_limit(async {
         let s = scene().await;
-        let viewer = may_view(&s.db, s.caller, s.target)
-            .await?
-            .expect("the caller may view the target");
-        let busy = |slot_hour: i64, except: Id| {
-            let (db, viewer) = (&s.db, &viewer);
-            async move {
-                is_busy(
-                    db,
-                    viewer,
-                    hours(slot_hour)..hours(slot_hour + 1),
-                    Some(except),
-                )
-                .await
-            }
-        };
-        assert!(!busy(1, s.shared).await?);
-        assert!(busy(3, s.other).await?);
+        assert!(!s.busy_at(1, s.shared).await?);
+        assert!(s.busy_at(3, s.other).await?);
         Ok::<(), Error>(())
     })
     .await
