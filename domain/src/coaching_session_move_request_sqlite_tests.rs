@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use entity_api::coaching_session_move_request::{self, Model, Pending, MAX_NOTE_LEN};
-use entity_api::coaching_session_move_requests::{self, Status};
+use entity_api::coaching_session_move_requests;
 use entity_api::error::EntityApiErrorKind;
+use entity_api::requests::Status;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
@@ -18,7 +19,7 @@ use service::config::Config;
 use super::{accept, ask, decline, mark_seen, notify_coach, withdraw};
 use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
 use crate::coaching_relationship_kind::Seat;
-use crate::coaching_relationships::{MovePermit, SchedulingPermit};
+use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::with_permit;
 use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::{
@@ -533,7 +534,7 @@ async fn blank_notes_are_stored_as_null_and_others_as_sent() {
         let asked = ask(
             &s.db,
             &EventPublisher::new(),
-            &s.move_permit().await,
+            &s.ask_permit().await,
             &session,
             session.date + TimeDelta::hours(2),
             Some("   ".into()),
@@ -638,8 +639,8 @@ impl Scene {
     }
 
     /// The coachee's permit to ask.
-    async fn move_permit(&self) -> MovePermit {
-        MovePermit::verify(self.relationship().await, &self.user(self.coachee).await)
+    async fn ask_permit(&self) -> AskPermit {
+        AskPermit::verify(self.relationship().await, &self.user(self.coachee).await)
             .expect("the member coachee may ask")
     }
 
@@ -655,7 +656,7 @@ impl Scene {
         ask(
             &self.db,
             &EventPublisher::new(),
-            &self.move_permit().await,
+            &self.ask_permit().await,
             &session,
             session.date + later,
             None,
@@ -916,7 +917,7 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
                 ask(
                     &s.db,
                     &EventPublisher::new(),
-                    &s.move_permit().await,
+                    &s.ask_permit().await,
                     session,
                     start,
                     None,
@@ -942,7 +943,7 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
 async fn asking_when_the_coach_left_the_organization_is_refused() {
     within_time_limit(async {
         let s = upcoming().await;
-        let permit = s.move_permit().await;
+        let permit = s.ask_permit().await;
         remove_roles(&s.db, s.coach, s.organization_id).await;
 
         let err = ask(
@@ -971,10 +972,10 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
 async fn whoever_may_schedule_gets_no_permit_to_ask() {
     within_time_limit(async {
         let s = upcoming().await;
-        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coach).await).is_none());
+        assert!(AskPermit::verify(s.relationship().await, &s.user(s.coach).await).is_none());
 
         make_colleagues(&s.db, s.relationship_id).await;
-        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coachee).await).is_none());
+        assert!(AskPermit::verify(s.relationship().await, &s.user(s.coachee).await).is_none());
     })
     .await;
 }
@@ -983,7 +984,7 @@ async fn whoever_may_schedule_gets_no_permit_to_ask() {
 async fn a_permit_a_kind_switch_overtook_is_refused_under_the_lock() {
     within_time_limit(async {
         let s = upcoming().await;
-        let permit = s.move_permit().await;
+        let permit = s.ask_permit().await;
         make_colleagues(&s.db, s.relationship_id).await;
 
         let err = ask(

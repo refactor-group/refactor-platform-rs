@@ -4,7 +4,7 @@ use crate::extractors::coaching_session_access::{
 };
 use crate::extractors::{
     authenticated_user::AuthenticatedUser,
-    coaching_relationship_access::{authorize_scheduling, CoachingRelationshipQueryAccess},
+    coaching_relationship_access::{authorize_permit, CoachingRelationshipQueryAccess},
     compare_api_version::CompareApiVersion,
 };
 use crate::params::coaching_session::{
@@ -19,7 +19,8 @@ use axum::Json;
 use domain::audit_event::DatabaseRecorder;
 use domain::coaching_session_move_request as MoveRequestApi;
 use domain::{
-    coaching_session as CoachingSessionApi, coaching_session_move_requests, coaching_sessions, Id,
+    coaching_relationships::SchedulingPermit, coaching_session as CoachingSessionApi,
+    coaching_session_move_requests, coaching_sessions, Id,
 };
 use serde::Serialize;
 use service::config::ApiVersion;
@@ -207,8 +208,8 @@ pub async fn create(
 ) -> Result<Response, Error> {
     debug!("POST Create a new Coaching Session from: {params:?}");
 
-    let permit =
-        match authorize_scheduling(&app_state, &user, params.coaching_relationship_id).await {
+    let permit: SchedulingPermit =
+        match authorize_permit(&app_state, &user, params.coaching_relationship_id).await {
             Ok(permit) => permit,
             Err(rejection) => return Ok(rejection.into_response()),
         };

@@ -822,7 +822,7 @@ SELECT typowner::regrole FROM pg_type WHERE typname = 'coaching_relationship_kin
 A participant whose seat can't schedule a session, the coachee of a coaching relationship, asks
 the coach to move it to a new start; the coach accepts or declines. A session holds at most one
 pending request. Whoever may schedule moves the session directly instead, so the coach and both
-colleagues are refused the ask. The ask route issues a move permit
+colleagues are refused the ask. The ask route issues an ask permit
 (`web/src/extractors/coaching_session_access.rs`, `CoachingSessionMoveAccess`); accept and
 decline need the scheduling permit (`CoachingSessionSchedulingAccess`); withdraw and seen take
 participant access (`CoachingSessionAccess`) and the domain admits only the requester. Every
@@ -864,10 +864,10 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 | ID | Action | Caller | Expected | Enforced at | Notes |
 |---|---|---|---|---|---|
 | MOVE-01 | POST /coaching_sessions/S1/move_requests `{requested_start: START, note}` | COACHEE | 200 (201); `data` has exactly the eight fields above, `answer_note` null; `status` `pending`, `requester_id` COACHEE_ID, `requested_start` START | `CoachingSessionMoveAccess`; `domain::coaching_session_move_request::ask` | |
-| MOVE-02 | MOVE-01's request | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `CoachingSessionMoveAccess` (`MovePermit::verify`) | The coach moves the session with PUT /coaching_sessions/S1 |
-| MOVE-03 | MOVE-01's request with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `MovePermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
+| MOVE-02 | MOVE-01's request | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `CoachingSessionMoveAccess` (`AskPermit::verify`) | The coach moves the session with PUT /coaching_sessions/S1 |
+| MOVE-03 | MOVE-01's request with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `AskPermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
 | MOVE-04 | MOVE-01, then the same with START one day later | COACHEE | 200 (201) each, two ids; psql: the first `withdrawn`, the second `pending`; GET /coaching_sessions/S1 shows the second | `domain::coaching_session_move_request::ask` | Asking again replaces the pending request |
-| MOVE-05 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then MOVE-01 | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no new row | `domain::coaching_session_move_request::ask` (`ensure_outside_notice`) | S1 is three days out. Set the notice back to 24 afterwards; 0 allows asking until the start |
+| MOVE-05 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then MOVE-01 | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no new row | `domain::coaching_session_move_request::ask` (`requested_time::ensure_outside_notice`) | S1 is three days out. Set the notice back to 24 afterwards; 0 allows asking until the start |
 | MOVE-06 | MOVE-01 with START in the past; with S1's own `date`; with a 501-character `note` | COACHEE | 422 each: `details.reason` `requested_start_in_past`; `requested_start_unchanged`; `error` `validation_error` with no reason | `domain::coaching_session_move_request::ask`; `entity_api::coaching_session_move_request::create` | |
 | MOVE-07 | POST /coaching_sessions/S1/move_requests/MR1/withdraw after MOVE-01; then again | COACH; COACHEE; COACHEE | 403; 200 `status` `withdrawn`; 409 `details.reason` `move_request_not_pending`, `details.status` `withdrawn` | `CoachingSessionAccess`; `domain::coaching_session_move_request::withdraw` | Withdrawing is allowed inside the notice period |
 | MOVE-08 | POST /coaching_sessions/S1/move_requests/MR1/accept after MOVE-01 | COACHEE; COACH | 403; 200 `status` `accepted`; GET /coaching_sessions/S1 `date` = START, `move_request` null for COACH; after the settle period both receive the reschedule email (MAIL-02) | `CoachingSessionSchedulingAccess`; `domain::coaching_session_move_request::accept` | The move is recorded as the coach's own (SCHED-04) |

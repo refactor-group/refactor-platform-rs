@@ -1992,6 +1992,7 @@ mod nearest_tests;
 mod tests {
     use super::*;
     use entity::meeting_provider::Provider;
+    use entity::requests::Status;
     use entity::Id;
     use sea_orm::sea_query::{Alias, PostgresQueryBuilder};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement, Transaction, Value};
@@ -3051,7 +3052,7 @@ mod tests {
                 requested_start: sessions[0].date + chrono::TimeDelta::hours(2),
                 session_start_at_request: sessions[0].date,
                 note: None,
-                status: coaching_session_move_requests::Status::Pending,
+                status: Status::Pending,
                 answered_by_user_id: None,
                 answered_at: None,
                 answer_note: None,

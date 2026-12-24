@@ -4,8 +4,8 @@
 use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
 
 use super::*;
-use crate::coaching_session_move_requests::Status;
 use crate::error::EntityErrorKind;
+use crate::requests::Status;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::{make_colleagues, request_move, seed_session_starting_in};
 use crate::test_utils::sqlite::read_back::{

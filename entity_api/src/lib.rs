@@ -10,7 +10,7 @@ pub use entity::{
     coaching_session_pending_reschedules, coaching_session_suggested_actions_emails,
     coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
     cost_metric, cost_unit, duration, goals, jwts, magic_link_tokens, meeting_provider,
-    oauth_connections, organizations, password_reset_attempts, pipeline_provider, status,
+    oauth_connections, organizations, password_reset_attempts, pipeline_provider, requests, status,
     token_purpose, topic_status, transcript_analysis_effects, transcript_suggestion_target,
     user_invite_status, user_lookup_attempts, user_role_changes, user_roles, users, users::Role,
     working_hours, Id,
@@ -54,6 +54,7 @@ pub mod organization;
 pub mod password_reset_attempt;
 pub mod platform_cost_metrics;
 pub mod query;
+mod request;
 pub mod search;
 #[cfg(all(test, feature = "mock"))]
 mod test_sql;

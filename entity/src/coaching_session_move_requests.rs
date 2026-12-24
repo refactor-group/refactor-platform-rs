@@ -2,72 +2,16 @@
 //! One row per request to move a session to a new start time.
 
 use std::fmt;
-use std::ops::Deref;
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::requests::{self, Request, Status};
 use crate::{redacted, Id};
 
-/// Where a move request stands: `pending`, waiting for the coach to answer; `accepted`, the
-/// session was moved to the requested start; `declined`, the coach kept the session where it
-/// was; `withdrawn`, the requester took it back or replaced it with a newer request; `lapsed`,
-/// it no longer applies because the session was moved elsewhere or its relationship changed
-/// kind, so nobody answered it.
-#[derive(
-    Debug, Clone, Copy, Eq, PartialEq, EnumIter, Deserialize, Serialize, DeriveActiveEnum, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-#[sea_orm(rs_type = "String", db_type = "Text")]
-#[schema(as = entity::coaching_session_move_requests::Status)]
-pub enum Status {
-    /// Waiting for an answer.
-    #[sea_orm(string_value = "pending")]
-    Pending,
-    /// The session was moved to the requested start.
-    #[sea_orm(string_value = "accepted")]
-    Accepted,
-    /// The session stays where it was.
-    #[sea_orm(string_value = "declined")]
-    Declined,
-    /// The requester took the request back.
-    #[sea_orm(string_value = "withdrawn")]
-    Withdrawn,
-    /// The request no longer applies, so nobody answered it. Its requester is told only when the
-    /// coach moved a session that hadn't started; see [`Model::tells_requester`].
-    #[sea_orm(string_value = "lapsed")]
-    Lapsed,
-}
-
-impl Status {
-    /// The endings a requester may be told of until they mark them seen; see
-    /// [`Model::tells_requester`].
-    pub const TOLD_TO_REQUESTER: [Self; 3] = [Self::Accepted, Self::Declined, Self::Lapsed];
-}
-
-/// A request that was pending when read. Only [`Pending::verify`] makes one; the writes that
-/// end a request take one by value, so each check ends at most one request.
-#[derive(Debug)]
-pub struct Pending(Model);
-
-impl Pending {
-    /// `request` as pending, or the status it ended with.
-    pub fn verify(request: Model) -> Result<Self, Status> {
-        match request.status {
-            Status::Pending => Ok(Self(request)),
-            ended => Err(ended),
-        }
-    }
-}
-
-impl Deref for Pending {
-    type Target = Model;
-
-    fn deref(&self) -> &Model {
-        &self.0
-    }
-}
+/// A move request that was pending when read.
+pub type Pending = requests::Pending<Model>;
 
 #[sea_orm::model]
 #[derive(Clone, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, ToSchema)]
@@ -90,7 +34,11 @@ pub struct Model {
     pub session_start_at_request: DateTime,
     /// What the requester wrote, at most 500 characters; null when none or blank.
     pub note: Option<String>,
-    /// One of `pending`, `accepted`, `declined`, `withdrawn` or `lapsed`.
+    /// One of `pending`, waiting for the coach to answer; `accepted`, the session was moved to
+    /// the requested start; `declined`, the coach kept the session where it was; `withdrawn`,
+    /// the requester took it back or replaced it with a newer request; or `lapsed`, it no longer
+    /// applies because the session was moved elsewhere or its relationship changed kind. A
+    /// lapse is told to the requester only when the coach moved a session that hadn't started.
     pub status: Status,
     #[serde(skip_serializing)]
     pub answered_by_user_id: Option<Id>,
@@ -179,7 +127,7 @@ impl Model {
     /// Whether the start this request asks for has passed by `now`, naive UTC like
     /// `requested_start`.
     pub fn requested_time_passed(&self, now: DateTime) -> bool {
-        self.requested_start <= now
+        requests::time_passed(self.requested_start, now)
     }
 
     /// Whether the requester should still be told how this request on `session` ended, until
@@ -196,6 +144,16 @@ impl Model {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+
+impl Request for Model {
+    fn id(&self) -> Id {
+        self.id
+    }
+
+    fn status(&self) -> Status {
+        self.status
+    }
+}
 
 #[cfg(test)]
 mod tests {

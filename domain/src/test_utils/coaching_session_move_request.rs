@@ -2,7 +2,8 @@
 
 use chrono::{NaiveDateTime, Utc};
 
-use crate::coaching_session_move_requests::{Model, Status};
+use crate::coaching_session_move_requests::Model;
+use crate::requests::Status;
 use crate::{coaching_sessions, Id};
 
 /// A pending request by `requester_id` to move `session` to `requested_start`, with no notes.

@@ -279,12 +279,12 @@ impl PermitRule for Schedule {
     }
 }
 
-/// The user's seat doesn't let them schedule, so they ask to move a session instead: whoever
-/// may schedule moves it themselves.
+/// The user's seat doesn't let them schedule, so they ask instead: whoever may schedule acts on
+/// the request.
 #[derive(Debug, Clone)]
-pub struct AskToMove;
+pub struct Ask;
 
-impl PermitRule for AskToMove {
+impl PermitRule for Ask {
     fn allows(relationship: &Model, user_id: Id) -> bool {
         !relationship.can_schedule_sessions(user_id)
     }
@@ -293,8 +293,8 @@ impl PermitRule for AskToMove {
 /// Permission to create, edit, reschedule, cancel and re-invite one relationship's sessions.
 pub type SchedulingPermit = Permit<Schedule>;
 
-/// Permission to ask that one relationship's sessions move to a new start.
-pub type MovePermit = Permit<AskToMove>;
+/// Permission to ask whoever may schedule one relationship's sessions to act on them.
+pub type AskPermit = Permit<Ask>;
 
 /// What one caller may do in a relationship, answered by the functions that enforce each rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]

@@ -16,9 +16,11 @@ use sea_orm::{
 use crate::coaching_relationship::seat_is_member;
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_session::not_started;
-use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation, Status};
+use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation};
 use crate::coaching_session_pending_reschedule::is_unannounced;
-use crate::error::{check_text_length, only_updated, Error};
+use crate::error::{only_updated, Error};
+use crate::request::{answered, checked_note, end_each, update_pending, write, Table};
+use crate::requests::Status;
 use crate::{coaching_sessions, lease, Id};
 
 pub use crate::coaching_session_move_requests::{Model, Pending};
@@ -40,7 +42,7 @@ pub async fn create(
     requested_start: NaiveDateTime,
     note: Option<String>,
 ) -> Result<Model, Error> {
-    let note = checked_note(note)?;
+    let note = checked_note(note, MAX_NOTE_LEN)?;
     let now = Utc::now();
     Ok(ActiveModel {
         id: Set(Id::new_v4()),
@@ -106,7 +108,7 @@ pub async fn find_pending_for_update(
 ///
 /// `RecordNotFound` when the request no longer exists or is no longer pending.
 pub async fn withdraw(db: &impl ConnectionTrait, request: Pending) -> Result<Model, Error> {
-    write(
+    write::<Entity>(
         db,
         request,
         ActiveModel {
@@ -124,7 +126,12 @@ pub async fn accept_all(
     requests: Vec<Pending>,
     answered_by: Option<Id>,
 ) -> Result<Vec<Model>, Error> {
-    end_each(db, requests, answered(Status::Accepted, answered_by)).await
+    end_each::<Entity>(
+        db,
+        requests,
+        answered::<Entity>(Status::Accepted, answered_by),
+    )
+    .await
 }
 
 /// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
@@ -140,74 +147,12 @@ pub async fn decline(
     answered_by: Id,
     note: Option<String>,
 ) -> Result<Model, Error> {
-    let answer_note = checked_note(note)?;
+    let answer_note = checked_note(note, MAX_NOTE_LEN)?;
     let changes = ActiveModel {
         answer_note: Set(answer_note),
-        ..answered(Status::Declined, Some(answered_by))
+        ..answered::<Entity>(Status::Declined, Some(answered_by))
     };
-    write(db, request, changes).await
-}
-
-/// The changes that answer a request with `status` by `answered_by`, now.
-fn answered(status: Status, answered_by: Option<Id>) -> ActiveModel {
-    ActiveModel {
-        status: Set(status),
-        answered_by_user_id: Set(answered_by),
-        answered_at: Set(Some(Utc::now().into())),
-        ..Default::default()
-    }
-}
-
-/// Writes `changes` to `request` and returns the row.
-///
-/// # Errors
-///
-/// `RecordNotFound` when the request no longer exists or is no longer pending.
-async fn write(
-    db: &impl ConnectionTrait,
-    request: Pending,
-    changes: ActiveModel,
-) -> Result<Model, Error> {
-    end_each(db, vec![request], changes)
-        .await
-        .and_then(only_updated)
-}
-
-/// Writes `changes` to each of `requests` still pending, in one write, and returns the rows it
-/// changed.
-async fn end_each(
-    db: &impl ConnectionTrait,
-    requests: Vec<Pending>,
-    changes: ActiveModel,
-) -> Result<Vec<Model>, Error> {
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    update_pending(
-        db,
-        Column::Id.is_in(requests.iter().map(|request| request.id)),
-        changes,
-    )
-    .await
-}
-
-/// Writes `changes` to the requests `which` selects that are still pending, in one write,
-/// stamping `updated_at`, and returns the rows it changed. Every write to a pending request
-/// goes through here, so none changes a request that has already ended.
-async fn update_pending(
-    db: &impl ConnectionTrait,
-    which: SimpleExpr,
-    changes: ActiveModel,
-) -> Result<Vec<Model>, Error> {
-    Ok(Entity::update_many()
-        .set(ActiveModel {
-            updated_at: Set(Utc::now().into()),
-            ..changes
-        })
-        .filter(Column::Status.eq(Status::Pending))
-        .filter(which)
-        .exec_with_returning(db)
-        .await?)
+    write::<Entity>(db, request, changes).await
 }
 
 /// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
@@ -284,7 +229,7 @@ fn requested_time_ahead(now: NaiveDateTime) -> SimpleExpr {
 /// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
 /// already recorded.
 pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-    update_pending(
+    update_pending::<Entity>(
         db,
         Column::Id.eq(id).and(Column::CoachNotifiedAt.is_null()),
         ActiveModel {
@@ -295,19 +240,6 @@ pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<()
     .await
     .and_then(only_updated)
     .map(drop)
-}
-
-/// `note` as stored: null when blank, otherwise as sent.
-///
-/// # Errors
-///
-/// `TextTooLong` on `note` when it is over `MAX_NOTE_LEN` characters.
-fn checked_note(note: Option<String>) -> Result<Option<String>, Error> {
-    let Some(note) = note.filter(|note| !note.trim().is_empty()) else {
-        return Ok(None);
-    };
-    check_text_length("note", &note, MAX_NOTE_LEN)?;
-    Ok(Some(note))
 }
 
 /// Whether a lapse is told to its requester.
@@ -325,7 +257,7 @@ pub async fn lapse(
     requests: Vec<Pending>,
     lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
-    end_each(db, requests, lapsed(lapse)).await
+    end_each::<Entity>(db, requests, lapsed(lapse)).await
 }
 
 /// Silently lapses the pending requests on every session of `coaching_relationship_id` and
@@ -339,7 +271,7 @@ pub async fn lapse_pending_for_relationship(
         .from(coaching_sessions::Entity.table_ref())
         .and_where(coaching_sessions::Column::CoachingRelationshipId.eq(coaching_relationship_id))
         .to_owned();
-    update_pending(
+    update_pending::<Entity>(
         db,
         Column::CoachingSessionId.in_subquery(sessions),
         lapsed(Lapse::Silent),
@@ -428,4 +360,26 @@ pub async fn find_shown_to<'a>(
         .chain(answerable)
         .map(|request| (request.coaching_session_id, request))
         .collect())
+}
+
+impl Table for Entity {
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn status_column() -> Column {
+        Column::Status
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
+
+    fn answered_by_column() -> Column {
+        Column::AnsweredByUserId
+    }
+
+    fn answered_at_column() -> Column {
+        Column::AnsweredAt
+    }
 }

@@ -18,7 +18,7 @@ pub use entity_api::{
     coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
     coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
     magic_link_tokens, meeting_provider, oauth_connections, organizations, password_reset_attempts,
-    pipeline_provider, query::QuerySort, status, token_purpose, topic_status,
+    pipeline_provider, query::QuerySort, requests, status, token_purpose, topic_status,
     transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
     user_role_changes, user_roles, users, working_hours, Id,
 };
@@ -55,6 +55,7 @@ pub mod oauth_token_storage;
 pub mod organization;
 pub mod password_policy;
 pub mod password_reset;
+pub(crate) mod requested_time;
 pub mod search;
 pub(crate) mod text;
 pub mod tiptap_metrics;
