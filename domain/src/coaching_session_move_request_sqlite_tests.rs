@@ -31,8 +31,9 @@ use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::sqlite::fixture::{
-    change_move_request, make_colleagues, record_move, remove_roles, request_move,
-    seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
+    change_move_request, make_colleagues, member_relationship, record_move, remove_roles,
+    request_move, seed_content_free_session, seed_relationship, seed_session_starting_in,
+    set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -598,10 +599,7 @@ async fn scene(starts_in: TimeDelta) -> Scene {
     let db = indexed_database().await;
     let organization_id = seed_organization(&db).await;
     let (coach, coachee) = (seed_user(&db).await, seed_user(&db).await);
-    for user_id in [coach, coachee] {
-        seed_membership(&db, user_id, organization_id).await;
-    }
-    let relationship_id = seed_relationship(&db, organization_id, coach, coachee).await;
+    let relationship_id = member_relationship(&db, organization_id, coach, coachee).await;
     let session_id = seed_session_starting_in(&db, relationship_id, starts_in).await;
     Scene {
         db,

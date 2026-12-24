@@ -357,16 +357,23 @@ async fn find_between(
     a: Id,
     b: Id,
 ) -> Result<Vec<Model>, Error> {
-    let directed = |coach_id: Id, coachee_id: Id| {
-        Condition::all()
-            .add(coaching_relationships::Column::CoachId.eq(coach_id))
-            .add(coaching_relationships::Column::CoacheeId.eq(coachee_id))
-    };
     Ok(Entity::find()
         .filter(coaching_relationships::Column::OrganizationId.eq(organization_id))
-        .filter(Condition::any().add(directed(a, b)).add(directed(b, a)))
+        .filter(between(a, b))
         .all(db)
         .await?)
+}
+
+/// Relationships where `a` coaches `b` or `b` coaches `a`.
+pub(crate) fn between(a: Id, b: Id) -> Condition {
+    Condition::any().add(directed(a, b)).add(directed(b, a))
+}
+
+/// Relationships where `coach_id` coaches `coachee_id`.
+fn directed(coach_id: Id, coachee_id: Id) -> Condition {
+    Condition::all()
+        .add(coaching_relationships::Column::CoachId.eq(coach_id))
+        .add(coaching_relationships::Column::CoacheeId.eq(coachee_id))
 }
 
 /// The relationship's participants who are still members of its organization.
@@ -548,6 +555,14 @@ pub(crate) fn seat_is_member(seat: Seat) -> SimpleExpr {
         Expr::col(seat.column().as_column_ref()),
         Expr::col(coaching_relationships::Column::OrganizationId.as_column_ref()),
     )
+}
+
+/// Whether both participants of the relationship in the query still hold a role in its
+/// organization.
+pub(crate) fn both_seats_are_members() -> Condition {
+    Condition::all()
+        .add(seat_is_member(Seat::CoachId))
+        .add(seat_is_member(Seat::CoacheeId))
 }
 
 /// Joins a relationship select to its coach and coachee and selects their names and emails.
@@ -790,10 +805,15 @@ pub fn accessible_to(viewer: &Visibility) -> Condition {
 /// Relationships where `coach` coaches `coachee_id` and is still a member of the
 /// relationship's organization, unless `coach` is a SuperAdmin.
 pub fn coached_by(coach: &Visibility, coachee_id: Id) -> Condition {
+    directed(coach.user_id, coachee_id).add_option(in_member_organization(coach))
+}
+
+/// Relationships `a` and `b` share, in either seat and of either kind, while both are still
+/// members of its organization.
+pub fn members_between(a: Id, b: Id) -> Condition {
     Condition::all()
-        .add(coaching_relationships::Column::CoachId.eq(coach.user_id))
-        .add(coaching_relationships::Column::CoacheeId.eq(coachee_id))
-        .add_option(in_member_organization(coach))
+        .add(between(a, b))
+        .add(both_seats_are_members())
 }
 
 /// The org half of [`accessible_to`]; `None` for a SuperAdmin, who skips it.
@@ -814,6 +834,21 @@ pub async fn is_coach_of(
 ) -> Result<bool, Error> {
     let relationship = coaching_relationships::Entity::find()
         .filter(coached_by(coach, potential_coachee_id))
+        .one(db)
+        .await?;
+
+    Ok(relationship.is_some())
+}
+
+/// Whether `a` and `b` share a relationship while both are still members of its
+/// organization (see [`members_between`]).
+pub async fn exists_between_members(
+    db: &impl ConnectionTrait,
+    a: Id,
+    b: Id,
+) -> Result<bool, Error> {
+    let relationship = coaching_relationships::Entity::find()
+        .filter(members_between(a, b))
         .one(db)
         .await?;
 

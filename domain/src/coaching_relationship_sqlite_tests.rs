@@ -1,23 +1,28 @@
 //! Exercises the production ON CONFLICT DO NOTHING insert behind creating a coaching
 //! relationship against a real SQL engine, so a conflict's outcome is what SeaORM reports,
-//! the kind that creating one stores, and the organization membership rule of `is_coach_of` and a user's own relationship list.
+//! the kind that creating one stores, and the organization membership rule of `is_coach_of`, `exists_between_members` and a user's own
+//! relationship list.
 
 use std::collections::BTreeSet;
 
 use chrono::Utc;
 use entity::coaching_relationship_kind::Kind;
 use entity::coaching_relationships::{ActiveModel, Entity, Visibility};
+use entity::roles::Role;
 use entity::Id;
-use entity_api::coaching_relationship::{create, insert_unless_exists, Draft};
+use entity_api::coaching_relationship::{
+    create, exists_between_members, insert_unless_exists, Draft,
+};
 use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, Set};
 
 use super::{find_by_user_id_with_user_names, is_coach_of};
 
+use crate::test_utils::sqlite::fixture::{make_colleagues, remove_roles, seed_relationship};
 use crate::test_utils::sqlite::read_back::relationships_between;
 use crate::test_utils::sqlite::{
-    self, seed_lapsed_membership, seed_membership, seed_organization, seed_user, seed_user_as,
-    within_time_limit,
+    self, member_of, seed_lapsed_membership, seed_membership, seed_organization, seed_role,
+    seed_user, seed_user_as, within_time_limit,
 };
 
 /// The synced schema plus the relationships table's production unique index.
@@ -325,16 +330,6 @@ async fn coaching() -> Coaching {
     }
 }
 
-/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
-fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
-    Visibility {
-        user_id,
-        is_super_admin: false,
-        admin_org_ids: vec![],
-        member_org_ids: organization_ids.to_vec(),
-    }
-}
-
 #[tokio::test]
 async fn a_coach_in_the_relationships_org_is_its_coach() {
     within_time_limit(async {
@@ -423,6 +418,97 @@ async fn a_super_admin_or_a_member_of_both_orgs_sees_every_own_relationship() {
                 "{viewer:?}"
             );
         }
+    })
+    .await
+}
+
+/// [`coaching()`] with COACH, COACHEE and MENTEE each holding a role in O1.
+async fn members() -> Coaching {
+    let c = coaching().await;
+    for user_id in [c.coach, c.coachee, c.mentee] {
+        seed_membership(&c.db, user_id, c.o1).await;
+    }
+    c
+}
+
+/// Whether `a` and `b` share a relationship as members.
+async fn related(db: &DatabaseConnection, a: Id, b: Id) -> bool {
+    exists_between_members(db, a, b)
+        .await
+        .expect("the query runs")
+}
+
+#[tokio::test]
+async fn a_coach_and_their_coachee_are_related_either_way() {
+    within_time_limit(async {
+        let c = members().await;
+        assert!(related(&c.db, c.coach, c.coachee).await);
+        assert!(related(&c.db, c.coachee, c.coach).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn colleagues_are_related_either_way() {
+    within_time_limit(async {
+        let c = members().await;
+        let colleague = seed_user(&c.db).await;
+        seed_membership(&c.db, colleague, c.o1).await;
+        let relationship = seed_relationship(&c.db, c.o1, c.mentee, colleague).await;
+        make_colleagues(&c.db, relationship).await;
+
+        assert!(related(&c.db, c.mentee, colleague).await);
+        assert!(related(&c.db, colleague, c.mentee).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_removed_other_person_is_not_related() {
+    within_time_limit(async {
+        let c = members().await;
+        remove_roles(&c.db, c.coachee, c.o1).await;
+        assert!(!related(&c.db, c.coach, c.coachee).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_removed_caller_is_not_related() {
+    within_time_limit(async {
+        let c = members().await;
+        remove_roles(&c.db, c.coach, c.o1).await;
+        assert!(!related(&c.db, c.coach, c.coachee).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn users_with_no_relationship_are_not_related() {
+    within_time_limit(async {
+        let c = members().await;
+        assert!(!related(&c.db, c.coach, c.mentee).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_user_is_not_related_to_themselves() {
+    within_time_limit(async {
+        let c = members().await;
+        assert!(!related(&c.db, c.coach, c.coach).await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_super_admin_with_no_relationship_is_not_related() {
+    within_time_limit(async {
+        let c = members().await;
+        let admin = seed_user(&c.db).await;
+        seed_role(&c.db, admin, Role::SuperAdmin, None).await;
+        seed_membership(&c.db, admin, c.o1).await;
+        assert!(!related(&c.db, admin, c.coachee).await);
     })
     .await
 }

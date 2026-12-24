@@ -9,6 +9,7 @@ the module it covers: mock tests in `<module>_tests.rs`, SQLite tests in
 
 | Module | Provides | For |
 |---|---|---|
+| `params` | `query` (a query string deserialized as axum's `Query` would), `refusal_name` (a structured 400's `error`) and `refusal_message` (the message of one `Refusal`'s 400) | tests of `params` types and their `compile` |
 | `sqlite` | `TestApp` (the production route table on in-memory SQLite, seeded with `domain`'s `seed_fixture`, signed in per `Caller`, with local Tiptap, Resend, AssemblyAI, object store and recording bot stand-ins), `Reply`, `Listener`, `BotRequest`, `NON_PARTICIPANTS`, the id helpers (`ids`, `ids_in`, `ids_by_key`, `field_ids`, `created_id`), `start_in` (a start some days out), `seed_activity` (activity written straight to the table), `cancelled_session` (a content-free R1 session its coach cancelled), `time` (a nullable timestamp field), `field_names` (a JSON object's keys), `seed_super_coaching` and the assertions more than one test file uses (such as `assert_signed_out_refused` and `assert_unknown_api_version_refused`) | route tests in `*_sqlite_tests.rs` |
 
 ## Which kind of test

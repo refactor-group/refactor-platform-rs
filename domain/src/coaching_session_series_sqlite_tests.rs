@@ -20,11 +20,12 @@ use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, move_series_into_the_past, record_move, remove_roles, set_timezone,
+    make_colleagues, member_relationship, move_series_into_the_past, record_move, remove_roles,
+    set_timezone,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
-    seed_membership, seed_organization, seed_topic, seed_user, within_time_limit,
+    seed_organization, seed_topic, seed_user, within_time_limit,
 };
 
 fn monday() -> NaiveDateTime {
@@ -443,25 +444,10 @@ async fn scheduling_relationship(db: &DatabaseConnection) -> (Id, Id) {
     mirror_migration_defaults(db).await;
     let (coach_id, coachee_id) = (seed_user(db).await, seed_user(db).await);
     let organization_id = seed_organization(db).await;
-    for user_id in [coach_id, coachee_id] {
-        seed_membership(db, user_id, organization_id).await;
-    }
-    let now = Utc::now();
-    let relationship_id = Id::new_v4();
-    coaching_relationships::ActiveModel {
-        id: Set(relationship_id),
-        organization_id: Set(organization_id),
-        coach_id: Set(coach_id),
-        coachee_id: Set(coachee_id),
-        kind: Set(crate::coaching_relationship_kind::Kind::Coaching),
-        slug: Set(format!("relationship-{relationship_id}")),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the relationship is seeded");
-    (relationship_id, coach_id)
+    (
+        member_relationship(db, organization_id, coach_id, coachee_id).await,
+        coach_id,
+    )
 }
 
 fn weekly(count: u32) -> Recurrence {
