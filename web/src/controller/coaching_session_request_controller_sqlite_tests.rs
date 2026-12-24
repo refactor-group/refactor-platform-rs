@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
+use chrono::TimeDelta;
 use domain::requests::Status;
+use domain::test_utils::sqlite::fixture::seed_session_starting_in;
 use domain::test_utils::sqlite::read_back::{
     relationship_series, relationship_sessions, session_request,
 };
@@ -431,6 +433,14 @@ async fn each_refusal_reaches_the_wire_with_its_reason() {
             (StatusCode::CONFLICT, "session_request_not_pending".into())
         );
         assert_eq!(reply.body["details"]["status"], "withdrawn");
+
+        seed_session_starting_in(app.db(), app.fixture.r1, TimeDelta::days(8)).await;
+        let busy = ask_body(&app, 8);
+        let reply = ask(&mut app, Caller::Coachee, busy).await;
+        assert_eq!(
+            refusal(reply.status, &reply.body),
+            (StatusCode::CONFLICT, "coach_busy".into())
+        );
 
         let coach = app.fixture.user(Caller::Coach);
         let notice = json!({ "reschedule_notice_hours": 720 });

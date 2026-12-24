@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, DurationRound, NaiveDateTime, TimeDelta, Utc};
+use entity::roles::Role;
 use entity_api::coaching_session_request::{self, Model, Pending, View};
 use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
@@ -21,15 +22,15 @@ use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
 use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    archive_organization, make_colleagues, member_relationship, permit, remove_roles,
-    seed_content_free_session,
+    archive_organization, make_colleagues, member_relationship, on_the_minute, permit,
+    remove_roles, seed_content_free_session, seed_session,
 };
 use crate::test_utils::sqlite::read_back::{
     relationship_series, relationship_sessions, session_request, take_outbox_addressees,
 };
 use crate::test_utils::sqlite::{
-    a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason,
-    seed_organization, seed_user, within_time_limit,
+    a_month_ahead, assert_coach_busy, member_of, minute, mirrored_database, refusal,
+    refusal_reason, seed_organization, seed_role, seed_user, within_time_limit,
 };
 use crate::{coaching_sessions, users, Id};
 
@@ -1524,6 +1525,142 @@ async fn a_request_one_create_settled_refuses_the_next_and_nothing_more_is_writt
             (409, "session_request_not_pending".into(), "accepted".into())
         );
         assert_eq!(p.sessions(&db).await, sessions);
+    })
+    .await
+}
+
+/// [`a_month_ahead`] on the minute, as a session the coach holds starts.
+fn a_month_ahead_on_the_minute() -> NaiveDateTime {
+    on_the_minute(a_month_ahead().and_utc())
+}
+
+/// REQ-31
+#[tokio::test]
+async fn asking_for_a_time_the_coach_has_a_session_is_refused_and_keeps_the_pending_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                default_coaching_session_duration_minutes: Set(90),
+                ..Default::default()
+            },
+        )
+        .await;
+        let kept = p.ask(&db).await.expect("the first ask succeeds");
+        let at = a_month_ahead_on_the_minute();
+        seed_session(&db, p.relationship_id, None, at).await;
+
+        assert_coach_busy(
+            p.ask_with(&db, at + TimeDelta::minutes(30), None, None)
+                .await,
+        );
+        assert_coach_busy(
+            p.ask_with(&db, at - TimeDelta::minutes(80), None, None)
+                .await,
+        );
+        assert_eq!(
+            statuses(&db).await,
+            vec![(kept.id, Status::Pending)],
+            "a refused ask replaces nothing"
+        );
+
+        for touching in [at - TimeDelta::minutes(90), at + TimeDelta::minutes(60)] {
+            p.ask_with(&db, touching, None, None)
+                .await
+                .expect("a slot touching the session is asked for");
+        }
+    })
+    .await
+}
+
+/// REQ-31
+#[tokio::test]
+async fn the_notice_is_checked_before_the_coachs_sessions_and_a_far_session_still_refuses() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                reschedule_notice_hours: Set(48),
+                ..Default::default()
+            },
+        )
+        .await;
+        let soon = on_the_minute(Utc::now() + TimeDelta::hours(47));
+        let far = on_the_minute(Utc::now() + TimeDelta::days(120));
+        for at in [soon, far] {
+            seed_session(&db, p.relationship_id, None, at).await;
+        }
+
+        assert_eq!(
+            refusal_reason(refused(p.ask_with(&db, soon, None, None).await)),
+            (409, "inside_notice_period".to_string())
+        );
+        assert_coach_busy(p.ask_with(&db, far, None, None).await);
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+/// REQ-32
+#[tokio::test]
+async fn a_session_in_another_of_the_coachs_organizations_refuses_until_the_coach_leaves_it() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let elsewhere = seed_organization(&db).await;
+        let other = member_relationship(&db, elsewhere, p.coach, seed_user(&db).await).await;
+        let at = a_month_ahead_on_the_minute();
+        seed_session(&db, other, None, at).await;
+
+        assert_coach_busy(p.ask_with(&db, at, None, None).await);
+
+        remove_roles(&db, p.coach, elsewhere).await;
+        p.ask_with(&db, at, None, None)
+            .await
+            .expect("a session in an organization the coach left is not counted");
+    })
+    .await
+}
+
+/// REQ-32
+#[tokio::test]
+async fn a_global_super_admin_coachs_session_in_an_organization_they_left_still_refuses() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        seed_role(&db, p.coach, Role::SuperAdmin, None).await;
+        let elsewhere = seed_organization(&db).await;
+        let other = member_relationship(&db, elsewhere, p.coach, seed_user(&db).await).await;
+        remove_roles(&db, p.coach, elsewhere).await;
+        let at = a_month_ahead_on_the_minute();
+        seed_session(&db, other, None, at).await;
+
+        assert_coach_busy(p.ask_with(&db, at, None, None).await);
+    })
+    .await
+}
+
+/// REQ-33
+#[tokio::test]
+async fn accepting_a_request_the_coachs_calendar_now_clashes_with_still_schedules_it() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let at = a_month_ahead_on_the_minute();
+        let request = p
+            .ask_with(&db, at, None, None)
+            .await
+            .expect("the ask succeeds");
+        seed_session(&db, p.relationship_id, None, at).await;
+
+        let accepted = p.accept(&db, request.id).await.expect("the coach accepts");
+
+        assert_eq!(accepted.status, Status::Accepted);
+        assert_eq!(p.sessions(&db).await.len(), 2);
     })
     .await
 }

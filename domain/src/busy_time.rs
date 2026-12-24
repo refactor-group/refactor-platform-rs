@@ -49,7 +49,7 @@ impl fmt::Display for WindowError {
 
 impl std::error::Error for WindowError {}
 
-/// A span of naive UTC time to report busy times in, clamped to start no earlier than now.
+/// A span of naive UTC time to find busy times in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     from: NaiveDateTime,
@@ -73,6 +73,14 @@ impl Window {
             span if span <= TimeDelta::zero() => Err(WindowError::Empty),
             span if span > MAX_SPAN => Err(WindowError::TooLong),
             _ => Ok(window),
+        }
+    }
+
+    /// Exactly `slot`, unclamped.
+    fn over(slot: Range<NaiveDateTime>) -> Self {
+        Self {
+            from: slot.start,
+            to: slot.end,
         }
     }
 
@@ -151,6 +159,36 @@ pub async fn find(
     window: Window,
     except_session_id: Option<Id>,
 ) -> Result<Report, Error> {
+    let (sessions, excluded) = viewed_sessions(db, viewer, window, except_session_id).await?;
+    Ok(Report {
+        from: window.from,
+        to: window.to,
+        busy: blocks(&sessions, &window, excluded),
+    })
+}
+
+/// Whether the viewed user has a session overlapping `slot`, leaving out `except_session_id`
+/// only when it is a session the viewer shares with them.
+pub(crate) async fn is_busy(
+    db: &impl ConnectionTrait,
+    viewer: &Viewer,
+    slot: Range<NaiveDateTime>,
+    except_session_id: Option<Id>,
+) -> Result<bool, Error> {
+    let (sessions, excluded) =
+        viewed_sessions(db, viewer, Window::over(slot.clone()), except_session_id).await?;
+    Ok(overlaps(&sessions, slot, excluded))
+}
+
+/// The viewed user's sessions that may overlap `window`, in every organization they may still
+/// see, and `except_session_id` when it is a session the viewer shares with them.
+async fn viewed_sessions(
+    db: &impl ConnectionTrait,
+    viewer: &Viewer,
+    window: Window,
+    except_session_id: Option<Id>,
+) -> Result<(Vec<Session>, Option<Id>), Error> {
+    let excluded = shared_session(db, viewer, except_session_id).await?;
     let user = user::find_by_id(db, viewer.user_id).await?;
     let sessions = coaching_session::find_by_user_starting_in(
         db,
@@ -158,12 +196,12 @@ pub async fn find(
         window.starts_that_may_overlap(),
     )
     .await?;
-    let excluded = shared_session(db, viewer, except_session_id).await?;
-    Ok(Report {
-        from: window.from,
-        to: window.to,
-        busy: blocks(&sessions, &window, excluded),
-    })
+    Ok((sessions, excluded))
+}
+
+/// Whether any of `sessions` but `excluded` overlaps `slot`; touching ends don't.
+fn overlaps(sessions: &[Session], slot: Range<NaiveDateTime>, excluded: Option<Id>) -> bool {
+    !blocks(sessions, &Window::over(slot), excluded).is_empty()
 }
 
 /// `session_id` when it is a session of a relationship the viewer and the viewed user share.
@@ -358,6 +396,39 @@ mod tests {
             ),
             [block(hours(2), hours(3))]
         );
+    }
+
+    /// REQ-31
+    #[test]
+    fn a_slot_overlapping_a_session_is_busy() {
+        let sessions = [session(hours(2), 60)];
+        assert!(overlaps(
+            &sessions,
+            hours(1)..hours(2) + TimeDelta::minutes(1),
+            None
+        ));
+        assert!(overlaps(
+            &sessions,
+            hours(3) - TimeDelta::minutes(1)..hours(4),
+            None
+        ));
+    }
+
+    /// REQ-31
+    #[test]
+    fn a_slot_touching_a_session_is_free() {
+        let sessions = [session(hours(2), 60)];
+        assert!(!overlaps(&sessions, hours(1)..hours(2), None));
+        assert!(!overlaps(&sessions, hours(3)..hours(4), None));
+    }
+
+    /// MOVE-26
+    #[test]
+    fn the_excluded_session_leaves_a_slot_free_but_one_overlapping_it_does_not() {
+        let sessions = [session(hours(1), 120), session(hours(2), 60)];
+        let excluded = Some(sessions[0].id);
+        assert!(!overlaps(&sessions[..1], hours(1)..hours(3), excluded));
+        assert!(overlaps(&sessions, hours(1)..hours(3), excluded));
     }
 
     /// BUSY-18

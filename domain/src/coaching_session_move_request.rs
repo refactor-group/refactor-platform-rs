@@ -36,7 +36,8 @@ pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NO
 /// `participant_not_a_member`); a session that has started (409 `session_started`); a start
 /// that has passed (422 `requested_start_in_past`) or is the session's own (422
 /// `requested_start_unchanged`); a session closer than the coach's notice (409
-/// `inside_notice_period`, with `notice_hours`); a note over [`MAX_NOTE_LEN`] characters (422).
+/// `inside_notice_period`, with `notice_hours`); a requested time overlapping another of the
+/// coach's sessions (409 `coach_busy`); a note over [`MAX_NOTE_LEN`] characters (422).
 pub async fn ask(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -52,6 +53,7 @@ pub async fn ask(
         relationship,
         requester,
         coach,
+        coach_viewer,
     } = lock_ask(&txn, permit).await?;
     let locked = coaching_session::find_by_id_for_update(&txn, session.id).await?;
     let now = Utc::now().naive_utc();
@@ -64,6 +66,14 @@ pub async fn ask(
         now,
         format!("Sessions can't be asked to move within {notice_hours} hours of their start."),
     )?;
+    requested_time::ensure_coach_free(
+        &txn,
+        &coach_viewer,
+        requested_start,
+        locked.length(),
+        Some(locked.id),
+    )
+    .await?;
     for replaced in move_request::find_pending_for_update(&txn, &[locked.id]).await? {
         move_request::withdraw(&txn, replaced).await?;
     }

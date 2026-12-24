@@ -257,6 +257,33 @@ async fn a_session_with_someone_else_is_not_left_out() -> Result<(), Error> {
     .await
 }
 
+/// MOVE-26
+#[tokio::test]
+async fn only_a_shared_session_is_left_out_of_a_busy_slot() -> Result<(), Error> {
+    within_time_limit(async {
+        let s = scene().await;
+        let viewer = may_view(&s.db, s.caller, s.target)
+            .await?
+            .expect("the caller may view the target");
+        let busy = |slot_hour: i64, except: Id| {
+            let (db, viewer) = (&s.db, &viewer);
+            async move {
+                is_busy(
+                    db,
+                    viewer,
+                    hours(slot_hour)..hours(slot_hour + 1),
+                    Some(except),
+                )
+                .await
+            }
+        };
+        assert!(!busy(1, s.shared).await?);
+        assert!(busy(3, s.other).await?);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
 /// BUSY-22
 #[tokio::test]
 async fn an_unknown_session_changes_nothing() -> Result<(), Error> {

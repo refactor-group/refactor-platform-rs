@@ -38,7 +38,7 @@ use service::config::ApiVersion;
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller is not a participant still in the organization, or may schedule the session and so moves it directly"),
         (status = 404, description = "Coaching session not found"),
-        (status = 409, description = "`details.reason` is `session_started` (the session has started), `participant_not_a_member` (the coach is no longer in the organization, with `details.user_id` and `details.organization_id`) or `inside_notice_period` (the session starts sooner than the coach's notice allows, with `details.notice_hours`)"),
+        (status = 409, description = "`details.reason` is `session_started` (the session has started), `participant_not_a_member` (the coach is no longer in the organization, with `details.user_id` and `details.organization_id`), `inside_notice_period` (the session starts sooner than the coach's notice allows, with `details.notice_hours`) or `coach_busy` (another session of the coach, in any of their organizations, overlaps the requested start for this session's length; no other details)"),
         (status = 422, description = "`error` is `validation_error`: `details.reason` is `requested_start_in_past` (the requested start has passed) or `requested_start_unchanged` (it is the session's own start); a `note` over 500 characters carries no `details`"),
         (status = 410, description = "The session was cancelled, for a participant: `error` is `coaching_session_cancelled`, `details` carry `reason` (`cancelled`, `series_cancelled` or `rescheduled_away`), `cancelled_at` and `coaching_session_series_id`"),
     ),
