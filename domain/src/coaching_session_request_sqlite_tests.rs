@@ -231,6 +231,7 @@ async fn each_ending_write_ends_only_a_pending_request() {
     .await
 }
 
+/// REQ-29
 #[tokio::test]
 async fn a_kind_switch_silently_lapses_only_its_relationships_pending_request() {
     within_time_limit(async {
@@ -264,6 +265,7 @@ async fn a_kind_switch_silently_lapses_only_its_relationships_pending_request() 
     .await
 }
 
+/// REQ-17
 #[tokio::test]
 async fn mark_seen_stamps_a_told_ending_once() {
     within_time_limit(async {
@@ -317,6 +319,7 @@ async fn mark_seen_stamps_a_told_ending_once() {
     .await
 }
 
+/// REQ-20, REQ-24
 #[tokio::test]
 async fn a_pending_request_ahead_is_shown_to_both_sides_until_its_start_passes() {
     within_time_limit(async {
@@ -351,6 +354,7 @@ async fn a_pending_request_ahead_is_shown_to_both_sides_until_its_start_passes()
     .await
 }
 
+/// REQ-21
 #[tokio::test]
 async fn a_requester_is_shown_their_own_unseen_endings_only() {
     within_time_limit(async {
@@ -383,6 +387,7 @@ async fn a_requester_is_shown_their_own_unseen_endings_only() {
     .await
 }
 
+/// REQ-23
 #[tokio::test]
 async fn a_relationship_in_an_organization_the_caller_left_is_not_shown() {
     within_time_limit(async {
@@ -406,6 +411,7 @@ async fn a_relationship_in_an_organization_the_caller_left_is_not_shown() {
     .await
 }
 
+/// REQ-22
 #[tokio::test]
 async fn the_organization_filter_narrows_and_each_row_carries_its_relationships_organization() {
     within_time_limit(async {
@@ -442,6 +448,7 @@ async fn the_organization_filter_narrows_and_each_row_carries_its_relationships_
     .await
 }
 
+/// REQ-22
 #[tokio::test]
 async fn requests_are_shown_oldest_first() {
     within_time_limit(async {
@@ -472,30 +479,6 @@ async fn requests_are_shown_oldest_first() {
             shown(&db, &member_of(coachee, &organizations), None).await,
             vec![ids[1], ids[2], ids[0]]
         );
-    })
-    .await
-}
-
-#[tokio::test]
-async fn the_view_by_id_carries_the_relationships_organization() {
-    within_time_limit(async {
-        let db = mirrored_database().await;
-        let p = pair(&db).await;
-        let request = request_in(&db, &p, Status::Pending).await;
-
-        let view = coaching_session_request::find_view_by_id(&db, request.id)
-            .await
-            .expect("the request reads");
-
-        assert_eq!(
-            (view.id, view.organization_id),
-            (request.id, p.organization_id)
-        );
-        let missing = coaching_session_request::find_view_by_id(&db, Id::new_v4()).await;
-        assert!(matches!(
-            missing.map(drop).map_err(|err| err.error_kind),
-            Err(EntityApiErrorKind::RecordNotFound)
-        ));
     })
     .await
 }
@@ -727,6 +710,7 @@ async fn statuses(db: &DatabaseConnection) -> Vec<(Id, Status)> {
         .collect()
 }
 
+/// REQ-01
 #[tokio::test]
 async fn the_coachee_asks_for_a_session_as_long_as_the_coachs_default_on_the_minute() {
     within_time_limit(async {
@@ -762,6 +746,7 @@ async fn the_coachee_asks_for_a_session_as_long_as_the_coachs_default_on_the_min
     .await
 }
 
+/// REQ-05
 #[tokio::test]
 async fn asking_again_replaces_the_pending_request() {
     within_time_limit(async {
@@ -779,6 +764,7 @@ async fn asking_again_replaces_the_pending_request() {
     .await
 }
 
+/// REQ-03
 #[tokio::test]
 async fn whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overtook_is_refused() {
     within_time_limit(async {
@@ -831,6 +817,7 @@ async fn a_permit_for_another_relationship_is_refused() {
     .await
 }
 
+/// REQ-08
 #[tokio::test]
 async fn asking_when_the_coach_left_the_organization_is_refused() {
     within_time_limit(async {
@@ -861,6 +848,7 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
     .await
 }
 
+/// REQ-06
 #[tokio::test]
 async fn asking_for_a_start_that_passed_is_refused() {
     within_time_limit(async {
@@ -887,6 +875,7 @@ async fn asking_for_a_start_that_passed_is_refused() {
     .await
 }
 
+/// REQ-07
 #[tokio::test]
 async fn asking_inside_the_coachs_notice_is_refused_and_just_outside_it_is_not() {
     within_time_limit(async {
@@ -923,6 +912,7 @@ async fn asking_inside_the_coachs_notice_is_refused_and_just_outside_it_is_not()
     .await
 }
 
+/// REQ-09
 #[tokio::test]
 async fn a_note_over_500_characters_is_refused_and_a_blank_one_is_stored_as_null() {
     within_time_limit(async {
@@ -957,6 +947,7 @@ async fn a_note_over_500_characters_is_refused_and_a_blank_one_is_stored_as_null
     .await
 }
 
+/// REQ-10
 #[tokio::test]
 async fn naming_the_pending_request_replaces_it() {
     within_time_limit(async {
@@ -977,6 +968,7 @@ async fn naming_the_pending_request_replaces_it() {
     .await
 }
 
+/// REQ-10
 #[tokio::test]
 async fn naming_an_ended_request_of_the_relationship_is_refused_with_its_status() {
     within_time_limit(async {
@@ -1004,6 +996,7 @@ async fn naming_an_ended_request_of_the_relationship_is_refused_with_its_status(
     .await
 }
 
+/// REQ-10
 #[tokio::test]
 async fn naming_another_relationships_request_or_none_is_refused_alike() {
     within_time_limit(async {
@@ -1027,6 +1020,7 @@ async fn naming_another_relationships_request_or_none_is_refused_alike() {
     .await
 }
 
+/// REQ-11
 #[tokio::test]
 async fn only_the_requester_withdraws_and_only_a_pending_request() {
     within_time_limit(async {
@@ -1065,6 +1059,7 @@ async fn only_the_requester_withdraws_and_only_a_pending_request() {
     .await
 }
 
+/// REQ-12
 #[tokio::test]
 async fn withdrawing_inside_the_notice_is_allowed() {
     within_time_limit(async {
@@ -1092,6 +1087,7 @@ async fn withdrawing_inside_the_notice_is_allowed() {
     .await
 }
 
+/// REQ-16
 #[tokio::test]
 async fn the_coach_declines_with_a_note_and_only_a_pending_request() {
     within_time_limit(async {
@@ -1125,6 +1121,7 @@ async fn the_coach_declines_with_a_note_and_only_a_pending_request() {
     .await
 }
 
+/// REQ-17
 #[tokio::test]
 async fn the_requester_alone_marks_an_ending_seen_once() {
     within_time_limit(async {
@@ -1159,6 +1156,7 @@ async fn the_requester_alone_marks_an_ending_seen_once() {
     .await
 }
 
+/// REQ-18
 #[tokio::test]
 async fn a_request_of_another_relationship_is_not_found() {
     within_time_limit(async {
@@ -1197,6 +1195,7 @@ async fn a_request_of_another_relationship_is_not_found() {
     .await
 }
 
+/// REQ-13
 #[tokio::test]
 async fn accepting_schedules_the_requested_session_and_accepts_the_request() {
     within_time_limit(async {
@@ -1243,6 +1242,7 @@ async fn accepting_schedules_the_requested_session_and_accepts_the_request() {
     .await
 }
 
+/// REQ-13
 #[tokio::test]
 async fn the_coachee_gets_no_permit_to_accept() {
     within_time_limit(async {
@@ -1257,6 +1257,7 @@ async fn the_coachee_gets_no_permit_to_accept() {
     .await
 }
 
+/// REQ-14
 #[tokio::test]
 async fn accepting_an_ended_request_is_refused_with_its_status_and_creates_nothing() {
     within_time_limit(async {
@@ -1281,6 +1282,7 @@ async fn accepting_an_ended_request_is_refused_with_its_status_and_creates_nothi
     .await
 }
 
+/// REQ-15
 #[tokio::test]
 async fn accepting_after_the_requested_start_passed_is_refused_and_creates_nothing() {
     within_time_limit(async {
@@ -1308,6 +1310,7 @@ async fn accepting_after_the_requested_start_passed_is_refused_and_creates_nothi
     .await
 }
 
+/// REQ-15
 #[tokio::test]
 async fn accepting_when_the_coachee_left_is_refused_as_creating_is_and_keeps_the_request() {
     within_time_limit(async {
@@ -1328,6 +1331,7 @@ async fn accepting_when_the_coachee_left_is_refused_as_creating_is_and_keeps_the
     .await
 }
 
+/// REQ-25
 #[tokio::test]
 async fn a_session_naming_the_request_accepts_it_at_its_minute_and_lapses_it_at_another() {
     within_time_limit(async {
@@ -1355,6 +1359,7 @@ async fn a_session_naming_the_request_accepts_it_at_its_minute_and_lapses_it_at_
     .await
 }
 
+/// REQ-25
 #[tokio::test]
 async fn a_session_naming_a_request_whose_start_passed_still_settles_it() {
     within_time_limit(async {
@@ -1384,6 +1389,7 @@ async fn a_session_naming_a_request_whose_start_passed_still_settles_it() {
     .await
 }
 
+/// REQ-26
 #[tokio::test]
 async fn a_session_naming_another_relationships_request_none_or_an_ended_one_is_not_created() {
     within_time_limit(async {
@@ -1414,6 +1420,7 @@ async fn a_session_naming_another_relationships_request_none_or_an_ended_one_is_
     .await
 }
 
+/// REQ-27
 #[tokio::test]
 async fn a_series_settles_the_request_by_its_first_session() {
     within_time_limit(async {
@@ -1442,6 +1449,7 @@ async fn a_series_settles_the_request_by_its_first_session() {
     .await
 }
 
+/// REQ-28
 #[tokio::test]
 async fn a_series_naming_another_relationships_request_is_not_created() {
     within_time_limit(async {
@@ -1464,6 +1472,7 @@ async fn a_series_naming_another_relationships_request_is_not_created() {
     .await
 }
 
+/// REQ-26
 #[tokio::test]
 async fn a_request_one_create_settled_refuses_the_next_and_nothing_more_is_written() {
     within_time_limit(async {

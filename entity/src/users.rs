@@ -65,8 +65,9 @@ pub struct Model {
     /// `NOT NULL DEFAULT 60` so it's optional on the wire (not an invalid `0`).
     #[serde(default = "crate::duration::Duration::default_minutes")]
     pub default_coaching_session_duration_minutes: i16,
-    /// Hours before a session that a coachee may still ask to move it, 0 to 720; default 24.
-    /// Applies to sessions this user coaches. Serde default mirrors the column's default.
+    /// Hours before a session that a coachee may still ask to move it, and before the requested
+    /// start that they may still ask for a new session, 0 to 720; default 24. Applies to
+    /// relationships this user coaches. Serde default mirrors the column's default.
     #[serde(default = "default_reschedule_notice_hours")]
     pub reschedule_notice_hours: i16,
     /// Start of the working day, local wall-clock time in the user's `timezone`.

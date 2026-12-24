@@ -206,6 +206,7 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
     .await;
 }
 
+/// REQ-29, REQ-30
 #[tokio::test]
 async fn a_switch_silently_lapses_its_relationships_session_request_and_tells_the_members() {
     within_time_limit(async {

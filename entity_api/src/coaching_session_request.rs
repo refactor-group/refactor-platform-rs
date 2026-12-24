@@ -16,7 +16,7 @@ use crate::coaching_relationship::accessible_to;
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
-use crate::error::{not_found, Error};
+use crate::error::Error;
 use crate::request::{
     self, answered, checked_note, lapsed, requested_time_ahead, unseen_ending, update_pending,
     write, Lapse, Table,
@@ -148,20 +148,6 @@ pub async fn find_pending_for_update(
     )
     .await
     .map(|pending| pending.into_iter().next())
-}
-
-/// The request `id` as its readers see it.
-///
-/// # Errors
-///
-/// `RecordNotFound` when there is none.
-pub async fn find_view_by_id(db: &impl ConnectionTrait, id: Id) -> Result<SessionRequest, Error> {
-    with_organization()
-        .filter(Column::Id.eq(id))
-        .one(db)
-        .await?
-        .and_then(view)
-        .ok_or_else(not_found)
 }
 
 /// The requests `viewer` is shown at `now`, oldest first, in one query: the pending requests

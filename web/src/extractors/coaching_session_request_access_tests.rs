@@ -50,6 +50,7 @@ async fn post_action(
     (db, response)
 }
 
+/// REQ-18
 #[tokio::test]
 async fn an_unknown_request_is_not_found() {
     let w = support::fixture();
@@ -78,6 +79,7 @@ async fn a_failed_request_lookup_is_a_server_error() {
     }
 }
 
+/// REQ-18
 #[tokio::test]
 async fn a_caller_outside_the_relationship_is_forbidden() {
     let w = support::fixture();
@@ -91,6 +93,7 @@ async fn a_caller_outside_the_relationship_is_forbidden() {
     }
 }
 
+/// REQ-18
 #[tokio::test]
 async fn the_coachee_may_not_answer_a_request() {
     let w = support::fixture();

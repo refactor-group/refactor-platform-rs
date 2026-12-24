@@ -432,8 +432,8 @@ mod tests {
         }
     }
 
-    /// Asking takes the pair lock before it locks the relationship's pending request, and once
-    /// it commits tells the members still in the organization, naming no session.
+    /// REQ-30: asking takes the pair lock before it locks the relationship's pending request,
+    /// and once it commits tells the members still in the organization, naming no session.
     #[tokio::test]
     async fn ask_locks_the_pair_before_the_request_and_tells_the_current_members() {
         let relationship = coaching_relationship();
@@ -475,8 +475,8 @@ mod tests {
         assert_locks_pair_then_request(&statements(db), "INSERT INTO");
     }
 
-    /// Declining takes the pair lock before it locks the request row, in the transaction that
-    /// declines it, and once it commits tells the members, naming no session.
+    /// REQ-30: declining takes the pair lock before it locks the request row, in the
+    /// transaction that declines it, and once it commits tells the members, naming no session.
     #[tokio::test]
     async fn decline_locks_the_pair_before_the_request_and_tells_the_members() {
         let relationship = coaching_relationship();
@@ -515,7 +515,7 @@ mod tests {
         assert_locks_pair_then_request(&statements(db), "UPDATE");
     }
 
-    /// Marking seen ends with its commit: it looks up nobody to tell.
+    /// REQ-30: marking seen ends with its commit: it looks up nobody to tell.
     #[tokio::test]
     async fn mark_seen_tells_nobody() {
         let relationship = coaching_relationship();
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(sql.last().map(String::as_str), Some("COMMIT"), "{sql:?}");
     }
 
-    /// Accepting a request that is no longer pending stops at the unlocked check: no
+    /// REQ-14: accepting a request that is no longer pending stops at the unlocked check: no
     /// transaction, no document, and no meeting link.
     #[tokio::test]
     async fn accepting_an_ended_request_stops_before_any_outside_work() {
@@ -593,7 +593,7 @@ mod tests {
         documents.assert_async().await;
     }
 
-    /// Accepting takes the pair lock and then the request row at the start of the create's
+    /// REQ-13: accepting takes the pair lock and then the request row at the start of the create's
     /// transaction, inserts the session, accepts the request, and writes the invites last.
     #[tokio::test]
     async fn accepting_locks_the_pair_then_the_request_before_the_insert_and_settles_it_before_the_invites(

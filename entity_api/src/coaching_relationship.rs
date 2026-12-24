@@ -998,7 +998,7 @@ pub struct CoachingRelationshipWithUserNames {
     pub coachee_email: String,
     pub coach_timezone: String,
     pub coachee_timezone: String,
-    /// How many hours before a session the coachee may still ask to move it.
+    /// How many hours before a session the coachee may still ask to move it or ask for one.
     pub coach_reschedule_notice_hours: i16,
     /// The coach seat's default session length, in minutes.
     pub coach_default_coaching_session_duration_minutes: i16,

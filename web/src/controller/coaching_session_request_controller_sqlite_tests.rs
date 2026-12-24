@@ -80,7 +80,7 @@ async fn shown_to(app: &mut TestApp, caller: Caller) -> BTreeSet<Id> {
     reply.ids()
 }
 
-/// The coachee's ask is answered with every field of the request.
+/// REQ-01: the coachee's ask is answered with every field of the request.
 #[tokio::test]
 async fn the_coachee_asks_for_a_session() {
     within_time_limit(async {
@@ -124,7 +124,7 @@ async fn the_coachee_asks_for_a_session() {
     .await;
 }
 
-/// Whoever may schedule schedules directly, and nobody outside R1 may ask.
+/// REQ-02: whoever may schedule schedules directly, and nobody outside R1 may ask.
 #[tokio::test]
 async fn only_a_participant_who_cannot_schedule_may_ask() {
     within_time_limit(async {
@@ -140,7 +140,7 @@ async fn only_a_participant_who_cannot_schedule_may_ask() {
     .await;
 }
 
-/// Accepting schedules the session at the requested start.
+/// REQ-13: accepting schedules the session at the requested start.
 #[tokio::test]
 async fn the_coach_accepts_and_the_session_is_scheduled() {
     within_time_limit(async {
@@ -171,7 +171,7 @@ async fn the_coach_accepts_and_the_session_is_scheduled() {
     .await;
 }
 
-/// A decline needs no body, and a note reaches the reply.
+/// REQ-16: a decline needs no body, and a note reaches the reply.
 #[tokio::test]
 async fn the_coach_declines_with_or_without_a_note() {
     within_time_limit(async {
@@ -203,7 +203,7 @@ async fn the_coach_declines_with_or_without_a_note() {
     .await;
 }
 
-/// Only the requester takes their request back.
+/// REQ-11: only the requester takes their request back.
 #[tokio::test]
 async fn only_the_requester_withdraws() {
     within_time_limit(async {
@@ -225,7 +225,7 @@ async fn only_the_requester_withdraws() {
     .await;
 }
 
-/// A decline shows only to the requester, until they mark it seen.
+/// REQ-17, REQ-21: a decline shows only to the requester, until they mark it seen.
 #[tokio::test]
 async fn only_the_requester_marks_an_answer_seen() {
     within_time_limit(async {
@@ -249,7 +249,7 @@ async fn only_the_requester_marks_an_answer_seen() {
     .await;
 }
 
-/// Both participants read a pending request, and nobody reads another user's.
+/// REQ-20, REQ-22: both participants read a pending request, and nobody reads another user's.
 #[tokio::test]
 async fn each_participant_reads_the_pending_request_and_no_one_elses_list() {
     within_time_limit(async {
@@ -279,8 +279,8 @@ async fn each_participant_reads_the_pending_request_and_no_one_elses_list() {
     .await;
 }
 
-/// A session created naming the request at the requested start accepts it; an unknown
-/// request id creates nothing.
+/// REQ-25, REQ-26: a session created naming the request at the requested start accepts it;
+/// an unknown request id creates nothing.
 #[tokio::test]
 async fn a_session_create_settles_the_request_it_names() {
     within_time_limit(async {
@@ -335,8 +335,8 @@ async fn a_session_create_settles_the_request_it_names() {
     .await;
 }
 
-/// A series created naming the request at another start lapses it with its first
-/// session; an unknown request id creates nothing.
+/// REQ-27, REQ-28: a series created naming the request at another start lapses it with its
+/// first session; an unknown request id creates nothing.
 #[tokio::test]
 async fn a_series_create_settles_the_request_it_names() {
     within_time_limit(async {
@@ -392,7 +392,8 @@ async fn a_series_create_settles_the_request_it_names() {
     .await;
 }
 
-/// Each refusal reaches the wire with its reason, and nothing changes.
+/// REQ-06, REQ-07, REQ-10, REQ-14: each refusal reaches the wire with its reason, and nothing
+/// changes.
 #[tokio::test]
 async fn each_refusal_reaches_the_wire_with_its_reason() {
     within_time_limit(async {
@@ -454,7 +455,7 @@ async fn each_refusal_reaches_the_wire_with_its_reason() {
     .await;
 }
 
-/// Signed out, every session request route is refused before it looks anything up.
+/// REQ-19: signed out, every session request route is refused before it looks anything up.
 #[tokio::test]
 async fn signed_out_callers_cannot_reach_session_requests() {
     within_time_limit(assert_signed_out_refused(|app| {
