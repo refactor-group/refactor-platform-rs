@@ -526,16 +526,14 @@ where
         .expect("foreign keys are restored");
 }
 
-/// Makes move request `request_id` ask for `start`, which a request can't be made for once
+/// Makes `E`'s request `request_id` ask for `start`, which a request can't be made for once
 /// that has passed.
-pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
-    set_request_column::<coaching_session_move_requests::Entity>(
-        db,
-        request_id,
-        coaching_session_move_requests::Column::RequestedStart,
-        start,
-    )
-    .await;
+pub async fn set_requested_start<E: Table>(
+    db: &DatabaseConnection,
+    request_id: Id,
+    start: NaiveDateTime,
+) {
+    set_request_column::<E>(db, request_id, E::requested_start_column(), start).await;
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.

@@ -50,6 +50,7 @@ use async_trait::async_trait;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_pending_invite::{self, Target};
 use entity_api::coaching_session_pending_reschedule::{self, Claimed, Released, Timing};
+use entity_api::request::find_due_coach_notices;
 use entity_api::{
     coaching_session_move_request as move_request, coaching_session_request as session_request,
 };
@@ -125,7 +126,7 @@ impl Sweep {
             return (0, 0);
         }
         let (db, config) = (&*ctx.db, &ctx.config);
-        let due = R::find_due_coach_notices(db, now, self.timing.settle, COACH_NOTICE_BATCH)
+        let due = find_due_coach_notices::<R::Table>(db, now, self.timing.settle, COACH_NOTICE_BATCH)
             .await
             .unwrap_or_else(|e| {
                 warn!(

@@ -1,11 +1,11 @@
 //! What every request for a session start shares: the locked start of an ask, the checks that
 //! end one, and the once-only email to its coach.
 
-use chrono::{NaiveDateTime, TimeDelta, Utc};
+use chrono::Utc;
 use entity_api::request::{self, Table};
 use entity_api::{coaching_relationship, user};
 use log::error;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
 use crate::busy_time::{may_view, Viewer};
@@ -83,32 +83,6 @@ pub(crate) trait CoachNotice: RequestEmails + Sized {
     /// The table the request is stored in.
     type Table: Table<Model = Self>;
 
-    /// Up to `limit` requests whose coach is owed an email at `now`, oldest first, made at
-    /// least `settle` ago.
-    async fn find_due_coach_notices(
-        db: &impl ConnectionTrait,
-        now: NaiveDateTime,
-        settle: TimeDelta,
-        limit: u64,
-    ) -> Result<Vec<Id>, Error> {
-        Ok(request::find_due_coach_notices::<Self::Table>(db, now, settle, limit).await?)
-    }
-
-    /// Whether request `id`'s coach is owed an email at `now`, by the table's
-    /// [`Table::coach_notice_rule`].
-    async fn is_coach_notice_owed(
-        db: &impl ConnectionTrait,
-        id: Id,
-        now: NaiveDateTime,
-    ) -> Result<bool, Error> {
-        Ok(request::is_coach_notice_owed::<Self::Table>(db, id, now).await?)
-    }
-
-    /// Records request `id`'s coach handled now: emailed, or never to be.
-    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-        Ok(request::mark_coach_notified::<Self::Table>(db, id).await?)
-    }
-
     /// Request `id` and its relationship, read before the transaction that emails its coach.
     async fn find_asked(
         db: &DatabaseConnection,
@@ -139,7 +113,11 @@ pub(crate) async fn notify_coach<R: CoachNotice>(
 ) -> Result<(), Error> {
     match write_coach_notice::<R>(db, config, request_id).await {
         Err(failure) if !failure.is_database_failure() => {
-            unless_missing(R::mark_coach_notified(db, request_id).await)?;
+            unless_missing(
+                request::mark_coach_notified::<R::Table>(db, request_id)
+                    .await
+                    .map_err(Error::from),
+            )?;
             error!(
                 "Giving up on emailing {} {request_id}'s coach: {}",
                 R::LABEL,
@@ -189,10 +167,11 @@ async fn record_coach_notice<R: CoachNotice>(
     let Ok(request) = Pending::verify(request) else {
         return Ok(None);
     };
-    if !R::is_coach_notice_owed(txn, request.id(), Utc::now().naive_utc()).await? {
+    if !request::is_coach_notice_owed::<R::Table>(txn, request.id(), Utc::now().naive_utc()).await?
+    {
         return Ok(None);
     }
-    R::mark_coach_notified(txn, request.id()).await?;
+    request::mark_coach_notified::<R::Table>(txn, request.id()).await?;
     Ok(Some(request))
 }
 
