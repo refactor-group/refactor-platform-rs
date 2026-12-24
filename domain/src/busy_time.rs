@@ -175,9 +175,9 @@ pub(crate) async fn is_busy(
     slot: Range<NaiveDateTime>,
     except_session_id: Option<Id>,
 ) -> Result<bool, Error> {
-    let (sessions, excluded) =
-        viewed_sessions(db, viewer, Window::over(slot.clone()), except_session_id).await?;
-    Ok(overlaps(&sessions, slot, excluded))
+    let window = Window::over(slot);
+    let (sessions, excluded) = viewed_sessions(db, viewer, window, except_session_id).await?;
+    Ok(overlaps(&sessions, &window, excluded))
 }
 
 /// The viewed user's sessions that may overlap `window`, in every organization they may still
@@ -199,9 +199,9 @@ async fn viewed_sessions(
     Ok((sessions, excluded))
 }
 
-/// Whether any of `sessions` but `excluded` overlaps `slot`; touching ends don't.
-fn overlaps(sessions: &[Session], slot: Range<NaiveDateTime>, excluded: Option<Id>) -> bool {
-    !blocks(sessions, &Window::over(slot), excluded).is_empty()
+/// Whether any of `sessions` but `excluded` overlaps `window`; touching ends don't.
+fn overlaps(sessions: &[Session], window: &Window, excluded: Option<Id>) -> bool {
+    trimmed(sessions, window, excluded).next().is_some()
 }
 
 /// `session_id` when it is a session of a relationship the viewer and the viewed user share.
@@ -221,11 +221,7 @@ async fn shared_session(
 /// `sessions` but `excluded`, trimmed to `window`, sorted, with overlapping or touching
 /// blocks merged.
 fn blocks(sessions: &[Session], window: &Window, excluded: Option<Id>) -> Vec<Block> {
-    let mut trimmed: Vec<Block> = sessions
-        .iter()
-        .filter(|session| Some(session.id) != excluded)
-        .filter_map(|session| window.trim(session.date, session.ends_at()))
-        .collect();
+    let mut trimmed: Vec<Block> = trimmed(sessions, window, excluded).collect();
     trimmed.sort_by_key(|block| block.start);
     trimmed.into_iter().fold(Vec::new(), |mut merged, block| {
         match merged.last_mut() {
@@ -234,6 +230,18 @@ fn blocks(sessions: &[Session], window: &Window, excluded: Option<Id>) -> Vec<Bl
         }
         merged
     })
+}
+
+/// `sessions` but `excluded`, each trimmed to `window`, dropping those outside it.
+fn trimmed<'a>(
+    sessions: &'a [Session],
+    window: &'a Window,
+    excluded: Option<Id>,
+) -> impl Iterator<Item = Block> + 'a {
+    sessions
+        .iter()
+        .filter(move |session| Some(session.id) != excluded)
+        .filter_map(|session| window.trim(session.date, session.ends_at()))
 }
 
 #[cfg(test)]
@@ -404,12 +412,12 @@ mod tests {
         let sessions = [session(hours(2), 60)];
         assert!(overlaps(
             &sessions,
-            hours(1)..hours(2) + TimeDelta::minutes(1),
+            &Window::over(hours(1)..hours(2) + TimeDelta::minutes(1)),
             None
         ));
         assert!(overlaps(
             &sessions,
-            hours(3) - TimeDelta::minutes(1)..hours(4),
+            &Window::over(hours(3) - TimeDelta::minutes(1)..hours(4)),
             None
         ));
     }
@@ -418,8 +426,16 @@ mod tests {
     #[test]
     fn a_slot_touching_a_session_is_free() {
         let sessions = [session(hours(2), 60)];
-        assert!(!overlaps(&sessions, hours(1)..hours(2), None));
-        assert!(!overlaps(&sessions, hours(3)..hours(4), None));
+        assert!(!overlaps(
+            &sessions,
+            &Window::over(hours(1)..hours(2)),
+            None
+        ));
+        assert!(!overlaps(
+            &sessions,
+            &Window::over(hours(3)..hours(4)),
+            None
+        ));
     }
 
     /// MOVE-26
@@ -427,8 +443,16 @@ mod tests {
     fn the_excluded_session_leaves_a_slot_free_but_one_overlapping_it_does_not() {
         let sessions = [session(hours(1), 120), session(hours(2), 60)];
         let excluded = Some(sessions[0].id);
-        assert!(!overlaps(&sessions[..1], hours(1)..hours(3), excluded));
-        assert!(overlaps(&sessions, hours(1)..hours(3), excluded));
+        assert!(!overlaps(
+            &sessions[..1],
+            &Window::over(hours(1)..hours(3)),
+            excluded
+        ));
+        assert!(overlaps(
+            &sessions,
+            &Window::over(hours(1)..hours(3)),
+            excluded
+        ));
     }
 
     /// BUSY-18
