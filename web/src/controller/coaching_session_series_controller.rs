@@ -60,10 +60,7 @@ pub async fn create(
     debug!("POST create coaching_session_series: {params:?}");
 
     let permit: SchedulingPermit =
-        match authorize_permit(&app_state, &user, params.coaching_relationship_id).await {
-            Ok(permit) => permit,
-            Err(rejection) => return Ok(rejection.into_response()),
-        };
+        authorize_permit(&app_state, &user, params.coaching_relationship_id).await?;
 
     let db = app_state.db_conn_ref();
 

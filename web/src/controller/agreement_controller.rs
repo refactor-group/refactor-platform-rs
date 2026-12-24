@@ -49,11 +49,7 @@ pub async fn create(
 ) -> Result<Response, Error> {
     debug!("POST Create a New Agreement from: {agreement_model:?}");
 
-    if let Err(rejection) =
-        authorize_session(&app_state, &user, agreement_model.coaching_session_id).await
-    {
-        return Ok(rejection.into_response());
-    }
+    authorize_session(&app_state, &user, agreement_model.coaching_session_id).await?;
 
     let agreement = AgreementApi::create(
         app_state.db_conn_ref(),

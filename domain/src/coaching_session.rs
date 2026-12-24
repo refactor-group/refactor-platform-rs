@@ -1196,12 +1196,7 @@ impl Reschedule {
 
 /// Session `id` moved between loading its reschedule and locking it, so the write is retried.
 fn changed_while_loading(id: Id) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(format!(
-            "session {id} moved while its reschedule loaded"
-        ))),
-    }
+    Error::internal(format!("session {id} moved while its reschedule loaded"))
 }
 
 /// `session`'s relationship and which of its participants are still in its organization.
@@ -1485,7 +1480,10 @@ mod tests {
     use super::*;
     use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
-    use crate::test_utils::config::{composing, composing_with};
+    use crate::test_utils::config::{
+        composing, pointing_at_tiptap, pointing_at_tiptap_and_meet, pointing_at_tiptap_with,
+        COMPOSING, ENCRYPTION_KEY,
+    };
     use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
@@ -1568,14 +1566,6 @@ mod tests {
             scheduled_by_user_id: Id::nil(),
             meeting_url_created_by_user_id: None,
         }
-    }
-
-    fn test_config(tiptap_url: &str) -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={tiptap_url}"),
-        ])
     }
 
     fn date_update(date: chrono::NaiveDateTime) -> mutate::UpdateMap {
@@ -1823,7 +1813,7 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (publisher, recorded) = recording_publisher();
         create(
             &db,
@@ -1876,7 +1866,7 @@ mod tests {
             .append_query_results(vec![vec![org.clone()]])
             .into_connection();
 
-        let config = test_config("http://unused.test");
+        let config = pointing_at_tiptap("http://unused.test");
         let (publisher, _recorded) = recording_publisher();
         let result = create(
             &db,
@@ -1961,7 +1951,7 @@ mod tests {
             .append_query_results(vec![vec![moved_topic.clone()]])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (publisher, recorded) = recording_publisher();
         create(
             &db,
@@ -2029,7 +2019,7 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (result, _) = create(
             &db,
             &config,
@@ -2072,7 +2062,7 @@ mod tests {
 
         create(
             &db,
-            &test_config(&server.url()),
+            &pointing_at_tiptap(&server.url()),
             &EventPublisher::new(),
             session,
             Id::new_v4(),
@@ -2097,10 +2087,7 @@ mod tests {
             .with_status(200)
             .create_async()
             .await;
-        let config = composing_with(&[
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={}", server.url()),
-        ]);
+        let config = pointing_at_tiptap_with(&server.url(), &[COMPOSING]);
         let org = test_organization();
         let (coach, coachee) = (
             user_with_email("coach@example.com"),
@@ -2508,7 +2495,7 @@ mod tests {
 
         ensure_hydrated(
             &db,
-            &test_config(&server.url()),
+            &pointing_at_tiptap(&server.url()),
             &EventPublisher::new(),
             session,
         )
@@ -2544,8 +2531,6 @@ mod tests {
         Ok(())
     }
 
-    /// 32 bytes hex, the shape `encryption::encrypt` expects.
-    const ENCRYPTION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const MEET_LINK: &str = "https://meet.google.com/new-link-abc";
 
     /// `user_id`'s Google connection, its access token `token`, never expiring.
@@ -2586,16 +2571,7 @@ mod tests {
             .expect(spaces)
             .create_async()
             .await;
-        let config = Config::from_args([
-            "test".to_string(),
-            "--tiptap-auth-key=test-auth-key".to_string(),
-            format!("--tiptap-url={}", server.url()),
-            format!("--google-meet-api-url={}", server.url()),
-            format!("--encryption-key={ENCRYPTION_KEY}"),
-            "--google-client-id=client-id".to_string(),
-            "--google-client-secret=client-secret".to_string(),
-            "--google-redirect-uri=https://app.example.com/oauth/google/callback".to_string(),
-        ]);
+        let config = pointing_at_tiptap_and_meet(&server.url());
         (server, meet, config)
     }
 
@@ -2846,7 +2822,7 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (result, _) = create(
             &db,
             &config,
@@ -2905,7 +2881,7 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (result, _) = create(
             &db,
             &config,
@@ -2929,7 +2905,7 @@ mod tests {
     async fn ensure_hydrated_short_circuits_when_refetch_under_lock_finds_row_hydrated(
     ) -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap_mock = server
             .mock("POST", mockito::Matcher::Any)
             .with_status(500)
@@ -2970,7 +2946,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_keeps_tiptap_doc_when_post_create_step_fails() {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let doc_path = mockito::Matcher::Regex(r"^/api/documents/.+".to_string());
         let _create_mock = server
@@ -3026,7 +3002,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_short_circuits_for_already_hydrated_session() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         // Asserts Tiptap is never hit — any HTTP call to mockito server would 404.
         let _tiptap_mock = server
             .mock("POST", mockito::Matcher::Any)
@@ -3100,7 +3076,7 @@ mod tests {
     #[tokio::test]
     async fn delete_unhydrated_session_skips_tiptap_and_succeeds() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let tiptap_mock = server
             .mock("DELETE", mockito::Matcher::Any)
@@ -3155,7 +3131,7 @@ mod tests {
     #[tokio::test]
     async fn delete_bumps_ical_sequence_in_sql_before_deleting() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(204)
@@ -3208,7 +3184,7 @@ mod tests {
     async fn delete_reads_the_image_storage_keys_before_deleting_the_session() -> Result<(), Error>
     {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(204)
@@ -3268,7 +3244,7 @@ mod tests {
     #[tokio::test]
     async fn sd_04_a_refused_delete_never_loads_the_recipients() {
         let server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let (session, bumped) = session_with_document();
         let db = MockDatabase::new(DatabaseBackend::Postgres)
@@ -3293,7 +3269,7 @@ mod tests {
     async fn sd_05_a_failed_document_delete_does_not_fail_a_committed_delete() -> Result<(), Error>
     {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(500)
@@ -3352,7 +3328,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_reuses_same_doc_name_when_retried_after_failure() {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let org = test_organization();
         let relationship = test_coaching_relationship(Id::new_v4(), org.id);

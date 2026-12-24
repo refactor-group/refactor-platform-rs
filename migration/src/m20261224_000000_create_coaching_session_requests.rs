@@ -48,6 +48,12 @@ impl MigrationTrait for Migration {
                 ON refactor_platform.coaching_session_requests (coaching_relationship_id)",
         )
         .await?;
+        // Clearing a deleted session from the requests it settled looks rows up by session.
+        db.execute_unprepared(
+            "CREATE INDEX IF NOT EXISTS coaching_session_requests_coaching_session_id_idx
+                ON refactor_platform.coaching_session_requests (coaching_session_id)",
+        )
+        .await?;
         // Cascading a user delete looks rows up by requester.
         db.execute_unprepared(
             "CREATE INDEX IF NOT EXISTS coaching_session_requests_requester_id_idx

@@ -210,10 +210,7 @@ pub async fn create(
     debug!("POST Create a new Coaching Session from: {params:?}");
 
     let permit: SchedulingPermit =
-        match authorize_permit(&app_state, &user, params.coaching_relationship_id).await {
-            Ok(permit) => permit,
-            Err(rejection) => return Ok(rejection.into_response()),
-        };
+        authorize_permit(&app_state, &user, params.coaching_relationship_id).await?;
 
     // Validate wire `Option<i16>` → `Option<Duration>` so lower layers see
     // only already-validated values. Out-of-range propagates as 422.

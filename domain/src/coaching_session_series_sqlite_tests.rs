@@ -17,7 +17,7 @@ use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::config::composing;
+use crate::test_utils::config::{composing, pointing_at_tiptap};
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, move_series_into_the_past, record_move, remove_roles, set_timezone,
@@ -1164,14 +1164,6 @@ async fn keep_only_the_first(
     .await
 }
 
-fn collab_config(collab: &mockito::ServerGuard) -> Config {
-    Config::from_args([
-        "test",
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", collab.url()),
-    ])
-}
-
 /// A session that was only opened has an empty notes document, which doesn't stop a
 /// reschedule from dropping it; the document goes with it, only if it is still empty.
 #[tokio::test]
@@ -1192,9 +1184,15 @@ async fn a_reschedule_drops_a_session_whose_notes_are_empty_and_deletes_them() {
             .create_async()
             .await;
 
-        keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-            .await
-            .expect("the reschedule drops the session");
+        keep_only_the_first(
+            &db,
+            &pointing_at_tiptap(&collab.url()),
+            coach_id,
+            &series,
+            &sessions,
+        )
+        .await
+        .expect("the reschedule drops the session");
 
         assert_eq!(
             reasons(&db, &sessions).await,
@@ -1221,10 +1219,15 @@ async fn a_reschedule_keeps_a_session_whose_notes_are_not_confirmed_empty() {
                 .create_async()
                 .await;
 
-            let err =
-                keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-                    .await
-                    .expect_err("the reschedule is refused");
+            let err = keep_only_the_first(
+                &db,
+                &pointing_at_tiptap(&collab.url()),
+                coach_id,
+                &series,
+                &sessions,
+            )
+            .await
+            .expect_err("the reschedule is refused");
 
             let DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
                 details: Some(details),
@@ -1261,9 +1264,15 @@ async fn a_reschedule_refused_for_other_content_asks_nothing_about_notes() {
             .create_async()
             .await;
 
-        let err = keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-            .await
-            .expect_err("the reschedule is refused");
+        let err = keep_only_the_first(
+            &db,
+            &pointing_at_tiptap(&collab.url()),
+            coach_id,
+            &series,
+            &sessions,
+        )
+        .await
+        .expect_err("the reschedule is refused");
 
         assert!(
             matches!(

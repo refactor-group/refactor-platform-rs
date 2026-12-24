@@ -32,7 +32,7 @@ pub const MAX_NOTE_LEN: usize = 500;
 /// A session request as its readers see it, with its relationship's organization.
 #[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[schema(as = domain::coaching_session_request::SessionRequest)]
-pub struct SessionRequest {
+pub struct View {
     pub id: Id,
     pub coaching_relationship_id: Id,
     /// The relationship's organization.
@@ -62,7 +62,7 @@ pub struct SessionRequest {
     pub created_at: DateTimeWithTimeZone,
 }
 
-impl SessionRequest {
+impl View {
     /// `request` as its readers see it, in a relationship of `organization_id`.
     pub fn new(request: Model, organization_id: Id) -> Self {
         Self {
@@ -158,7 +158,7 @@ pub async fn find_shown_to(
     viewer: &Visibility,
     organization_id: Option<Id>,
     now: NaiveDateTime,
-) -> Result<Vec<SessionRequest>, Error> {
+) -> Result<Vec<View>, Error> {
     Ok(with_organization()
         .filter(accessible_to(viewer))
         .apply_if(organization_id, |query, organization_id| {
@@ -186,10 +186,8 @@ fn with_organization() -> SelectTwo<Entity, coaching_relationships::Entity> {
 }
 
 /// A request read with its relationship, as its readers see it.
-fn view(
-    (request, relationship): (Model, Option<coaching_relationships::Model>),
-) -> Option<SessionRequest> {
-    relationship.map(|relationship| SessionRequest::new(request, relationship.organization_id))
+fn view((request, relationship): (Model, Option<coaching_relationships::Model>)) -> Option<View> {
+    relationship.map(|relationship| View::new(request, relationship.organization_id))
 }
 
 /// Pending requests whose requested start is still ahead at `now`.

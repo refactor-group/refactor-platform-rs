@@ -65,6 +65,13 @@ impl From<DomainError> for Rejection {
     }
 }
 
+/// Lets a handler that authorizes an id from its body answer a refusal with `?`.
+impl From<Rejection> for Error {
+    fn from(rejection: Rejection) -> Self {
+        Error::Rejected(rejection)
+    }
+}
+
 impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         *self.0

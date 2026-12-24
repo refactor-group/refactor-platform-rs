@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_session_series as series_entity;
 use entity_api::coaching_session_pending_reschedule;
-use mockito::{Matcher, Server, ServerGuard};
+use mockito::{Matcher, Server};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
@@ -17,7 +17,7 @@ use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::config::{composing, composing_with, tiptap};
+use crate::test_utils::config::{composing, composing_with, sending_to, tiptap};
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, record_move, seed_goal};
 use crate::test_utils::sqlite::read_back::{
@@ -27,15 +27,6 @@ use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_membership, seed_organization,
     seed_topic, seed_user, within_time_limit,
 };
-
-fn sending(server: &ServerGuard) -> Config {
-    composing_with(&[
-        "--resend-api-key=test_api_key",
-        &format!("--resend-base-url={}", server.url()),
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", server.url()),
-    ])
-}
 
 /// Each outbox row's addressee and kind, oldest first.
 async fn outbox_kinds(db: &DatabaseConnection) -> Vec<(String, String)> {
@@ -1009,7 +1000,7 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
 
         crate::coaching_session::create(
             &db,
-            &sending(&server),
+            &sending_to(&server.url()),
             &EventPublisher::new(),
             session,
             seeded.coach.id,
@@ -1069,7 +1060,7 @@ async fn series_create_with_the_coach_holding_no_role_reaches_only_the_coachee()
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
         let server = Server::new_async().await;
 
-        create_series(&db, &sending(&server), &seeded)
+        create_series(&db, &sending_to(&server.url()), &seeded)
             .await
             .expect("the series is created");
 

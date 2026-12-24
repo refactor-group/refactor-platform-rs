@@ -18,14 +18,15 @@ use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
 use crate::coaching_session::{
     parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
 };
-use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
+use crate::error::{reason, Error};
 use crate::events::EventPublisher;
+use crate::organization::{self, ensure_not_archived};
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
 use crate::requested_time;
 use crate::search::visibility_for;
 use crate::{coaching_sessions, users, Id};
 
-pub use entity_api::coaching_session_request::{find_by_id, Model, SessionRequest, MAX_NOTE_LEN};
+pub use entity_api::coaching_session_request::{find_by_id, Model, View, MAX_NOTE_LEN};
 
 /// The pending request a new session settles, and the rule it is settled under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +132,7 @@ pub async fn find_shown_to_caller(
     db: &impl ConnectionTrait,
     caller: &users::Model,
     organization_id: Option<Id>,
-) -> Result<Vec<SessionRequest>, Error> {
+) -> Result<Vec<View>, Error> {
     Ok(session_request::find_shown_to(
         db,
         &visibility_for(caller),
@@ -149,7 +150,8 @@ pub async fn find_shown_to_caller(
 ///
 /// Refuses: a permit for another relationship, or one that no longer holds once the
 /// relationship is locked (403); a coach no longer in the organization (409
-/// `participant_not_a_member`); a start that has passed (422 `requested_start_in_past`); a
+/// `participant_not_a_member`); an archived organization (409 `organization_archived`); a
+/// start that has passed (422 `requested_start_in_past`); a
 /// start closer than the coach's notice (409 `inside_notice_period`, with `notice_hours`); a
 /// `replaces_request_id` naming one of the relationship's ended requests (409
 /// `session_request_not_pending`, with `status`) or any other request (422
@@ -162,7 +164,7 @@ pub async fn ask(
     requested_start: NaiveDateTime,
     note: Option<String>,
     replaces_request_id: Option<Id>,
-) -> Result<SessionRequest, Error> {
+) -> Result<View, Error> {
     let requested_start = SessionDate::new(requested_start)?.into_inner();
     ensure_permits(permit, coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
@@ -171,6 +173,7 @@ pub async fn ask(
         requester,
         coach,
     } = lock_ask(&txn, permit).await?;
+    ensure_not_archived(&organization::find_by_id(&txn, relationship.organization_id).await?)?;
     let now = Utc::now().naive_utc();
     requested_time::ensure_not_in_past(requested_start, now)?;
     let notice_hours = coach.reschedule_notice_hours;
@@ -196,14 +199,14 @@ pub async fn ask(
     .await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_changed(db, event_publisher, &relationship).await;
-    Ok(SessionRequest::new(request, relationship.organization_id))
+    Ok(View::new(request, relationship.organization_id))
 }
 
-/// Schedules the session request `request_id` in `permit`'s relationship asks for, at its
-/// requested start and length, exactly as `permit`'s user creating it there would: the same
-/// meeting link, invite and event. The request becomes `accepted`, naming the session.
+/// Schedules the session `request` asks for in `permit`'s relationship, at its requested start
+/// and length, exactly as `permit`'s user creating it there would: the same meeting link,
+/// invite and event. The request becomes `accepted`, naming the session.
 ///
-/// Refuses: a request of another relationship (404); a request no longer pending (409
+/// Refuses: a request of another relationship (403); a request no longer pending (409
 /// `session_request_not_pending`, with `status`); a requested start that has passed (409
 /// `requested_time_passed`); and whatever creating the session refuses.
 pub async fn accept(
@@ -211,9 +214,8 @@ pub async fn accept(
     config: &Config,
     event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
-    request_id: Id,
-) -> Result<SessionRequest, Error> {
-    let request = find_in(db, permit.relationship().id, request_id, Error::not_found).await?;
+    request: Model,
+) -> Result<View, Error> {
     let (_, accepted) = with_permit::create(
         db,
         config,
@@ -229,18 +231,15 @@ pub async fn accept(
     )
     .await?;
     accepted
-        .map(|accepted| SessionRequest::new(accepted, permit.relationship().organization_id))
+        .map(|accepted| View::new(accepted, permit.relationship().organization_id))
         .ok_or_else(|| unsettled(request.id))
 }
 
 /// The create meant to settle request `id` committed without settling it.
-fn unsettled(id: Id) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(format!(
-            "session request {id} was not settled by the session created for it"
-        ))),
-    }
+pub(crate) fn unsettled(id: Id) -> Error {
+    Error::internal(format!(
+        "session request {id} was not settled by the session created for it"
+    ))
 }
 
 /// Takes back `caller`'s pending request `request_id` in `relationship`, even inside the notice
@@ -254,7 +253,7 @@ pub async fn withdraw(
     caller: &users::Model,
     relationship: &coaching_relationships::Model,
     request_id: Id,
-) -> Result<SessionRequest, Error> {
+) -> Result<View, Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (relationship, request) =
         lock_request(&txn, relationship, request_id, Error::not_found).await?;
@@ -263,7 +262,7 @@ pub async fn withdraw(
     let withdrawn = session_request::withdraw(&txn, request).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_changed(db, event_publisher, &relationship).await;
-    Ok(SessionRequest::new(withdrawn, relationship.organization_id))
+    Ok(View::new(withdrawn, relationship.organization_id))
 }
 
 /// Turns down request `request_id` in `permit`'s relationship, with `note` for the requester.
@@ -277,7 +276,7 @@ pub async fn decline(
     permit: &SchedulingPermit,
     request_id: Id,
     note: Option<String>,
-) -> Result<SessionRequest, Error> {
+) -> Result<View, Error> {
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (relationship, request) =
         lock_request(&txn, permit.relationship(), request_id, Error::not_found).await?;
@@ -285,7 +284,7 @@ pub async fn decline(
     let declined = session_request::decline(&txn, request, permit.user_id(), note).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_changed(db, event_publisher, &relationship).await;
-    Ok(SessionRequest::new(declined, relationship.organization_id))
+    Ok(View::new(declined, relationship.organization_id))
 }
 
 /// Records that `caller` saw how their request `request_id` in `relationship` ended, keeping
@@ -391,7 +390,7 @@ mod tests {
     use crate::goals;
     use crate::requests::Status;
     use crate::test_utils::coaching_session_request::pending;
-    use crate::test_utils::config::{composing_with, tiptap};
+    use crate::test_utils::config::{pointing_at_tiptap_with, tiptap, COMPOSING};
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, members,
@@ -450,6 +449,7 @@ mod tests {
             .append_query_results([[(coachee.clone(), coachee.roles[0].clone())]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[member(&relationship, relationship.coach_id)]])
+            .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([[replaced.clone()], [withdrawn], [created.clone()]])
             // The coach has left by the time the members are told.
             .append_query_results([members(&[relationship.coachee_id])])
@@ -557,12 +557,8 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
-        let config = composing_with(&[
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={}", server.url()),
-        ]);
+        let config = pointing_at_tiptap_with(&server.url(), &[COMPOSING]);
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results([[withdrawn.clone()]])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([both_participants_are_members(&relationship)])
@@ -574,7 +570,7 @@ mod tests {
             &config,
             &EventPublisher::new(),
             &coach_permit(relationship.clone()),
-            withdrawn.id,
+            withdrawn.clone(),
         )
         .await
         .err()
@@ -588,6 +584,13 @@ mod tests {
         assert!(
             sql.last().is_some_and(|last| last.contains(REQUESTS)),
             "the request check is the last statement: {sql:?}"
+        );
+        assert_eq!(
+            sql.iter()
+                .filter(|statement| statement.contains(REQUESTS))
+                .count(),
+            1,
+            "the request handed in is read again only by the check: {sql:?}"
         );
         assert!(!sql.iter().any(|statement| statement == "BEGIN"), "{sql:?}");
         documents.assert_async().await;
@@ -614,7 +617,6 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             // the pair lock, the notice stamp, a lock per conversation and the outbox write
             .append_exec_results([exec_ok(), exec_ok(), exec_ok(), exec_ok(), exec_ok()])
-            .append_query_results([[request.clone()]])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([both_participants_are_members(&relationship)])
@@ -637,7 +639,7 @@ mod tests {
             &config,
             &EventPublisher::new(),
             &coach_permit(relationship.clone()),
-            request.id,
+            request.clone(),
         )
         .await
         .expect("the request is accepted");

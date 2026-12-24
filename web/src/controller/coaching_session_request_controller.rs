@@ -30,11 +30,11 @@ use service::config::ApiVersion;
     params(ApiVersion),
     request_body = AskParams,
     responses(
-        (status = 201, description = "The request was made, `pending`; the transport status is 200 and the envelope's `status_code` 201", body = domain::coaching_session_request::SessionRequest),
+        (status = 201, description = "The request was made, `pending`; the transport status is 200 and the envelope's `status_code` 201", body = domain::coaching_session_request::View),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller is not a participant still in the organization, or may schedule the relationship's sessions (a coach or a colleague) and so schedules directly"),
         (status = 404, description = "Coaching relationship not found"),
-        (status = 409, description = "`details.reason` is `participant_not_a_member` (the coach is no longer in the organization, with `details.user_id` and `details.organization_id`), `inside_notice_period` (the requested start is sooner than the coach's notice allows, with `details.notice_hours`) or `session_request_not_pending` (`replaces_request_id` names one of the relationship's requests that already ended, with `details.status`)"),
+        (status = 409, description = "The organization is archived (`error` is `organization_archived`, no `details`), or `details.reason` is `participant_not_a_member` (the coach is no longer in the organization, with `details.user_id` and `details.organization_id`), `inside_notice_period` (the requested start is sooner than the coach's notice allows, with `details.notice_hours`) or `session_request_not_pending` (`replaces_request_id` names one of the relationship's requests that already ended, with `details.status`)"),
         (status = 422, description = "`error` is `validation_error`: `details.reason` is `requested_start_in_past` (the requested start has passed) or `invalid_session_request` (`replaces_request_id` names no request of this relationship); a `note` over 500 characters carries no `details`"),
     ),
     security(("cookie_auth" = []))
@@ -51,10 +51,7 @@ pub async fn create(
     );
 
     let permit: AskPermit =
-        match authorize_permit(&app_state, &user, params.coaching_relationship_id).await {
-            Ok(permit) => permit,
-            Err(rejection) => return Ok(rejection.into_response()),
-        };
+        authorize_permit(&app_state, &user, params.coaching_relationship_id).await?;
 
     let request = SessionRequestApi::ask(
         app_state.db_conn_ref(),
@@ -81,7 +78,7 @@ pub async fn create(
         ("id" = Uuid, Path, description = "Session request id"),
     ),
     responses(
-        (status = 200, description = "The request, now `withdrawn`", body = domain::coaching_session_request::SessionRequest),
+        (status = 200, description = "The request, now `withdrawn`", body = domain::coaching_session_request::View),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller is not a participant still in the organization, or did not make the request"),
         (status = 404, description = "Session request not found"),
@@ -121,11 +118,11 @@ pub async fn withdraw(
         ("id" = Uuid, Path, description = "Session request id"),
     ),
     responses(
-        (status = 200, description = "The request, now `accepted`, with the new session as `coaching_session_id`", body = domain::coaching_session_request::SessionRequest),
+        (status = 200, description = "The request, now `accepted`, with the new session as `coaching_session_id`", body = domain::coaching_session_request::View),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller may not schedule the relationship's sessions"),
         (status = 404, description = "Session request not found"),
-        (status = 409, description = "`details.reason` is `session_request_not_pending` (already answered, withdrawn or lapsed, with `details.status`), `requested_time_passed` (the requested start has passed) or `participant_not_a_member` (a participant is no longer in the organization, with `details.user_id` and `details.organization_id`)"),
+        (status = 409, description = "The organization is archived (`error` is `organization_archived`, no `details`), or `details.reason` is `session_request_not_pending` (already answered, withdrawn or lapsed, with `details.status`), `requested_time_passed` (the requested start has passed) or `participant_not_a_member` (a participant is no longer in the organization, with `details.user_id` and `details.organization_id`)"),
     ),
     security(("cookie_auth" = []))
 )]
@@ -141,7 +138,7 @@ pub async fn accept(
         &app_state.config,
         app_state.event_publisher.as_ref(),
         &permit,
-        request.id,
+        request,
     )
     .await?;
 
@@ -161,7 +158,7 @@ pub async fn accept(
     ),
     request_body(content = Option<DeclineParams>, description = "Optional: a note to the requester"),
     responses(
-        (status = 200, description = "The request, now `declined`, with the note as `answer_note`", body = domain::coaching_session_request::SessionRequest),
+        (status = 200, description = "The request, now `declined`, with the note as `answer_note`", body = domain::coaching_session_request::View),
         (status = 400, description = "A malformed body"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "The caller may not schedule the relationship's sessions"),

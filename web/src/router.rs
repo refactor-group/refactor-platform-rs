@@ -228,7 +228,7 @@ use utoipa_rapidoc::RapiDoc;
                 domain::coaching_session::SessionWithDisplayTitle,
                 domain::coaching_session_images::Model,
                 domain::coaching_session_move_requests::Model,
-                domain::coaching_session_request::SessionRequest,
+                domain::coaching_session_request::View,
                 domain::requests::Status,
                 domain::coaching_session_topics::Model,
                 domain::coaching_session_view::MarkViewed,

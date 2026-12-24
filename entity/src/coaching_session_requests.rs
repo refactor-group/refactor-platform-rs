@@ -5,7 +5,6 @@ use std::fmt;
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::requests::{self, Request, Status};
 use crate::{redacted, Id};
@@ -14,8 +13,7 @@ use crate::{redacted, Id};
 pub type Pending = requests::Pending<Model>;
 
 #[sea_orm::model]
-#[derive(Clone, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, ToSchema)]
-#[schema(as = entity::coaching_session_requests::Model)]
+#[derive(Clone, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
 #[sea_orm(
     schema_name = "refactor_platform",
     table_name = "coaching_session_requests"
@@ -25,35 +23,24 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Id,
     pub coaching_relationship_id: Id,
-    /// Who asked for the session.
     pub requester_id: Id,
-    /// The start asked for, naive UTC like a session's `date`.
+    /// Naive UTC, on the minute.
     pub requested_start: DateTime,
-    /// The length of the session asked for, in minutes, `1..=480` like a session's.
     pub duration_minutes: i16,
-    /// What the requester wrote, at most 500 characters; null when none or blank.
     pub note: Option<String>,
-    /// One of `pending`, waiting for the coach to answer; `accepted`, a session was scheduled
-    /// at the requested start; `declined`, the coach turned it down; `withdrawn`, the requester
-    /// took it back or replaced it with a newer request; or `lapsed`, the coach scheduled
-    /// another time instead, or the relationship changed kind.
     pub status: Status,
-    /// The session that settled the request: on `accepted`, the one at the requested start; on
-    /// `lapsed`, the one the coach scheduled at another time. Null on every other status, and on
-    /// an accepted or lapsed request whose session was later deleted.
+    /// The session that settled the request, if it still exists.
     pub coaching_session_id: Option<Id>,
     #[serde(skip_serializing)]
     pub answered_by_user_id: Option<Id>,
     #[serde(skip_serializing)]
     pub answered_at: Option<DateTimeWithTimeZone>,
-    /// What the coach wrote when declining, at most 500 characters; null when none or blank,
-    /// and on every other status.
+    /// The coach's note when declining.
     pub answer_note: Option<String>,
     /// When the requester saw how their request ended, or when it lapsed if they are never told.
     #[serde(skip_serializing)]
     pub requester_seen_at: Option<DateTimeWithTimeZone>,
     #[serde(skip_deserializing)]
-    #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeWithTimeZone,
     #[serde(skip_serializing)]
     pub updated_at: DateTimeWithTimeZone,

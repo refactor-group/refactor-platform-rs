@@ -166,8 +166,11 @@ pub(crate) async fn create_with_sessions(
     // RETURNING promises no order, and the email dates the first and last.
     sessions.sort_by_key(|session| session.date);
     coaching_session::stamp_inserted_notice(&txn, &relationship, &sessions).await?;
-    if let Some(first) = sessions.first() {
-        coaching_session_request::settle(&txn, request, first, acting_user_id).await?;
+    if let Some(request) = request {
+        let first = sessions
+            .first()
+            .ok_or_else(|| coaching_session_request::unsettled(request.id))?;
+        coaching_session_request::settle(&txn, Some(request), first, acting_user_id).await?;
     }
     // The new rows are written, so the outbox's conversation lock comes last.
     if let Some(notice) = &notice {
@@ -1306,6 +1309,7 @@ mod tests {
     use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
+    use crate::test_utils::config::pointing_at_tiptap;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
         membership_statements, no_pending_move_requests, statements, user_with_email, Mailbox,
@@ -1817,6 +1821,64 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// A series insert that returns no first session fails rather than commit the request it
+    /// names still pending.
+    #[tokio::test]
+    async fn a_series_with_no_session_to_settle_its_request_is_not_committed() {
+        let relationship = member_relationship(Id::new_v4());
+        let request = crate::test_utils::coaching_session_request::pending(&relationship);
+        let now = chrono::Utc::now();
+        let series = Model {
+            id: Id::new_v4(),
+            coaching_relationship_id: relationship.id,
+            rule: serde_json::json!({}),
+            ical_sequence: 0,
+            created_by_user_id: relationship.coach_id,
+            created_at: now.into(),
+            updated_at: now.into(),
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[coach_row("UTC")]])
+            // the pair lock and any notice stamp
+            .append_exec_results([exec_ok(), exec_ok()])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[series]])
+            .append_query_results([Vec::<coaching_sessions::Model>::new()])
+            .into_connection();
+
+        let err = create_with_sessions(
+            &db,
+            &test_config(),
+            relationship.id,
+            relationship.coach_id,
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(2),
+                requested_duration: Some(Duration::default()),
+            },
+            Some(Settle::Schedule(request.id)),
+        )
+        .await
+        .expect_err("a series that settles nothing is refused");
+
+        assert!(
+            matches!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Other(ref message))
+                    if message.contains("not settled")
+            ),
+            "{err:?}"
+        );
+        let sql = statements(db);
+        assert!(
+            !sql.iter().any(|statement| statement == "COMMIT"),
+            "{sql:?}"
+        );
+    }
+
     /// Series delete: future sessions are loaded, locked, bulk-deleted, and
     /// then the series row itself is removed. Past sessions are not touched.
     /// Tiptap is never reached because no future session has a
@@ -2155,11 +2217,7 @@ mod tests {
     }
 
     fn test_config() -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            "--tiptap-url=http://127.0.0.1:0",
-        ])
+        pointing_at_tiptap("http://127.0.0.1:0")
     }
 
     /// A weekly series of `n` sessions, one on each slot of its stored rule.

@@ -25,7 +25,7 @@ use service::config::ApiVersion;
         IndexParams,
     ),
     responses(
-        (status = 200, description = "The requests, oldest first", body = [domain::coaching_session_request::SessionRequest]),
+        (status = 200, description = "The requests, oldest first", body = [domain::coaching_session_request::View]),
         (status = 400, description = "A malformed `user_id` or `organization_id`"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "`user_id` is not the signed-in user"),

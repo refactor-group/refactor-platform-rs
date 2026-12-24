@@ -13,12 +13,17 @@ use domain::error::{
 use log::*;
 use sea_orm::Iterable;
 
+use crate::extractors::Rejection;
+
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Debug)]
 pub enum Error {
     Domain(DomainError),
     Web(WebErrorKind),
+    /// An authorization check a handler ran on an id in its body, answered as its extractor
+    /// would answer it.
+    Rejected(Rejection),
 }
 
 #[derive(Debug)]
@@ -68,6 +73,7 @@ impl IntoResponse for Error {
         match self {
             Error::Domain(ref domain_error) => self.handle_domain_error(domain_error),
             Error::Web(ref web_error_kind) => self.handle_web_error(web_error_kind),
+            Error::Rejected(rejection) => rejection.into_response(),
         }
     }
 }

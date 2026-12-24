@@ -146,17 +146,10 @@ fn network_failure() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use mockito::{Server, ServerGuard};
-    use service::config::Config;
 
-    fn test_config(url: &str) -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={url}"),
-        ])
-    }
+    use super::*;
+    use crate::test_utils::config::pointing_at_tiptap;
 
     /// A 409 from Tiptap means the document already exists. The gateway treats
     /// that as success so a retried hydration converges on the existing doc
@@ -171,7 +164,7 @@ mod tests {
             .create_async()
             .await;
 
-        let tiptap = TiptapDocument::new(&test_config(&server.url()))
+        let tiptap = TiptapDocument::new(&pointing_at_tiptap(&server.url()))
             .await
             .expect("client builds from test config");
 
@@ -189,7 +182,7 @@ mod tests {
             .with_body(body)
             .create_async()
             .await;
-        let tiptap = TiptapDocument::new(&test_config(&server.url()))
+        let tiptap = TiptapDocument::new(&pointing_at_tiptap(&server.url()))
             .await
             .expect("client builds from test config");
         (server, tiptap)
@@ -247,7 +240,7 @@ mod tests {
             .with_status(204)
             .create_async()
             .await;
-        let tiptap = TiptapDocument::new(&test_config(&server.url()))
+        let tiptap = TiptapDocument::new(&pointing_at_tiptap(&server.url()))
             .await
             .expect("client builds from test config");
 

@@ -1,6 +1,6 @@
 //! Helpers for mock database tests: membership fixtures and statement assertions.
 
-use crate::test_utils::config::composing_with;
+use crate::test_utils::config::sending_to;
 use crate::Id;
 use crate::{coaching_relationships, organizations};
 use mockito::{Matcher, Mock, ServerGuard};
@@ -178,13 +178,7 @@ impl Mailbox {
 
     /// A config sending every session and series email, and Tiptap calls, here.
     pub(crate) fn config(&self) -> Config {
-        let url = self.server.url();
-        composing_with(&[
-            "--resend-api-key=test_api_key",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={url}"),
-            &format!("--resend-base-url={url}"),
-        ])
+        sending_to(&self.server.url())
     }
 
     /// The `to` address of every email sent so far.

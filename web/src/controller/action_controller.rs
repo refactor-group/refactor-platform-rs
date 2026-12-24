@@ -87,11 +87,8 @@ pub async fn create(
 ) -> Result<Response, Error> {
     debug!("POST Create a New Action from: {:?}", request.action);
 
-    let relationship =
-        match authorize_session(&app_state, &user, request.action.coaching_session_id).await {
-            Ok((_, relationship)) => relationship,
-            Err(rejection) => return Ok(rejection.into_response()),
-        };
+    let (_, relationship) =
+        authorize_session(&app_state, &user, request.action.coaching_session_id).await?;
     validate_assignees(&relationship, &request)?;
     CoachingRelationshipApi::ensure_assignees_are_members(
         app_state.db_conn_ref(),

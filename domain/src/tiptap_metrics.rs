@@ -251,17 +251,11 @@ fn aggregate_by_org(docs: &[Document], rows: &[SessionOrgRow]) -> Vec<OrgMetrics
 // ------------------------------------------------
 #[cfg(test)]
 mod tests {
-    use super::*;
     use mockito::Server;
     use serde_json::json;
 
-    fn test_config(tiptap_url: &str) -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={tiptap_url}"),
-        ])
-    }
+    use super::*;
+    use crate::test_utils::config::pointing_at_tiptap;
 
     /// Three documents: two live (sizes 1000, 500) + one archived. Asserts
     /// the fold's branch logic counts and sums correctly, and that archived
@@ -288,7 +282,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let totals = platform_totals(&config).await?;
 
         assert_eq!(totals.total_documents, 2);

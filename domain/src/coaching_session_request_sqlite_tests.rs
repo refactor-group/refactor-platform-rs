@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, DurationRound, NaiveDateTime, TimeDelta, Utc};
-use entity_api::coaching_session_request::{self, Model, Pending, SessionRequest};
+use entity_api::coaching_session_request::{self, Model, Pending, View};
 use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
@@ -15,12 +15,13 @@ use crate::coaching_session::{with_permit, Frequency, Recurrence};
 use crate::coaching_session_requests;
 use crate::coaching_session_series::{self, Timing};
 use crate::duration::Duration;
-use crate::error::{DomainErrorKind, Error};
+use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, permit, remove_roles, seed_content_free_session, seed_relationship,
+    archive_organization, make_colleagues, permit, remove_roles, seed_content_free_session,
+    seed_relationship,
 };
 use crate::test_utils::sqlite::read_back::{
     relationship_series, relationship_sessions, session_request,
@@ -140,7 +141,7 @@ async fn shown_views(
     db: &DatabaseConnection,
     viewer: &Visibility,
     organization_id: Option<Id>,
-) -> Vec<SessionRequest> {
+) -> Vec<View> {
     coaching_session_request::find_shown_to(db, viewer, organization_id, Utc::now().naive_utc())
         .await
         .expect("the requests read")
@@ -533,7 +534,7 @@ impl Pair {
         requested_start: NaiveDateTime,
         note: Option<String>,
         replaces: Option<Id>,
-    ) -> Result<SessionRequest, Error> {
+    ) -> Result<View, Error> {
         ask(
             db,
             &EventPublisher::new(),
@@ -547,7 +548,7 @@ impl Pair {
     }
 
     /// The coachee asks for a session a month ahead.
-    async fn ask(&self, db: &DatabaseConnection) -> Result<SessionRequest, Error> {
+    async fn ask(&self, db: &DatabaseConnection) -> Result<View, Error> {
         self.ask_with(db, a_month_ahead(), None, None).await
     }
 
@@ -557,7 +558,7 @@ impl Pair {
         db: &DatabaseConnection,
         by: Id,
         request_id: Id,
-    ) -> Result<SessionRequest, Error> {
+    ) -> Result<View, Error> {
         withdraw(
             db,
             &EventPublisher::new(),
@@ -574,7 +575,7 @@ impl Pair {
         db: &DatabaseConnection,
         request_id: Id,
         note: Option<String>,
-    ) -> Result<SessionRequest, Error> {
+    ) -> Result<View, Error> {
         decline(
             db,
             &EventPublisher::new(),
@@ -586,18 +587,14 @@ impl Pair {
     }
 
     /// The coach accepts request `request_id`.
-    async fn accept(
-        &self,
-        db: &DatabaseConnection,
-        request_id: Id,
-    ) -> Result<SessionRequest, Error> {
+    async fn accept(&self, db: &DatabaseConnection, request_id: Id) -> Result<View, Error> {
         let (_tiptap, config) = tiptap().await;
         accept(
             db,
             &config,
             &EventPublisher::new(),
             &self.scheduling_permit(db).await,
-            request_id,
+            session_request(db, request_id).await,
         )
         .await
     }
@@ -843,6 +840,39 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
             (409, "participant_not_a_member".into())
         );
         assert_eq!(details["user_id"], p.coach.to_string());
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn asking_in_an_archived_organization_is_refused_and_stores_nothing() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let permit = p.ask_permit(&db).await;
+        archive_organization(&db, p.organization_id, p.coach).await;
+
+        let err = ask(
+            &db,
+            &EventPublisher::new(),
+            &permit,
+            p.relationship_id,
+            a_month_ahead(),
+            None,
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                refused(err).error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Entity(
+                    EntityErrorKind::OrganizationArchived
+                ))
+            ),
+            "an archived organization is refused"
+        );
         assert_eq!(statuses(&db).await, vec![]);
     })
     .await
@@ -1176,9 +1206,10 @@ async fn a_request_of_another_relationship_is_not_found() {
             refusal(refused(second.decline(&db, request.id, None).await)).0,
             404
         );
+        // Accept is handed the request, and the permit refuses its relationship.
         assert_eq!(
             refusal(refused(second.accept(&db, request.id).await)).0,
-            404
+            403
         );
         assert_eq!(
             refusal(refused(
@@ -1427,6 +1458,7 @@ async fn a_series_settles_the_request_by_its_first_session() {
         let db = mirrored_database().await;
         for (offset, settled) in [
             (TimeDelta::zero(), Status::Accepted),
+            (TimeDelta::seconds(30), Status::Accepted),
             (TimeDelta::days(1), Status::Lapsed),
         ] {
             let p = pair(&db).await;
