@@ -1,19 +1,20 @@
-//! The one write that ends a pending request, shared by every request table.
+//! The one write that ends a pending request, and the reads of the requests whose coach is
+//! owed an email, shared by every request table.
 //!
 //! A request leaves `pending` once. Every write to a pending request goes through
 //! [`update_pending`], which changes only rows still pending, so none changes a request that
 //! has already ended.
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter,
-    QuerySelect,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, ExprTrait, Order,
+    QueryFilter, QueryOrder, QuerySelect, Select,
 };
 
 use crate::error::{check_text_length, only_updated, Error};
 use crate::requests::{Pending, Request, Status};
-use crate::Id;
+use crate::{lease, Id};
 
 /// A table of requests that end once, answered by a user at a time.
 pub(crate) trait Table: EntityTrait<Model: Request> {
@@ -33,6 +34,13 @@ pub(crate) trait Table: EntityTrait<Model: Request> {
     fn requester_seen_at_column() -> Self::Column;
     /// The column holding the start the request asks for.
     fn requested_start_column() -> Self::Column;
+    /// The column holding when the request was made.
+    fn created_at_column() -> Self::Column;
+    /// The column holding when the coach was emailed about the request.
+    fn coach_notified_at_column() -> Self::Column;
+    /// Narrows `query` to the requests this table owes their coach an email at `now`, past the
+    /// rule every table shares.
+    fn coach_notice_rule(query: Select<Self>, now: NaiveDateTime) -> Select<Self>;
 }
 
 /// Marks `request` `withdrawn`.
@@ -109,8 +117,87 @@ pub(crate) async fn find_pending_for_update<E: Table>(
 
 /// Requests whose requested start hasn't passed by `now`, naive UTC: the query form of
 /// [`crate::requests::time_passed`], negated.
-pub(crate) fn requested_time_ahead<E: Table>(now: NaiveDateTime) -> SimpleExpr {
+fn requested_time_ahead<E: Table>(now: NaiveDateTime) -> SimpleExpr {
     E::requested_start_column().gt(now)
+}
+
+/// Pending requests whose requested start is still ahead at `now`.
+pub(crate) fn answerable<E: Table>(now: NaiveDateTime) -> Condition {
+    Condition::all()
+        .add(E::status_column().eq(Status::Pending))
+        .add(requested_time_ahead::<E>(now))
+}
+
+/// Up to `limit` requests whose coach is owed an email at `now`, oldest first, made at least
+/// `settle` ago.
+pub(crate) async fn find_due_coach_notices<E: Table>(
+    db: &impl ConnectionTrait,
+    now: NaiveDateTime,
+    settle: TimeDelta,
+    limit: u64,
+) -> Result<Vec<Id>, Error> {
+    Ok(owed_coach_notices::<E>(now)
+        .filter(E::created_at_column().lte(lease::utc(now - settle)))
+        .order_by(E::created_at_column(), Order::Asc)
+        .order_by(E::id_column(), Order::Asc)
+        .limit(limit)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
+/// Whether request `id`'s coach is owed an email at `now`.
+pub(crate) async fn is_coach_notice_owed<E: Table>(
+    db: &impl ConnectionTrait,
+    id: Id,
+    now: NaiveDateTime,
+) -> Result<bool, Error> {
+    Ok(owed_coach_notices::<E>(now)
+        .filter(E::id_column().eq(id))
+        .into_tuple::<Id>()
+        .one(db)
+        .await?
+        .is_some())
+}
+
+/// The ids of the requests whose coach is owed an email at `now`: answerable, the coach not
+/// yet emailed, and owed by the table's own [`Table::coach_notice_rule`].
+fn owed_coach_notices<E: Table>(now: NaiveDateTime) -> Select<E> {
+    E::coach_notice_rule(
+        E::find()
+            .select_only()
+            .column(E::id_column())
+            .filter(answerable::<E>(now))
+            .filter(E::coach_notified_at_column().is_null()),
+        now,
+    )
+}
+
+/// Records request `id`'s coach handled now: emailed, or never to be.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
+/// already recorded.
+pub(crate) async fn mark_coach_notified<E: Table>(
+    db: &impl ConnectionTrait,
+    id: Id,
+) -> Result<(), Error> {
+    let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
+    changes.set(
+        E::coach_notified_at_column(),
+        Some(Utc::now().fixed_offset()).into(),
+    );
+    update_pending::<E>(
+        db,
+        E::id_column()
+            .eq(id)
+            .and(E::coach_notified_at_column().is_null()),
+        changes,
+    )
+    .await
+    .and_then(only_updated)
+    .map(drop)
 }
 
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes

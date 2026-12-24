@@ -6,8 +6,9 @@ use entity::{
     user_roles, Id,
 };
 use sea_orm::{
-    entity::prelude::*, ActiveValue::Set, ConnectionTrait, ExprTrait, IntoActiveModel, JoinType,
-    QuerySelect, SqlErr, TransactionSession, TransactionTrait, TryIntoModel,
+    entity::prelude::*, sea_query::SimpleExpr, ActiveValue::Set, ConnectionTrait, ExprTrait,
+    IntoActiveModel, JoinType, QuerySelect, SqlErr, TransactionSession, TransactionTrait,
+    TryIntoModel,
 };
 use slugify::slugify;
 use std::collections::HashMap;
@@ -28,10 +29,15 @@ fn apply_status_filter(
     status: StatusFilter,
 ) -> Select<Organizations> {
     match status {
-        StatusFilter::Active => query.filter(Column::ArchivedAt.is_null()),
-        StatusFilter::Archived => query.filter(Column::ArchivedAt.is_not_null()),
+        StatusFilter::Active => query.filter(archived().not()),
+        StatusFilter::Archived => query.filter(archived()),
         StatusFilter::All => query,
     }
+}
+
+/// Archived organizations.
+pub(crate) fn archived() -> SimpleExpr {
+    Column::ArchivedAt.is_not_null()
 }
 
 /// Upper bound on organization name length. The column is an unbounded `varchar`,
@@ -383,7 +389,7 @@ mod tests {
         let user_id = Id::new_v4();
         let _ = find_by_user(&db, user_id, StatusFilter::Active).await;
 
-        // Active filter adds an "archived_at" IS NULL predicate to the org query.
+        // The default filter leaves out archived organizations.
         assert_eq!(
             db.into_transaction_log(),
             [
@@ -394,7 +400,7 @@ mod tests {
                 ),
                 Transaction::from_sql_and_values(
                     DatabaseBackend::Postgres,
-                    r#"SELECT DISTINCT "organizations"."id", "organizations"."name", "organizations"."logo", "organizations"."slug", "organizations"."created_at", "organizations"."updated_at", "organizations"."archived_at", "organizations"."archived_by" FROM "refactor_platform"."organizations" INNER JOIN "refactor_platform"."user_roles" ON "organizations"."id" = "user_roles"."organization_id" WHERE "user_roles"."user_id" = $1 AND "organizations"."archived_at" IS NULL"#,
+                    r#"SELECT DISTINCT "organizations"."id", "organizations"."name", "organizations"."logo", "organizations"."slug", "organizations"."created_at", "organizations"."updated_at", "organizations"."archived_at", "organizations"."archived_by" FROM "refactor_platform"."organizations" INNER JOIN "refactor_platform"."user_roles" ON "organizations"."id" = "user_roles"."organization_id" WHERE "user_roles"."user_id" = $1 AND (NOT "organizations"."archived_at" IS NOT NULL)"#,
                     [user_id.into()]
                 )
             ]

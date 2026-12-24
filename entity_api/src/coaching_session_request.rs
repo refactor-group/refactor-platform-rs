@@ -4,22 +4,22 @@
 //! leaves `pending` once: answered (`accepted`, `declined`), taken back (`withdrawn`), or
 //! overtaken (`lapsed`) when the coach schedules another time or the relationship changes kind.
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use sea_orm::{
-    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, JoinType, Order, QueryOrder,
-    QuerySelect, QueryTrait, SelectTwo,
+    entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, ExprTrait, JoinType, Order,
+    QueryOrder, QuerySelect, QueryTrait, SelectTwo,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::coaching_relationship::accessible_to;
+use crate::coaching_relationship::{accessible_to, both_seats_are_members, organization_archived};
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
 use crate::error::Error;
 use crate::request::{
-    self, answered, checked_note, lapsed, requested_time_ahead, unseen_ending, update_pending,
-    write, Lapse, Table,
+    self, answerable, answered, checked_note, lapsed, unseen_ending, update_pending, write, Lapse,
+    Table,
 };
 use crate::requests::Status;
 use crate::Id;
@@ -111,6 +111,7 @@ pub async fn create(
         answered_at: Set(None),
         answer_note: Set(None),
         requester_seen_at: Set(None),
+        coach_notified_at: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
@@ -166,7 +167,7 @@ pub async fn find_shown_to(
         })
         .filter(
             Condition::any()
-                .add(answerable(now))
+                .add(answerable::<Entity>(now))
                 .add(unseen_endings_of(viewer.user_id)),
         )
         .order_by(Column::CreatedAt, Order::Asc)
@@ -188,13 +189,6 @@ fn with_organization() -> SelectTwo<Entity, coaching_relationships::Entity> {
 /// A request read with its relationship, as its readers see it.
 fn view((request, relationship): (Model, Option<coaching_relationships::Model>)) -> Option<View> {
     relationship.map(|relationship| View::new(request, relationship.organization_id))
-}
-
-/// Pending requests whose requested start is still ahead at `now`.
-fn answerable(now: NaiveDateTime) -> Condition {
-    Condition::all()
-        .add(Column::Status.eq(Status::Pending))
-        .add(requested_time_ahead::<Entity>(now))
 }
 
 /// `requester_id`'s requests that ended in a way they are told of and have not marked seen.
@@ -284,6 +278,38 @@ pub async fn lapse_pending_for_relationship(
     .await
 }
 
+/// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
+/// least `settle` ago and owed by [`is_coach_notice_owed`]'s rule.
+pub async fn find_due_coach_notices(
+    db: &impl ConnectionTrait,
+    now: NaiveDateTime,
+    settle: TimeDelta,
+    limit: u64,
+) -> Result<Vec<Id>, Error> {
+    request::find_due_coach_notices::<Entity>(db, now, settle, limit).await
+}
+
+/// Whether request `id`'s coach is owed an email at `now`: it is pending, the coach not yet
+/// emailed, its requested start still ahead, with both participants still in the
+/// relationship's organization and that organization not archived.
+pub async fn is_coach_notice_owed(
+    db: &impl ConnectionTrait,
+    id: Id,
+    now: NaiveDateTime,
+) -> Result<bool, Error> {
+    request::is_coach_notice_owed::<Entity>(db, id, now).await
+}
+
+/// Records request `id`'s coach handled now: emailed, or never to be.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
+/// already recorded.
+pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
+    request::mark_coach_notified::<Entity>(db, id).await
+}
+
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
 /// nothing unless the request was accepted, declined or lapsed.
 pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
@@ -321,5 +347,20 @@ impl Table for Entity {
 
     fn requested_start_column() -> Column {
         Column::RequestedStart
+    }
+
+    fn created_at_column() -> Column {
+        Column::CreatedAt
+    }
+
+    fn coach_notified_at_column() -> Column {
+        Column::CoachNotifiedAt
+    }
+
+    fn coach_notice_rule(query: Select<Entity>, _now: NaiveDateTime) -> Select<Entity> {
+        query
+            .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
+            .filter(both_seats_are_members())
+            .filter(organization_archived().not())
     }
 }

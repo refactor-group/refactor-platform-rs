@@ -14,7 +14,7 @@ use entity::{
     coaching_relationships::{self, viewer_of, ActiveModel, Entity, Model, Viewer, Visibility},
     coaching_sessions,
     duration::{MAX_DURATION_MINUTES, MIN_DURATION_MINUTES},
-    users, Id,
+    organizations, users, Id,
 };
 use log::*;
 use sea_orm::{
@@ -565,6 +565,17 @@ pub(crate) fn both_seats_are_members() -> Condition {
     Condition::all()
         .add(seat_is_member(Seat::CoachId))
         .add(seat_is_member(Seat::CoacheeId))
+}
+
+/// Whether the organization of the relationship in the query is archived.
+pub(crate) fn organization_archived() -> SimpleExpr {
+    coaching_relationships::Column::OrganizationId.in_subquery(
+        organizations::Entity::find()
+            .select_only()
+            .column(organizations::Column::Id)
+            .filter(organization::archived())
+            .into_query(),
+    )
 }
 
 /// Joins a relationship select to its coach and coachee and selects their names and emails.

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, Utc};
-use entity_api::coaching_session_move_request::{self, Model, Pending, MAX_NOTE_LEN};
+use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests;
 use entity_api::error::EntityApiErrorKind;
 use entity_api::requests::Status;
@@ -31,10 +31,11 @@ use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
+use crate::test_utils::request::{pending, ENDED, SETTLE};
 use crate::test_utils::sqlite::fixture::{
-    change_move_request, make_colleagues, member_relationship, permit, record_move, remove_roles,
-    request_move, seed_content_free_session, seed_relationship, seed_session_starting_in,
-    set_requested_start,
+    archive_organization, change_move_request, make_colleagues, member_relationship, permit,
+    record_move, remove_roles, request_move, seed_content_free_session, seed_relationship,
+    seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -73,11 +74,6 @@ async fn seed_request(
     .insert(db)
     .await
     .expect("the request is seeded")
-}
-
-/// `request`, which must be pending, as a [`Pending`].
-fn pending(request: Model) -> Pending {
-    Pending::verify(request).expect("the request is pending")
 }
 
 async fn create(
@@ -1683,17 +1679,6 @@ async fn the_relationship_read_carries_the_coachs_notice() {
     .await;
 }
 
-/// Every status a request can end in.
-const ENDED: [Status; 4] = [
-    Status::Accepted,
-    Status::Declined,
-    Status::Withdrawn,
-    Status::Lapsed,
-];
-
-/// How long a request waits before its coach is owed an email, in the coach notice tests.
-const SETTLE: TimeDelta = TimeDelta::minutes(10);
-
 impl Scene {
     /// A request on the scene's session by its coachee in `status`, made `ago` before now.
     async fn request_made(&self, status: Status, ago: TimeDelta) -> Model {
@@ -1803,6 +1788,19 @@ async fn a_request_is_not_due_once_the_coachee_left_the_organization() {
         s.request_made(Status::Pending, TimeDelta::hours(1)).await;
 
         remove_roles(&s.db, s.coachee, s.organization_id).await;
+
+        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_its_organization_is_archived() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
+
+        archive_organization(&s.db, s.organization_id, s.coach).await;
 
         assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
     })

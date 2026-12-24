@@ -22,4 +22,6 @@ pub(crate) mod model;
 pub(crate) mod proof;
 #[cfg(test)]
 pub(crate) mod recording_bot;
+#[cfg(test)]
+pub(crate) mod request;
 pub mod sqlite;

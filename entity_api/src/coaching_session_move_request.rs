@@ -13,16 +13,14 @@ use sea_orm::{
     JoinType, Order, QueryOrder, QuerySelect,
 };
 
-use crate::coaching_relationship::both_seats_are_members;
+use crate::coaching_relationship::{both_seats_are_members, organization_archived};
 use crate::coaching_session::not_started;
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation};
 use crate::coaching_session_pending_reschedule::is_unannounced;
-use crate::error::{only_updated, Error};
-use crate::request::{
-    self, answered, checked_note, end_each, lapsed, requested_time_ahead, update_pending, Table,
-};
+use crate::error::Error;
+use crate::request::{self, answered, checked_note, end_each, lapsed, update_pending, Table};
 use crate::requests::Status;
-use crate::{coaching_sessions, lease, Id};
+use crate::{coaching_sessions, Id};
 
 pub use crate::coaching_session_move_requests::{Model, Pending};
 pub use crate::request::Lapse;
@@ -148,56 +146,19 @@ pub async fn find_due_coach_notices(
     settle: TimeDelta,
     limit: u64,
 ) -> Result<Vec<Id>, Error> {
-    Ok(owed_coach_notices(now)
-        .filter(Column::CreatedAt.lte(lease::utc(now - settle)))
-        .order_by(Column::CreatedAt, Order::Asc)
-        .order_by(Column::Id, Order::Asc)
-        .limit(limit)
-        .into_tuple()
-        .all(db)
-        .await?)
+    request::find_due_coach_notices::<Entity>(db, now, settle, limit).await
 }
 
 /// Whether request `id`'s coach is owed an email at `now`: it is pending, the coach not yet
 /// emailed, its requested start still ahead, on a session that hasn't started and has no
 /// schedule change participants haven't been told, with both participants still in the
-/// relationship's organization.
+/// relationship's organization and that organization not archived.
 pub async fn is_coach_notice_owed(
     db: &impl ConnectionTrait,
     id: Id,
     now: NaiveDateTime,
 ) -> Result<bool, Error> {
-    Ok(owed_coach_notices(now)
-        .filter(Column::Id.eq(id))
-        .into_tuple::<Id>()
-        .one(db)
-        .await?
-        .is_some())
-}
-
-/// The ids of the requests whose coach is owed an email at `now`, by
-/// [`is_coach_notice_owed`]'s rule.
-fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
-    Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .join(JoinType::InnerJoin, Relation::CoachingSessions.def())
-        .join(
-            JoinType::InnerJoin,
-            coaching_sessions::Relation::CoachingRelationships.def(),
-        )
-        .filter(Column::Status.eq(Status::Pending))
-        .filter(Column::CoachNotifiedAt.is_null())
-        .filter(requested_time_ahead::<Entity>(now))
-        .filter(not_started(now))
-        .filter(
-            is_unannounced(Expr::col((
-                coaching_sessions::Entity,
-                coaching_sessions::Column::Id,
-            )))
-            .not(),
-        )
-        .filter(both_seats_are_members())
+    request::is_coach_notice_owed::<Entity>(db, id, now).await
 }
 
 /// Records request `id`'s coach handled now: emailed, or never to be.
@@ -207,17 +168,7 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
 /// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
 /// already recorded.
 pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-    update_pending::<Entity>(
-        db,
-        Column::Id.eq(id).and(Column::CoachNotifiedAt.is_null()),
-        ActiveModel {
-            coach_notified_at: Set(Some(Utc::now().into())),
-            ..Default::default()
-        },
-    )
-    .await
-    .and_then(only_updated)
-    .map(drop)
+    request::mark_coach_notified::<Entity>(db, id).await
 }
 
 /// Lapses `requests` as `lapse` says and returns the rows it changed.
@@ -296,7 +247,7 @@ pub async fn find_shown_to<'a>(
             .get(&request.coaching_session_id)
             .is_some_and(|session| request.tells_requester(session))
     });
-    let answerable = rows.into_iter().filter(|request| {
+    let open = rows.into_iter().filter(|request| {
         request.status == Status::Pending
             && sessions
                 .get(&request.coaching_session_id)
@@ -305,7 +256,7 @@ pub async fn find_shown_to<'a>(
 
     // Pending comes last, so it wins over an ending on the same session.
     Ok(endings
-        .chain(answerable)
+        .chain(open)
         .map(|request| (request.coaching_session_id, request))
         .collect())
 }
@@ -341,5 +292,32 @@ impl Table for Entity {
 
     fn requested_start_column() -> Column {
         Column::RequestedStart
+    }
+
+    fn created_at_column() -> Column {
+        Column::CreatedAt
+    }
+
+    fn coach_notified_at_column() -> Column {
+        Column::CoachNotifiedAt
+    }
+
+    fn coach_notice_rule(query: Select<Entity>, now: NaiveDateTime) -> Select<Entity> {
+        query
+            .join(JoinType::InnerJoin, Relation::CoachingSessions.def())
+            .join(
+                JoinType::InnerJoin,
+                coaching_sessions::Relation::CoachingRelationships.def(),
+            )
+            .filter(not_started(now))
+            .filter(
+                is_unannounced(Expr::col((
+                    coaching_sessions::Entity,
+                    coaching_sessions::Column::Id,
+                )))
+                .not(),
+            )
+            .filter(both_seats_are_members())
+            .filter(organization_archived().not())
     }
 }

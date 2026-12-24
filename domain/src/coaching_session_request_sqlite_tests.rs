@@ -20,6 +20,7 @@ use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
 use crate::test_utils::model::weekly;
+use crate::test_utils::request::{pending, ENDED, SETTLE};
 use crate::test_utils::sqlite::fixture::{
     archive_organization, make_colleagues, member_relationship, permit, remove_roles,
     seed_content_free_session,
@@ -82,6 +83,7 @@ async fn seed_request(
         answered_at: Set(None),
         answer_note: Set(None),
         requester_seen_at: Set(None),
+        coach_notified_at: Set(None),
         created_at: Set(created_at.into()),
         updated_at: Set(created_at.into()),
     }
@@ -114,11 +116,6 @@ async fn create(db: &DatabaseConnection, pair: &Pair) -> Result<Model, entity_ap
         None,
     )
     .await
-}
-
-/// `request`, which must be pending, as a [`Pending`].
-fn pending(request: Model) -> Pending {
-    Pending::verify(request).expect("the request is pending")
 }
 
 /// The ids of the requests `viewer` is shown now, in `organization_id` when given, in order.
@@ -1524,6 +1521,248 @@ async fn a_request_one_create_settled_refuses_the_next_and_nothing_more_is_writt
             (409, "session_request_not_pending".into(), "accepted".into())
         );
         assert_eq!(p.sessions(&db).await, sessions);
+    })
+    .await
+}
+
+impl Pair {
+    /// The coachee's request in `status` for `requested_start`, made at `created_at`.
+    async fn asked(
+        &self,
+        db: &DatabaseConnection,
+        status: Status,
+        requested_start: NaiveDateTime,
+        created_at: DateTime<Utc>,
+    ) -> Model {
+        seed_request(
+            db,
+            self.relationship_id,
+            self.coachee,
+            status,
+            requested_start,
+            created_at,
+        )
+        .await
+    }
+
+    /// The coachee's request in `status` for a start ahead, made `ago` before now.
+    async fn asked_ago(&self, db: &DatabaseConnection, status: Status, ago: TimeDelta) -> Model {
+        self.asked(db, status, a_month_ahead(), Utc::now() - ago)
+            .await
+    }
+}
+
+/// The requests whose coach is owed an email at `now`, at most `limit`.
+async fn due_at(db: &DatabaseConnection, now: NaiveDateTime, limit: u64) -> Vec<Id> {
+    coaching_session_request::find_due_coach_notices(db, now, SETTLE, limit)
+        .await
+        .expect("the due notices read")
+}
+
+/// The requests whose coach is owed an email now.
+async fn due(db: &DatabaseConnection) -> Vec<Id> {
+    due_at(db, Utc::now().naive_utc(), 10).await
+}
+
+#[tokio::test]
+async fn a_request_pending_past_the_settle_is_due_and_one_inside_it_is_not() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let settled = pair(&db)
+            .await
+            .asked_ago(&db, Status::Pending, SETTLE + TimeDelta::minutes(1))
+            .await;
+        pair(&db)
+            .await
+            .asked_ago(&db, Status::Pending, SETTLE - TimeDelta::minutes(1))
+            .await;
+
+        assert_eq!(due(&db).await, vec![settled.id]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_made_exactly_the_settle_ago_is_due() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let now = Utc::now();
+        let request = pair(&db)
+            .await
+            .asked(&db, Status::Pending, a_month_ahead(), now - SETTLE)
+            .await;
+
+        assert_eq!(due_at(&db, now.naive_utc(), 10).await, vec![request.id]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_is_owed_until_its_coach_is_marked_emailed() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let request = pair(&db)
+            .await
+            .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
+            .await;
+        let owed = || async {
+            coaching_session_request::is_coach_notice_owed(&db, request.id, Utc::now().naive_utc())
+                .await
+                .expect("the notice reads")
+        };
+        assert!(owed().await);
+
+        coaching_session_request::mark_coach_notified(&db, request.id)
+            .await
+            .expect("the coach is marked emailed");
+
+        assert!(!owed().await);
+        assert_eq!(due(&db).await, Vec::<Id>::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_ended_request_is_not_due() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        for status in ENDED {
+            p.asked_ago(&db, status, TimeDelta::hours(1)).await;
+        }
+
+        assert_eq!(due(&db).await, Vec::<Id>::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_whose_requested_start_is_now_or_passed_is_not_due() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let now = Utc::now();
+        for start in [now, now - TimeDelta::minutes(1)] {
+            pair(&db)
+                .await
+                .asked(
+                    &db,
+                    Status::Pending,
+                    start.naive_utc(),
+                    now - TimeDelta::hours(1),
+                )
+                .await;
+        }
+
+        assert_eq!(due_at(&db, now.naive_utc(), 10).await, Vec::<Id>::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_either_participant_left_the_organization() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let (coach_left, coachee_left) = (pair(&db).await, pair(&db).await);
+        coach_left
+            .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
+            .await;
+        coachee_left
+            .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
+            .await;
+
+        remove_roles(&db, coach_left.coach, coach_left.organization_id).await;
+        remove_roles(&db, coachee_left.coachee, coachee_left.organization_id).await;
+
+        assert_eq!(due(&db).await, Vec::<Id>::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_its_organization_is_archived() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.asked_ago(&db, Status::Pending, TimeDelta::hours(1)).await;
+
+        archive_organization(&db, p.organization_id, p.coach).await;
+
+        assert_eq!(due(&db).await, Vec::<Id>::new());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn due_requests_come_oldest_first_up_to_the_limit() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let mut made = Vec::new();
+        for hours_ago in [1, 3, 2] {
+            made.push(
+                pair(&db)
+                    .await
+                    .asked_ago(&db, Status::Pending, TimeDelta::hours(hours_ago))
+                    .await
+                    .id,
+            );
+        }
+
+        assert_eq!(
+            due_at(&db, Utc::now().naive_utc(), 2).await,
+            vec![made[1], made[2]]
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_stamps_once() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let request = pair(&db)
+            .await
+            .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
+            .await;
+
+        coaching_session_request::mark_coach_notified(&db, request.id)
+            .await
+            .expect("the coach is marked emailed");
+        let first = session_request(&db, request.id).await.coach_notified_at;
+        let again = coaching_session_request::mark_coach_notified(&db, request.id)
+            .await
+            .expect_err("the coach is marked emailed only once");
+
+        assert!(first.is_some());
+        assert_eq!(again.error_kind, EntityApiErrorKind::RecordNotFound);
+        assert_eq!(
+            session_request(&db, request.id).await.coach_notified_at,
+            first
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let request = pair(&db)
+            .await
+            .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
+            .await;
+
+        coaching_session_request::withdraw(&db, pending(request.clone()))
+            .await
+            .expect("the request is withdrawn");
+        let refused = coaching_session_request::mark_coach_notified(&db, request.id)
+            .await
+            .expect_err("an ended request is not marked");
+
+        assert_eq!(refused.error_kind, EntityApiErrorKind::RecordNotFound);
+        assert_eq!(
+            session_request(&db, request.id).await.coach_notified_at,
+            None
+        );
     })
     .await
 }
