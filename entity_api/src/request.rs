@@ -4,9 +4,12 @@
 //! [`update_pending`], which changes only rows still pending, so none changes a request that
 //! has already ended.
 
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
-use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter,
+    QuerySelect,
+};
 
 use crate::error::{check_text_length, only_updated, Error};
 use crate::requests::{Pending, Request, Status};
@@ -24,6 +27,113 @@ pub(crate) trait Table: EntityTrait<Model: Request> {
     fn answered_by_column() -> Self::Column;
     /// The column holding when the request was answered.
     fn answered_at_column() -> Self::Column;
+    /// The column holding what the answerer wrote when declining.
+    fn answer_note_column() -> Self::Column;
+    /// The column holding when the requester saw how the request ended.
+    fn requester_seen_at_column() -> Self::Column;
+    /// The column holding the start the request asks for.
+    fn requested_start_column() -> Self::Column;
+}
+
+/// Marks `request` `withdrawn`.
+///
+/// # Errors
+///
+/// `RecordNotFound` when the request no longer exists or is no longer pending.
+pub(crate) async fn withdraw<E: Table>(
+    db: &impl ConnectionTrait,
+    request: Pending<E::Model>,
+) -> Result<E::Model, Error> {
+    let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
+    changes.set(E::status_column(), Status::Withdrawn.into());
+    write::<E>(db, request, changes).await
+}
+
+/// Marks `request` `declined` by `answered_by`, now, with `note`. A blank `note` is stored as
+/// null.
+///
+/// # Errors
+///
+/// `TextTooLong` when `note` is over `max_note_len` characters; `RecordNotFound` when the
+/// request no longer exists or is no longer pending.
+pub(crate) async fn decline<E: Table>(
+    db: &impl ConnectionTrait,
+    request: Pending<E::Model>,
+    answered_by: Id,
+    note: Option<String>,
+    max_note_len: usize,
+) -> Result<E::Model, Error> {
+    let answer_note = checked_note(note, max_note_len)?;
+    let mut changes = answered::<E>(Status::Declined, Some(answered_by));
+    changes.set(E::answer_note_column(), answer_note.into());
+    write::<E>(db, request, changes).await
+}
+
+/// Whether a lapse is told to its requester.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lapse {
+    /// Shown to the requester until they mark it seen.
+    Told,
+    /// Marked seen as it lapses, so the requester is never shown it.
+    Silent,
+}
+
+/// The changes that lapse a request, marking it seen now when `lapse` is silent.
+pub(crate) fn lapsed<E: Table>(lapse: Lapse) -> E::ActiveModel {
+    let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
+    changes.set(E::status_column(), Status::Lapsed.into());
+    changes.set(
+        E::requester_seen_at_column(),
+        (lapse == Lapse::Silent)
+            .then(|| Utc::now().fixed_offset())
+            .into(),
+    );
+    changes
+}
+
+/// The pending requests `which` selects, their rows locked until the caller's transaction ends.
+pub(crate) async fn find_pending_for_update<E: Table>(
+    db: &impl ConnectionTrait,
+    which: SimpleExpr,
+) -> Result<Vec<Pending<E::Model>>, Error> {
+    Ok(E::find()
+        .filter(which)
+        .filter(E::status_column().eq(Status::Pending))
+        .lock_exclusive()
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|request| Pending::verify(request).ok())
+        .collect())
+}
+
+/// Requests whose requested start hasn't passed by `now`, naive UTC: the query form of
+/// [`crate::requests::time_passed`], negated.
+pub(crate) fn requested_time_ahead<E: Table>(now: NaiveDateTime) -> SimpleExpr {
+    E::requested_start_column().gt(now)
+}
+
+/// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
+/// nothing unless the request was accepted, declined or lapsed.
+pub(crate) async fn mark_seen<E: Table>(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
+    let now = Utc::now().fixed_offset();
+    let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
+    changes.set(E::requester_seen_at_column(), Some(now).into());
+    changes.set(E::updated_at_column(), now.into());
+    E::update_many()
+        .set(changes)
+        .filter(E::id_column().eq(id))
+        .filter(unseen_ending::<E>())
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Requests that ended in a way their requester is told of and has not marked seen.
+pub(crate) fn unseen_ending<E: Table>() -> Condition {
+    Condition::all()
+        .add(E::status_column().is_in(Status::TOLD_TO_REQUESTER))
+        .add(E::requester_seen_at_column().is_null())
 }
 
 /// The changes that answer a request with `status` by `answered_by`, now.

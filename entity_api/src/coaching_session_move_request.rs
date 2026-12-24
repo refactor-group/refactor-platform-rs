@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, Query, SimpleExpr};
+use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
     entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, EntityName, ExprTrait,
     JoinType, Order, QueryOrder, QuerySelect,
@@ -19,11 +19,14 @@ use crate::coaching_session::not_started;
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation};
 use crate::coaching_session_pending_reschedule::is_unannounced;
 use crate::error::{only_updated, Error};
-use crate::request::{answered, checked_note, end_each, update_pending, write, Table};
+use crate::request::{
+    self, answered, checked_note, end_each, lapsed, requested_time_ahead, update_pending, Table,
+};
 use crate::requests::Status;
 use crate::{coaching_sessions, lease, Id};
 
 pub use crate::coaching_session_move_requests::{Model, Pending};
+pub use crate::request::Lapse;
 
 /// Longest note on a request or its decline, in characters. Mirrors the `VARCHAR(500)` bound.
 pub const MAX_NOTE_LEN: usize = 500;
@@ -91,15 +94,11 @@ pub async fn find_pending_for_update(
     if session_ids.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(Entity::find()
-        .filter(Column::CoachingSessionId.is_in(session_ids.iter().copied()))
-        .filter(Column::Status.eq(Status::Pending))
-        .lock_exclusive()
-        .all(db)
-        .await?
-        .into_iter()
-        .filter_map(|request| Pending::verify(request).ok())
-        .collect())
+    request::find_pending_for_update::<Entity>(
+        db,
+        Column::CoachingSessionId.is_in(session_ids.iter().copied()),
+    )
+    .await
 }
 
 /// Marks `request` `withdrawn`.
@@ -108,15 +107,7 @@ pub async fn find_pending_for_update(
 ///
 /// `RecordNotFound` when the request no longer exists or is no longer pending.
 pub async fn withdraw(db: &impl ConnectionTrait, request: Pending) -> Result<Model, Error> {
-    write::<Entity>(
-        db,
-        request,
-        ActiveModel {
-            status: Set(Status::Withdrawn),
-            ..Default::default()
-        },
-    )
-    .await
+    request::withdraw::<Entity>(db, request).await
 }
 
 /// Marks `requests` `accepted` by `answered_by`, now, in one write, and returns the rows it
@@ -147,12 +138,7 @@ pub async fn decline(
     answered_by: Id,
     note: Option<String>,
 ) -> Result<Model, Error> {
-    let answer_note = checked_note(note, MAX_NOTE_LEN)?;
-    let changes = ActiveModel {
-        answer_note: Set(answer_note),
-        ..answered::<Entity>(Status::Declined, Some(answered_by))
-    };
-    write::<Entity>(db, request, changes).await
+    request::decline::<Entity>(db, request, answered_by, note, MAX_NOTE_LEN).await
 }
 
 /// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
@@ -203,7 +189,7 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
         )
         .filter(Column::Status.eq(Status::Pending))
         .filter(Column::CoachNotifiedAt.is_null())
-        .filter(requested_time_ahead(now))
+        .filter(requested_time_ahead::<Entity>(now))
         .filter(not_started(now))
         .filter(
             is_unannounced(Expr::col((
@@ -214,12 +200,6 @@ fn owed_coach_notices(now: NaiveDateTime) -> Select<Entity> {
         )
         .filter(seat_is_member(Seat::CoachId))
         .filter(seat_is_member(Seat::CoacheeId))
-}
-
-/// Requests whose requested start hasn't passed by `now`, naive UTC: the query form of
-/// [`Model::requested_time_passed`], negated.
-fn requested_time_ahead(now: NaiveDateTime) -> SimpleExpr {
-    Column::RequestedStart.gt(now)
 }
 
 /// Records request `id`'s coach handled now: emailed, or never to be.
@@ -242,22 +222,13 @@ pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<()
     .map(drop)
 }
 
-/// Whether a lapse is told to its requester.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lapse {
-    /// Shown to the requester until they mark it seen.
-    Told,
-    /// Marked seen as it lapses, so the requester is never shown it.
-    Silent,
-}
-
 /// Lapses `requests` as `lapse` says and returns the rows it changed.
 pub async fn lapse(
     db: &impl ConnectionTrait,
     requests: Vec<Pending>,
     lapse: Lapse,
 ) -> Result<Vec<Model>, Error> {
-    end_each::<Entity>(db, requests, lapsed(lapse)).await
+    end_each::<Entity>(db, requests, lapsed::<Entity>(lapse)).await
 }
 
 /// Silently lapses the pending requests on every session of `coaching_relationship_id` and
@@ -274,36 +245,15 @@ pub async fn lapse_pending_for_relationship(
     update_pending::<Entity>(
         db,
         Column::CoachingSessionId.in_subquery(sessions),
-        lapsed(Lapse::Silent),
+        lapsed::<Entity>(Lapse::Silent),
     )
     .await
-}
-
-/// The changes that lapse a request, marking it seen now when `lapse` is silent.
-fn lapsed(lapse: Lapse) -> ActiveModel {
-    ActiveModel {
-        status: Set(Status::Lapsed),
-        requester_seen_at: Set((lapse == Lapse::Silent).then_some(Utc::now().into())),
-        ..Default::default()
-    }
 }
 
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
 /// nothing unless the request was accepted, declined or lapsed.
 pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-    let now: DateTimeWithTimeZone = Utc::now().into();
-    Entity::update_many()
-        .set(ActiveModel {
-            requester_seen_at: Set(Some(now)),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .filter(Column::Id.eq(id))
-        .filter(Column::Status.is_in(Status::TOLD_TO_REQUESTER))
-        .filter(Column::RequesterSeenAt.is_null())
-        .exec(db)
-        .await?;
-    Ok(())
+    request::mark_seen::<Entity>(db, id).await
 }
 
 /// For each of `sessions`, the request `viewer_id` should see, keyed by session id, in one query.
@@ -381,5 +331,17 @@ impl Table for Entity {
 
     fn answered_at_column() -> Column {
         Column::AnsweredAt
+    }
+
+    fn answer_note_column() -> Column {
+        Column::AnswerNote
+    }
+
+    fn requester_seen_at_column() -> Column {
+        Column::RequesterSeenAt
+    }
+
+    fn requested_start_column() -> Column {
+        Column::RequestedStart
     }
 }

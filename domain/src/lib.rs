@@ -15,11 +15,11 @@ pub use entity_api::{
     action_due_reminders, actions, agreements, audit_events, cancelled_coaching_sessions, coachees,
     coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
     coaching_session_move_requests, coaching_session_notices, coaching_session_pending_reschedules,
-    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
-    coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
-    magic_link_tokens, meeting_provider, oauth_connections, organizations, password_reset_attempts,
-    pipeline_provider, query::QuerySort, requests, status, token_purpose, topic_status,
-    transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
+    coaching_session_requests, coaching_session_suggested_actions_emails, coaching_session_topics,
+    coaching_session_views, coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit,
+    duration, goals, jwts, magic_link_tokens, meeting_provider, oauth_connections, organizations,
+    password_reset_attempts, pipeline_provider, query::QuerySort, requests, status, token_purpose,
+    topic_status, transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
     user_role_changes, user_roles, users, working_hours, Id,
 };
 
@@ -77,6 +77,10 @@ pub mod webhook;
 
 #[cfg(any(test, feature = "test-sqlite"))]
 pub mod test_utils;
+
+#[cfg(test)]
+#[path = "coaching_session_request_sqlite_tests.rs"]
+mod coaching_session_request_sqlite_tests;
 
 // Re-export events crate as the events module to maintain existing API
 pub use events;

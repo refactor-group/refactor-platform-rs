@@ -21,6 +21,7 @@ pub mod coaching_session_notices;
 pub mod coaching_session_pending_invites;
 pub mod coaching_session_pending_reschedules;
 pub mod coaching_session_reminders;
+pub mod coaching_session_requests;
 pub mod coaching_session_series;
 pub mod coaching_session_suggested_actions_emails;
 pub mod coaching_session_topics;

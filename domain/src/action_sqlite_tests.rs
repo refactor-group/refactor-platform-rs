@@ -12,7 +12,7 @@ use super::*;
 use crate::coaching_relationships::Visibility;
 use crate::test_utils::sqlite::fixture::seed_assigned_action;
 use crate::test_utils::sqlite::{
-    database, seed_lapsed_membership, seed_organization, seed_user, within_time_limit,
+    database, member_of, seed_lapsed_membership, seed_organization, seed_user, within_time_limit,
     LapsedMembership,
 };
 
@@ -139,16 +139,6 @@ impl World {
     /// Actions A`n` for each `n` in `numbers`.
     fn actions(&self, numbers: &[usize]) -> BTreeSet<Id> {
         numbers.iter().map(|n| self.a[n - 1]).collect()
-    }
-}
-
-/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
-fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
-    Visibility {
-        user_id,
-        is_super_admin: false,
-        admin_org_ids: vec![],
-        member_org_ids: organization_ids.to_vec(),
     }
 }
 

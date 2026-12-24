@@ -23,6 +23,10 @@ fn listed_row() -> BTreeMap<String, Value> {
         ("coach_timezone".to_string(), name("UTC")),
         ("coachee_timezone".to_string(), name("UTC")),
         ("coach_reschedule_notice_hours".to_string(), 24i16.into()),
+        (
+            "coach_default_coaching_session_duration_minutes".to_string(),
+            60i16.into(),
+        ),
         ("created_at".to_string(), now.into()),
         ("updated_at".to_string(), now.into()),
         ("coach_is_member".to_string(), true.into()),

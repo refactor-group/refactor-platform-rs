@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use chrono::Utc;
 use entity::coaching_relationship_kind::Kind;
 use entity::coaching_relationships::{ActiveModel, Entity, Visibility};
+use entity::users;
 use entity::Id;
 use entity_api::coaching_relationship::{create, insert_unless_exists, Draft};
 use entity_api::error::EntityApiErrorKind;
@@ -16,8 +17,8 @@ use super::{find_by_user_id_with_user_names, is_coach_of};
 
 use crate::test_utils::sqlite::read_back::relationships_between;
 use crate::test_utils::sqlite::{
-    self, seed_lapsed_membership, seed_membership, seed_organization, seed_user, seed_user_as,
-    within_time_limit,
+    self, member_of, seed_lapsed_membership, seed_membership, seed_organization, seed_user,
+    seed_user_as, within_time_limit,
 };
 
 /// The synced schema plus the relationships table's production unique index.
@@ -177,6 +178,36 @@ async fn create_returns_the_existing_relationship_of_the_same_kind() {
     .await
 }
 
+#[tokio::test]
+async fn both_relationship_reads_carry_the_coachs_default_duration() {
+    within_time_limit(async {
+        let (db, o, [coach, coachee, _]) = three_members().await;
+        users::ActiveModel {
+            id: Set(coach),
+            default_coaching_session_duration_minutes: Set(45),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("the coach's default changes");
+
+        let created = create(&db, o, draft(coach, coachee, Kind::Coaching))
+            .await
+            .expect("the relationship is created")
+            .relationship;
+        let listed = find_by_user_id_with_user_names(&db, &member_of(coachee, &[o]), None)
+            .await
+            .expect("the relationships are read");
+
+        for read in std::iter::once(created).chain(listed) {
+            assert_eq!(read.coach_default_coaching_session_duration_minutes, 45);
+            let wire = serde_json::to_value(&read).expect("serializes");
+            assert_eq!(wire["default_coaching_session_duration_minutes"], 45);
+        }
+    })
+    .await
+}
+
 /// KIND-27
 #[tokio::test]
 async fn a_returned_colleague_relationship_names_each_seat_by_its_own_user() {
@@ -322,16 +353,6 @@ async fn coaching() -> Coaching {
         coachee,
         mentee,
         o1,
-    }
-}
-
-/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
-fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
-    Visibility {
-        user_id,
-        is_super_admin: false,
-        admin_org_ids: vec![],
-        member_org_ids: organization_ids.to_vec(),
     }
 }
 
