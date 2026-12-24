@@ -14,7 +14,7 @@ use crate::params::WithSortDefaults;
 use crate::{AppState, Error};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use domain::audit_event::DatabaseRecorder;
 use domain::coaching_session_move_request as MoveRequestApi;
@@ -206,7 +206,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(params): Json<CreateParams>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST Create a new Coaching Session from: {params:?}");
 
     let permit: SchedulingPermit =
@@ -234,8 +234,7 @@ pub async fn create(
     Ok(Json(ApiResponse::new(
         StatusCode::CREATED.into(),
         coaching_session,
-    ))
-    .into_response())
+    )))
 }
 
 /// PUT update a Coaching Session

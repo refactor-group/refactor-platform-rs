@@ -1308,7 +1308,6 @@ mod sqlite_tests;
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
-    use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::pointing_at_tiptap;
@@ -1317,6 +1316,7 @@ mod tests {
         membership_statements, no_pending_move_requests, organization, statements, user_with_email,
         Mailbox,
     };
+    use crate::test_utils::model::weekly;
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
 
@@ -1336,16 +1336,6 @@ mod tests {
             actor_id,
         )
         .await
-    }
-
-    fn weekly_rule_count(n: u32) -> Recurrence {
-        Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(n),
-            until: None,
-        }
     }
 
     /// The coach row the series reads its publication zone from.
@@ -1622,7 +1612,7 @@ mod tests {
         let relationship_id = Id::new_v4();
         let coach_id = Id::new_v4();
         let now = chrono::Utc::now();
-        let rule = weekly_rule_count(3);
+        let rule = weekly(3);
 
         // The acting user is the coach on this relationship.
         let relationship = entity::coaching_relationships::Model {
@@ -1796,11 +1786,8 @@ mod tests {
             .append_query_results(vec![vec![coach_row("UTC")]])
             .into_connection();
         let bad_rule = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(3),
             until: Some(start() + chrono::Duration::days(21)),
+            ..weekly(3)
         };
         let result = create_with_sessions(
             &db,
@@ -1854,7 +1841,7 @@ mod tests {
             relationship.coach_id,
             Timing {
                 start_at: start(),
-                recurrence: weekly_rule_count(2),
+                recurrence: weekly(2),
                 requested_duration: Some(Duration::default()),
             },
             Some(Settle::Schedule(request.id)),
@@ -2223,7 +2210,7 @@ mod tests {
         let now = chrono::Utc::now();
         let rule = SeriesRule {
             start_at: start(),
-            recurrence: weekly_rule_count(n),
+            recurrence: weekly(n),
             duration_minutes: 60,
             timezone: "UTC".into(),
         };
@@ -2392,7 +2379,7 @@ mod tests {
             start_at: NaiveDate::from_ymd_opt(2027, 3, 1)
                 .and_then(|day| day.and_hms_opt(15, 0, 0))
                 .expect("a valid start"),
-            recurrence: weekly_rule_count(6),
+            recurrence: weekly(6),
             duration_minutes: 60,
             timezone: "America/New_York".into(),
         };
@@ -2490,7 +2477,7 @@ mod tests {
                 coaching_session_id: sessions[0].id,
                 start_at: sessions[0].date,
                 duration: None,
-                recurrence: Some(weekly_rule_count(1)),
+                recurrence: Some(weekly(1)),
             },
         )
         .await
@@ -2730,7 +2717,7 @@ mod tests {
                 coaching_session_id: anchor.id,
                 start_at: new_start,
                 duration: None,
-                recurrence: Some(weekly_rule_count(3)),
+                recurrence: Some(weekly(3)),
             },
         )
         .await?;

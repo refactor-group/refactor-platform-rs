@@ -11,7 +11,7 @@ use crate::params::coaching_session_series::{CreateParams, RescheduleFollowingPa
 use crate::{AppState, Error};
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use domain::audit_event::DatabaseRecorder;
 use domain::coaching_session_request::Settle;
@@ -56,7 +56,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(params): Json<CreateParams>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST create coaching_session_series: {params:?}");
 
     let permit: SchedulingPermit =
@@ -83,8 +83,7 @@ pub async fn create(
     Ok(Json(ApiResponse::new(
         StatusCode::CREATED.into(),
         SeriesWithSessions { series, sessions },
-    ))
-    .into_response())
+    )))
 }
 
 /// `GET /coaching_session_series/{id}`: read one series with its sessions.

@@ -12,6 +12,7 @@ use rrule::RRuleSet;
 use super::*;
 use crate::coaching_session::recurrence::expand_published;
 use crate::coaching_session::{expand_recurrence, Frequency, Recurrence};
+use crate::test_utils::model::{counted, on};
 
 fn wall(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(y, m, d)
@@ -83,23 +84,6 @@ fn client_instances(
         .collect()
 }
 
-fn rule(frequency: Frequency, count: u32) -> Recurrence {
-    Recurrence {
-        frequency,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(count),
-        until: None,
-    }
-}
-
-fn on(weekdays: &[Weekday], frequency: Frequency, count: u32) -> Recurrence {
-    Recurrence {
-        by_weekdays: Some(weekdays.to_vec()),
-        ..rule(frequency, count)
-    }
-}
-
 #[test]
 fn series_slots_equal_the_instances_a_client_expands() {
     let cases: Vec<(chrono_tz::Tz, NaiveDateTime, Recurrence)> = vec![
@@ -107,37 +91,57 @@ fn series_slots_equal_the_instances_a_client_expands() {
         (
             Chicago,
             wall(2026, 10, 20, 10, 0),
-            rule(Frequency::Daily, 30),
+            counted(Frequency::Daily, 30),
         ),
         (
             Chicago,
             wall(2026, 10, 20, 10, 0),
-            rule(Frequency::Weekly, 8),
+            counted(Frequency::Weekly, 8),
         ),
         (
             Chicago,
             wall(2026, 10, 20, 10, 0),
-            rule(Frequency::Biweekly, 6),
+            counted(Frequency::Biweekly, 6),
         ),
         (
             Chicago,
             wall(2026, 10, 20, 10, 0),
-            rule(Frequency::Monthly, 7),
+            counted(Frequency::Monthly, 7),
         ),
-        (Chicago, wall(2027, 3, 2, 10, 0), rule(Frequency::Weekly, 6)),
-        (London, wall(2026, 10, 13, 9, 0), rule(Frequency::Weekly, 6)),
-        (London, wall(2027, 3, 16, 9, 0), rule(Frequency::Daily, 20)),
-        (Sydney, wall(2027, 3, 23, 9, 0), rule(Frequency::Weekly, 6)),
-        (Sydney, wall(2027, 9, 21, 9, 0), rule(Frequency::Monthly, 4)),
+        (
+            Chicago,
+            wall(2027, 3, 2, 10, 0),
+            counted(Frequency::Weekly, 6),
+        ),
+        (
+            London,
+            wall(2026, 10, 13, 9, 0),
+            counted(Frequency::Weekly, 6),
+        ),
+        (
+            London,
+            wall(2027, 3, 16, 9, 0),
+            counted(Frequency::Daily, 20),
+        ),
+        (
+            Sydney,
+            wall(2027, 3, 23, 9, 0),
+            counted(Frequency::Weekly, 6),
+        ),
+        (
+            Sydney,
+            wall(2027, 9, 21, 9, 0),
+            counted(Frequency::Monthly, 4),
+        ),
         (
             Kolkata,
             wall(2026, 10, 20, 18, 30),
-            rule(Frequency::Weekly, 6),
+            counted(Frequency::Weekly, 6),
         ),
         (
             chrono_tz::UTC,
             wall(2026, 10, 20, 15, 0),
-            rule(Frequency::Weekly, 6),
+            counted(Frequency::Weekly, 6),
         ),
         // The production series, `until`-terminated.
         (
@@ -177,20 +181,24 @@ fn series_slots_equal_the_instances_a_client_expands() {
             wall(2026, 10, 20, 10, 0),
             Recurrence {
                 interval: 3,
-                ..rule(Frequency::Weekly, 6)
+                ..counted(Frequency::Weekly, 6)
             },
         ),
         (
             Chicago,
             wall(2027, 1, 28, 19, 0),
-            rule(Frequency::Monthly, 4),
+            counted(Frequency::Monthly, 4),
         ),
         // A skipped and a repeated local time.
-        (Chicago, wall(2027, 3, 12, 2, 30), rule(Frequency::Daily, 4)),
+        (
+            Chicago,
+            wall(2027, 3, 12, 2, 30),
+            counted(Frequency::Daily, 4),
+        ),
         (
             Chicago,
             wall(2026, 10, 30, 1, 30),
-            rule(Frequency::Daily, 4),
+            counted(Frequency::Daily, 4),
         ),
     ];
 
@@ -212,19 +220,19 @@ fn stored_slots_equal_the_instances_a_client_expands() {
         (
             chrono_tz::UTC,
             wall(2026, 1, 31, 10, 0),
-            rule(Frequency::Monthly, 6),
+            counted(Frequency::Monthly, 6),
         ),
         (
             Chicago,
             wall(2026, 10, 30, 19, 0),
-            rule(Frequency::Monthly, 6),
+            counted(Frequency::Monthly, 6),
         ),
         (
             Chicago,
             wall(2026, 12, 31, 9, 0),
             Recurrence {
                 interval: 2,
-                ..rule(Frequency::Monthly, 3)
+                ..counted(Frequency::Monthly, 3)
             },
         ),
     ];

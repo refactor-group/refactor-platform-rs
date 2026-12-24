@@ -12,7 +12,7 @@ use crate::params::coaching_session_request::{AskParams, DeclineParams};
 use crate::{AppState, Error};
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use domain::coaching_relationships::AskPermit;
 use domain::coaching_session_request as SessionRequestApi;
@@ -44,7 +44,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(params): Json<AskParams>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!(
         "POST session request in relationship {}",
         params.coaching_relationship_id
@@ -57,14 +57,13 @@ pub async fn create(
         app_state.db_conn_ref(),
         app_state.event_publisher.as_ref(),
         &permit,
-        params.coaching_relationship_id,
         params.requested_start,
         params.note,
         params.replaces_request_id,
     )
     .await?;
 
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), request)).into_response())
+    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), request)))
 }
 
 /// POST take back a pending session request
