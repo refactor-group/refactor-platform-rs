@@ -1,6 +1,6 @@
 //! The emails about a user's account: the invitation to set it up, and a password reset.
 
-use super::{count_of, templates, Email, Person, FROM_DISPLAY_NAME};
+use super::{count_of, templates, Addressee, Email, Person, FROM_DISPLAY_NAME};
 
 /// The recipient was given an account in an organization by one of its administrators and has
 /// yet to set a password.
@@ -24,12 +24,11 @@ templates!(Welcome, "email/welcome.html", "email/welcome.txt");
 impl Email for Welcome {
     const KIND: &'static str = "welcome";
 
-    fn recipient(&self) -> &Person {
-        &self.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        Addressee {
+            recipient: &self.recipient,
+            organization_name: &self.organization_name,
+        }
     }
 
     fn reason(&self) -> String {
@@ -63,14 +62,13 @@ templates!(
 impl Email for PasswordReset {
     const KIND: &'static str = "password_reset";
 
-    fn recipient(&self) -> &Person {
-        &self.recipient
-    }
-
-    /// The product. This email names no organization, and the value is never shown, because
-    /// `reason()` is overridden.
-    fn organization_name(&self) -> &str {
-        FROM_DISPLAY_NAME
+    /// The product as its organization. This email names none, and the value is never shown,
+    /// because `reason()` is overridden.
+    fn addressee(&self) -> Addressee<'_> {
+        Addressee {
+            recipient: &self.recipient,
+            organization_name: FROM_DISPLAY_NAME,
+        }
     }
 
     fn reason(&self) -> String {

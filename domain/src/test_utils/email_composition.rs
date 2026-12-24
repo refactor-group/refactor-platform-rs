@@ -2,6 +2,7 @@
 
 use crate::email_composition::action::{DueAction, DueGroup, EarlierAction, EarlierSection};
 use crate::email_composition::organization::Membership;
+use crate::email_composition::request::{Move, NewSession};
 use crate::email_composition::series::Scope;
 use crate::email_composition::session::CancelReason;
 use crate::email_composition::suggestion::{For, Item};
@@ -112,7 +113,7 @@ fn march_5() -> When {
 pub(crate) fn move_requested() -> MoveRequested {
     MoveRequested {
         parties: parties(),
-        when: march_4(),
+        kind: Move { when: march_4() },
         requested: march_5(),
         this_year: 2026,
         note: Some(NOTE.into()),
@@ -124,7 +125,7 @@ pub(crate) fn move_requested() -> MoveRequested {
 pub(crate) fn move_declined() -> MoveDeclined {
     MoveDeclined {
         parties: parties(),
-        when: march_4(),
+        kind: Move { when: march_4() },
         requested: march_5(),
         this_year: 2026,
         answer_note: Some(NOTE.into()),
@@ -135,13 +136,20 @@ pub(crate) fn move_declined() -> MoveDeclined {
 /// The sample dashboard link.
 pub(crate) const DASHBOARD_URL: &str = "https://app.example.com/dashboard";
 
+/// A request for an hour-long session.
+fn an_hour() -> NewSession {
+    NewSession {
+        duration: "1 hour".into(),
+    }
+}
+
 /// Alex asked Jane, his coach, for a new hour-long session, with a note.
 pub(crate) fn session_requested() -> SessionRequested {
     SessionRequested {
         parties: parties(),
+        kind: an_hour(),
         requested: march_5(),
         this_year: 2026,
-        duration: "1 hour".into(),
         note: Some(NOTE.into()),
         url: format!("{DASHBOARD_URL}?session_request=1"),
     }
@@ -151,6 +159,7 @@ pub(crate) fn session_requested() -> SessionRequested {
 pub(crate) fn session_request_declined() -> SessionRequestDeclined {
     SessionRequestDeclined {
         parties: parties(),
+        kind: an_hour(),
         requested: march_5(),
         this_year: 2026,
         answer_note: Some(NOTE.into()),

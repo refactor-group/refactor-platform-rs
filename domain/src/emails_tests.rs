@@ -2755,8 +2755,8 @@ fn a_move_request_email_shows_both_starts_in_the_recipients_zone() {
         "Alex Smith kept your coaching session on Sun, Mar 8"
     );
     for (when, requested_start) in [
-        (&requested.when, &requested.requested),
-        (&declined.when, &declined.requested),
+        (&requested.kind.when, &requested.requested),
+        (&declined.kind.when, &declined.requested),
     ] {
         assert_eq!(
             (when.date.as_str(), when.time.as_str()),
@@ -2817,7 +2817,7 @@ fn a_session_request_email_shows_the_requested_start_in_the_recipients_zone() {
             ("Sunday, March 8, 2026", "8:00 AM")
         );
     }
-    assert_eq!(requested.duration, "1 hour");
+    assert_eq!(requested.kind.duration, "1 hour");
     assert_eq!(requested.note, request.note);
     assert_eq!(declined.answer_note, request.answer_note);
 }

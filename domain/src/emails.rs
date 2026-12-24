@@ -25,13 +25,15 @@ use crate::{
         account::{expires_in, PasswordReset, Welcome},
         action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction, EarlierSection},
         calendar_attachments, compose,
-        move_request::{MoveDeclined, MoveRequested},
         organization::AddedToOrganization,
+        request::{
+            Declined, Move, MoveDeclined, MoveRequested, NewSession, Requested,
+            SessionRequestDeclined, SessionRequested,
+        },
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
         },
-        session_request::{SessionRequestDeclined, SessionRequested},
         suggestion::{For, Item, SuggestedActions},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
@@ -690,6 +692,13 @@ fn session_ics(
     }
 }
 
+/// What a request for a new session asks for, as its emails show it.
+fn new_session(request: &coaching_session_requests::Model) -> NewSession {
+    NewSession {
+        duration: length(request.duration_minutes),
+    }
+}
+
 /// One participant's facts, formatted for them, that every relationship email is built from.
 pub(crate) struct RecipientCopy {
     pub(crate) parties: Parties,
@@ -753,14 +762,12 @@ impl RecipientCopy {
         request: &coaching_session_requests::Model,
         url: String,
     ) -> SessionRequested {
-        SessionRequested {
-            requested: self.when(request.requested_start),
-            this_year: self.this_year(),
-            duration: length(request.duration_minutes),
-            note: request.note.clone(),
-            parties: self.parties,
+        self.requested(
+            new_session(request),
+            request.requested_start,
+            request.note.clone(),
             url,
-        }
+        )
     }
 
     /// The session-request-declined email about `request`, opened at `url`, with the requested
@@ -770,11 +777,48 @@ impl RecipientCopy {
         request: &coaching_session_requests::Model,
         url: String,
     ) -> SessionRequestDeclined {
-        SessionRequestDeclined {
-            requested: self.when(request.requested_start),
+        self.declined(
+            new_session(request),
+            request.requested_start,
+            request.answer_note.clone(),
+            url,
+        )
+    }
+
+    /// The email asking the coach for a request of `kind` for `start`, with `note`, reviewed
+    /// at `url`.
+    fn requested<K>(
+        self,
+        kind: K,
+        start: NaiveDateTime,
+        note: Option<String>,
+        url: String,
+    ) -> Requested<K> {
+        Requested {
+            requested: self.when(start),
             this_year: self.this_year(),
-            answer_note: request.answer_note.clone(),
             parties: self.parties,
+            kind,
+            note,
+            url,
+        }
+    }
+
+    /// The email declining a request of `kind` for `start`, with `answer_note`, opened at
+    /// `url`.
+    fn declined<K>(
+        self,
+        kind: K,
+        start: NaiveDateTime,
+        answer_note: Option<String>,
+        url: String,
+    ) -> Declined<K> {
+        Declined {
+            requested: self.when(start),
+            this_year: self.this_year(),
+            parties: self.parties,
+            kind,
+            answer_note,
             url,
         }
     }
@@ -869,14 +913,12 @@ impl SessionCopy {
         request: &coaching_session_move_requests::Model,
         url: String,
     ) -> MoveRequested {
-        MoveRequested {
-            requested: self.copy.when(request.requested_start),
-            this_year: self.copy.this_year(),
-            note: request.note.clone(),
-            parties: self.copy.parties,
-            when: self.when,
+        self.copy.requested(
+            Move { when: self.when },
+            request.requested_start,
+            request.note.clone(),
             url,
-        }
+        )
     }
 
     /// The move-declined email about `request`, opened at `url`, with both starts in the
@@ -886,14 +928,12 @@ impl SessionCopy {
         request: &coaching_session_move_requests::Model,
         url: String,
     ) -> MoveDeclined {
-        MoveDeclined {
-            requested: self.copy.when(request.requested_start),
-            this_year: self.copy.this_year(),
-            answer_note: request.answer_note.clone(),
-            parties: self.copy.parties,
-            when: self.when,
+        self.copy.declined(
+            Move { when: self.when },
+            request.requested_start,
+            request.answer_note.clone(),
             url,
-        }
+        )
     }
 
     /// The session-reminder email about `session`, lasting `duration` and opened at `url`.

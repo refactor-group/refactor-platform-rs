@@ -1,6 +1,6 @@
 //! The email telling a user an administrator added them to an organization.
 
-use super::{templates, Email, Person};
+use super::{templates, Addressee, Email, Person};
 use crate::users::Role;
 
 /// The recipient, who already has an account, was given a role in an organization by one of
@@ -53,12 +53,11 @@ templates!(
 impl Email for AddedToOrganization {
     const KIND: &'static str = "added_to_organization";
 
-    fn recipient(&self) -> &Person {
-        &self.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        Addressee {
+            recipient: &self.recipient,
+            organization_name: &self.organization_name,
+        }
     }
 
     fn reason(&self) -> String {

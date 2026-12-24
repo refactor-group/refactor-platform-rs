@@ -2,7 +2,7 @@
 
 use crate::email_outbox::Attachment;
 
-use super::{templates, Actor, Email, Parties, Person, When};
+use super::{templates, Actor, Addressee, Email, Parties, When};
 
 /// A session was scheduled.
 #[derive(Clone, PartialEq, Eq)]
@@ -25,12 +25,8 @@ templates!(
 impl Email for SessionScheduled {
     const KIND: &'static str = "session_scheduled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -68,12 +64,8 @@ templates!(
 impl Email for SessionRescheduled {
     const KIND: &'static str = "session_rescheduled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -124,12 +116,8 @@ templates!(
 impl Email for SessionCancelled {
     const KIND: &'static str = "session_cancelled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -173,12 +161,8 @@ templates!(
 impl Email for SessionReminder {
     const KIND: &'static str = "session_reminder";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {

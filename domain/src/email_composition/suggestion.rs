@@ -1,6 +1,6 @@
 //! The email listing the actions suggested from a session's conversation.
 
-use super::{count_of, templates, Email, Parties, Person, When};
+use super::{count_of, templates, Addressee, Email, Parties, When};
 
 /// Actions were suggested from a session the recipient took part in; none is an action until
 /// one of them accepts it.
@@ -94,12 +94,8 @@ impl SuggestedActions {
 impl Email for SuggestedActions {
     const KIND: &'static str = "suggested_actions";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
