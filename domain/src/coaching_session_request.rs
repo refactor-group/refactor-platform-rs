@@ -18,14 +18,11 @@ use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
 use crate::coaching_session::{
     parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
 };
-use crate::emails::{DeclinedNotice, RequestNotice};
+use crate::emails::DeclinedNotice;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::organization::ensure_active;
-use crate::request::{
-    ensure_requester, lock_ask, record_coach_notice, unless_missing, verify_pending, Asking,
-    CoachNotice,
-};
+use crate::request::{ensure_requester, lock_ask, verify_pending, Asking, CoachNotice};
 use crate::requested_time;
 use crate::search::visibility_for;
 use crate::{coaching_sessions, users, Id};
@@ -281,25 +278,16 @@ pub async fn decline(
     request_id: Id,
     note: Option<String>,
 ) -> Result<View, Error> {
-    let notice = DeclinedNotice::of_session_request(db, config, permit.relationship()).await;
+    let notice = DeclinedNotice::of::<Model>(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (relationship, request) =
         lock_request(&txn, permit.relationship(), request_id, Error::not_found).await?;
     let request = verify_pending(request, reason::SESSION_REQUEST_NOT_PENDING)?;
     let declined = session_request::decline(&txn, request, permit.user_id(), note).await?;
-    DeclinedNotice::enqueue_session_request(notice.as_ref(), &txn, &declined).await?;
+    DeclinedNotice::enqueue(notice.as_ref(), &txn, &declined, &()).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_changed(db, event_publisher, &relationship).await;
     Ok(View::new(declined, relationship.organization_id))
-}
-
-/// The relationship request `request_id` was made in.
-async fn find_relationship_of(
-    db: &DatabaseConnection,
-    request_id: Id,
-) -> Result<coaching_relationships::Model, Error> {
-    let asked = session_request::find_by_id(db, request_id).await?;
-    Ok(coaching_relationship::find_by_id(db, asked.coaching_relationship_id).await?)
 }
 
 impl CoachNotice for Model {
@@ -326,30 +314,24 @@ impl CoachNotice for Model {
         Ok(session_request::mark_coach_notified(db, id).await?)
     }
 
-    /// The email shows the request as the transaction locked it and is never sent once the
-    /// requested start passes.
-    async fn write_coach_notice(
+    async fn find_asked(
         db: &DatabaseConnection,
-        config: &Config,
-        request_id: Id,
-    ) -> Result<(), Error> {
-        // Loaded outside the transaction, which then only locks, checks, renders and writes.
-        let Some(relationship) = unless_missing(find_relationship_of(db, request_id).await)? else {
-            return Ok(());
-        };
-        let notice = RequestNotice::of_session_request(db, config, &relationship).await?;
+        id: Id,
+    ) -> Result<(Self, coaching_relationships::Model), Error> {
+        let asked = session_request::find_by_id(db, id).await?;
+        let relationship =
+            coaching_relationship::find_by_id(db, asked.coaching_relationship_id).await?;
+        Ok((asked, relationship))
+    }
 
-        let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-        let locked = lock_request(&txn, &relationship, request_id, Error::not_found).await;
-        let Some((_, request)) = unless_missing(locked)? else {
-            return Ok(());
-        };
-        let Some(request) = record_coach_notice(&txn, request).await? else {
-            return Ok(());
-        };
-        notice.enqueue_session_request(&txn, &request).await?;
-        txn.commit().await.map_err(entity_api::error::Error::from)?;
-        Ok(())
+    /// Takes the relationship's pair lock first; the emails show the request alone.
+    async fn lock_asked(
+        txn: &DatabaseTransaction,
+        asked: &Self,
+        relationship: &coaching_relationships::Model,
+    ) -> Result<(Self, ()), Error> {
+        let (_, request) = lock_request(txn, relationship, asked.id, Error::not_found).await?;
+        Ok((request, ()))
     }
 }
 

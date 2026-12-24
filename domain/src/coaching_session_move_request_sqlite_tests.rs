@@ -11,8 +11,7 @@ use entity_api::error::EntityApiErrorKind;
 use entity_api::requests::Status;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    Set, Value,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, Value,
 };
 use service::config::Config;
 
@@ -32,10 +31,10 @@ use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{only_relationship_email, relationship_emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
-use crate::test_utils::request::{ended, pending, PAST_THE_SETTLE, SETTLE};
+use crate::test_utils::request::{self as shared, ended, pending, PAST_THE_SETTLE, SETTLE};
 use crate::test_utils::sqlite::fixture::{
-    age_move_request, archive_organization, change_move_request, delete_leaving_orphans,
-    make_colleagues, member_relationship, permit, record_move, remove_roles, request_move,
+    age_move_request, change_move_request, delete_leaving_orphans, make_colleagues,
+    member_relationship, permit, record_move, remove_roles, request_move,
     seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
@@ -1219,108 +1218,6 @@ async fn marking_a_pending_request_seen_does_not_hide_its_later_answer() {
 }
 
 #[tokio::test]
-async fn declining_emails_the_requester_the_note_escaped() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-
-        s.decline(request.id, Some("<b>That week</b> is full".into()))
-            .await
-            .expect("declined");
-
-        let (recipient, html) =
-            only_relationship_email(&s.db, s.relationship_id, "move_declined").await;
-        assert_eq!(recipient, s.coachee);
-        assert!(
-            html.contains("&lt;b&gt;That week&lt;/b&gt; is full"),
-            "{html}"
-        );
-        assert!(!html.contains("<b>That week"), "{html}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn declining_with_a_blank_note_emails_no_note() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-
-        s.decline(request.id, Some("  ".into()))
-            .await
-            .expect("declined");
-
-        let (recipient, html) =
-            only_relationship_email(&s.db, s.relationship_id, "move_declined").await;
-        assert_eq!(recipient, s.coachee);
-        assert!(!html.contains("Note from"), "{html}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_refused_decline_emails_nobody() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let withdrawn = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-        s.withdraw(s.coachee, withdrawn.id)
-            .await
-            .expect("withdrawn");
-
-        let err = s.decline(withdrawn.id, None).await.expect_err("refused");
-
-        assert_eq!(
-            refusal_reason(err),
-            (409, "move_request_not_pending".to_string())
-        );
-        assert_eq!(
-            relationship_emails(&s.db, s.relationship_id, "move_declined").await,
-            Vec::new()
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn declining_twice_emails_the_requester_once() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-
-        s.decline(request.id, None).await.expect("declined");
-        s.decline(request.id, None)
-            .await
-            .expect_err("already declined");
-
-        let recipients: Vec<Id> = relationship_emails(&s.db, s.relationship_id, "move_declined")
-            .await
-            .into_iter()
-            .map(|(recipient, _)| recipient)
-            .collect();
-        assert_eq!(recipients, [s.coachee]);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
-        remove_roles(&s.db, s.coachee, s.organization_id).await;
-
-        let declined = s.decline(request.id, None).await.expect("declined");
-
-        assert_eq!(declined.status, Status::Declined);
-        assert_eq!(
-            relationship_emails(&s.db, s.relationship_id, "move_declined").await,
-            Vec::new()
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_direct_move_elsewhere_lapses_the_request_and_shows_its_requester_until_seen() {
     within_time_limit(async {
         let s = upcoming().await;
@@ -1730,20 +1627,6 @@ async fn a_request_whose_coach_was_emailed_is_not_due() {
 }
 
 #[tokio::test]
-async fn an_ended_request_is_not_due() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        for status in ended() {
-            let session_id = s.another_session().await;
-            s.request_on(session_id, status, TimeDelta::hours(1)).await;
-        }
-
-        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_request_on_a_started_session_is_not_due() {
     within_time_limit(async {
         let s = scene(-TimeDelta::minutes(5)).await;
@@ -1781,19 +1664,6 @@ async fn a_request_is_not_due_once_the_coachee_left_the_organization() {
 }
 
 #[tokio::test]
-async fn a_request_is_not_due_once_its_organization_is_archived() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        s.request_made(Status::Pending, TimeDelta::hours(1)).await;
-
-        archive_organization(&s.db, s.organization_id, s.coach).await;
-
-        assert_eq!(s.due_coach_notices(10).await, Vec::<Id>::new());
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_request_on_a_session_with_an_untold_schedule_change_is_not_due() {
     within_time_limit(async {
         let s = upcoming().await;
@@ -1821,52 +1691,6 @@ async fn due_requests_come_oldest_first_up_to_the_limit() {
         }
 
         assert_eq!(s.due_coach_notices(2).await, vec![made[1], made[2]]);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn marking_the_coach_emailed_stamps_once() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
-
-        coaching_session_move_request::mark_coach_notified(&s.db, request.id)
-            .await
-            .expect("the coach is marked emailed");
-        let first = move_request(&s.db, request.id).await.coach_notified_at;
-        let again = coaching_session_move_request::mark_coach_notified(&s.db, request.id)
-            .await
-            .expect_err("the coach is marked emailed only once");
-
-        assert!(first.is_some());
-        assert_eq!(again.error_kind, EntityApiErrorKind::RecordNotFound);
-        assert_eq!(
-            move_request(&s.db, request.id).await.coach_notified_at,
-            first
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
-
-        coaching_session_move_request::withdraw(&s.db, pending(request.clone()))
-            .await
-            .expect("the request is withdrawn");
-        let refused = coaching_session_move_request::mark_coach_notified(&s.db, request.id)
-            .await
-            .expect_err("an ended request is not marked");
-
-        assert_eq!(refused.error_kind, EntityApiErrorKind::RecordNotFound);
-        assert_eq!(
-            move_request(&s.db, request.id).await.coach_notified_at,
-            None
-        );
     })
     .await;
 }
@@ -1970,19 +1794,6 @@ async fn a_request_to_move_earlier_is_never_sent_once_the_requested_start_passes
 }
 
 #[tokio::test]
-async fn a_request_inside_the_settle_is_not_emailed_yet() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, TimeDelta::seconds(5)).await;
-
-        assert_eq!(s.sweep().await, (0, 0));
-        assert_eq!(requested_emails(&s).await, Vec::new());
-        assert_eq!(s.coach_notified_at(request.id).await, None);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_request_replaced_quickly_emails_once_about_the_newer_one_once_it_settles() {
     within_time_limit(async {
         let s = upcoming().await;
@@ -2002,38 +1813,6 @@ async fn a_request_replaced_quickly_emails_once_about_the_newer_one_once_it_sett
 }
 
 #[tokio::test]
-async fn a_request_that_ended_before_its_write_is_not_emailed() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        for _ in ended() {
-            let session_id = s.another_session().await;
-            s.request_on(session_id, Status::Pending, PAST_THE_SETTLE)
-                .await;
-        }
-        let due = s.due_coach_notices(10).await;
-        assert_eq!(due.len(), ended().len());
-
-        for (id, status) in due.iter().zip(ended()) {
-            s.change_request(
-                *id,
-                coaching_session_move_requests::ActiveModel {
-                    status: Set(status),
-                    ..Default::default()
-                },
-            )
-            .await;
-            s.notify_coach(*id).await;
-        }
-
-        assert_eq!(requested_emails(&s).await, Vec::new());
-        for id in due {
-            assert_eq!(s.coach_notified_at(id).await, None);
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_request_on_a_started_session_is_not_emailed() {
     within_time_limit(async {
         let s = scene(-TimeDelta::minutes(5)).await;
@@ -2043,48 +1822,6 @@ async fn a_request_on_a_started_session_is_not_emailed() {
 
         assert_eq!(requested_emails(&s).await, Vec::new());
         assert_eq!(s.coach_notified_at(request.id).await, None);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_request_whose_requested_start_passed_is_not_emailed() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
-        set_requested_start(
-            &s.db,
-            request.id,
-            Utc::now().naive_utc() - TimeDelta::hours(1),
-        )
-        .await;
-
-        assert_eq!(s.sweep().await, (0, 0));
-        s.notify_coach(request.id).await;
-
-        assert_eq!(requested_emails(&s).await, Vec::new());
-        assert_eq!(s.coach_notified_at(request.id).await, None);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_request_is_not_emailed_once_either_participant_left_the_organization() {
-    within_time_limit(async {
-        for left in [Seat::CoachId, Seat::CoacheeId] {
-            let s = upcoming().await;
-            let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
-            let user_id = match left {
-                Seat::CoachId => s.coach,
-                Seat::CoacheeId => s.coachee,
-            };
-            remove_roles(&s.db, user_id, s.organization_id).await;
-
-            s.notify_coach(request.id).await;
-
-            assert_eq!(requested_emails(&s).await, Vec::new(), "{left:?}");
-            assert_eq!(s.coach_notified_at(request.id).await, None, "{left:?}");
-        }
     })
     .await;
 }
@@ -2130,45 +1867,6 @@ async fn a_request_whose_session_was_deleted_is_handled() {
 }
 
 #[tokio::test]
-async fn with_no_email_to_compose_no_coach_is_emailed_or_marked() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
-
-        assert_eq!(s.sweep_with(Config::from_args(["test"])).await, (0, 0));
-
-        assert_eq!(requested_emails(&s).await, Vec::new());
-        assert_eq!(s.coach_notified_at(request.id).await, None);
-    })
-    .await;
-}
-
-/// The migration marks every request that existed before it handled, so none is emailed.
-#[tokio::test]
-async fn a_request_already_marked_handled_is_never_emailed() {
-    within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, TimeDelta::days(1)).await;
-        let handled_at = (Utc::now() - TimeDelta::hours(1)).fixed_offset();
-        s.change_request(
-            request.id,
-            coaching_session_move_requests::ActiveModel {
-                coach_notified_at: Set(Some(handled_at)),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        assert_eq!(s.sweep().await, (0, 0));
-        s.notify_coach(request.id).await;
-
-        assert_eq!(requested_emails(&s).await, Vec::new());
-        assert_eq!(s.coach_notified_at(request.id).await, Some(handled_at));
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_request_whose_email_can_never_be_built_is_recorded_handled_and_holds_back_no_newer_one()
 {
     within_time_limit(async {
@@ -2201,21 +1899,215 @@ async fn a_request_whose_email_can_never_be_built_is_recorded_handled_and_holds_
     .await;
 }
 
+impl shared::Scene for Scene {
+    type Request = Model;
+    const NOT_PENDING: &'static str = "move_request_not_pending";
+
+    fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
+    fn organization_id(&self) -> Id {
+        self.organization_id
+    }
+
+    fn relationship_id(&self) -> Id {
+        self.relationship_id
+    }
+
+    fn coach(&self) -> Id {
+        self.coach
+    }
+
+    fn coachee(&self) -> Id {
+        self.coachee
+    }
+
+    async fn made(&self, status: Status, ago: TimeDelta) -> Id {
+        self.request_made(status, ago).await.id
+    }
+
+    async fn asked(&self) -> Id {
+        self.ask_later(TimeDelta::hours(2)).await.expect("asked").id
+    }
+
+    async fn decline(&self, id: Id, note: Option<String>) -> Result<Status, Error> {
+        Scene::decline(self, id, note)
+            .await
+            .map(|declined| declined.status)
+    }
+
+    async fn withdraw(&self, id: Id) {
+        Scene::withdraw(self, self.coachee, id)
+            .await
+            .expect("withdrawn");
+    }
+
+    async fn coach_notified_at(&self, id: Id) -> Option<DateTime<FixedOffset>> {
+        Scene::coach_notified_at(self, id).await
+    }
+
+    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>) {
+        self.change_request(
+            id,
+            coaching_session_move_requests::ActiveModel {
+                coach_notified_at: Set(Some(at)),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    async fn set_status(&self, id: Id, status: Status) {
+        self.change_request(
+            id,
+            coaching_session_move_requests::ActiveModel {
+                status: Set(status),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    async fn set_requested_start(&self, id: Id, start: NaiveDateTime) {
+        set_requested_start(&self.db, id, start).await;
+    }
+}
+
+#[tokio::test]
+async fn a_request_is_not_due_once_its_organization_is_archived() {
+    within_time_limit(async {
+        shared::a_request_is_not_due_once_its_organization_is_archived(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_stamps_once() {
+    within_time_limit(async {
+        shared::marking_the_coach_emailed_stamps_once(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
+    within_time_limit(async {
+        shared::marking_the_coach_emailed_refuses_a_request_that_ended(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn with_no_email_to_compose_no_coach_is_emailed_or_marked() {
+    within_time_limit(async {
+        shared::with_no_email_to_compose_no_coach_is_emailed_or_marked(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_already_marked_handled_is_never_emailed() {
+    within_time_limit(async {
+        shared::a_request_already_marked_handled_is_never_emailed(&upcoming().await).await
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_database_failure_leaves_the_request_owed() {
     within_time_limit(async {
-        let s = upcoming().await;
-        let request = s.request_made(Status::Pending, PAST_THE_SETTLE).await;
-        s.db.execute_unprepared("DROP TABLE refactor_platform.email_outbox")
-            .await
-            .expect("the outbox is dropped");
+        shared::a_database_failure_leaves_the_request_owed(&upcoming().await).await
+    })
+    .await;
+}
 
-        notify_coach::<Model>(&s.db, &composing(), request.id)
-            .await
-            .expect_err("the outbox write fails");
+#[tokio::test]
+async fn declining_emails_the_requester_alone_the_note_escaped_with_no_deadline() {
+    within_time_limit(async {
+        shared::declining_emails_the_requester_alone_the_note_escaped_with_no_deadline(
+            &upcoming().await,
+        )
+        .await
+    })
+    .await;
+}
 
-        assert_eq!(s.coach_notified_at(request.id).await, None);
-        assert_eq!(s.due_coach_notices(10).await, vec![request.id]);
+#[tokio::test]
+async fn declining_with_a_blank_note_emails_no_note() {
+    within_time_limit(async {
+        shared::declining_with_a_blank_note_emails_no_note(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_decline_emails_nobody() {
+    within_time_limit(async { shared::a_refused_decline_emails_nobody(&upcoming().await).await })
+        .await;
+}
+
+#[tokio::test]
+async fn declining_twice_emails_the_requester_once() {
+    within_time_limit(async {
+        shared::declining_twice_emails_the_requester_once(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
+    within_time_limit(async {
+        shared::a_requester_who_left_the_organization_is_declined_without_an_email(
+            &upcoming().await,
+        )
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_ended_request_is_not_due() {
+    within_time_limit(async { shared::an_ended_request_is_not_due(&upcoming().await).await }).await;
+}
+
+#[tokio::test]
+async fn a_request_inside_the_settle_is_not_emailed_yet() {
+    within_time_limit(async {
+        shared::a_request_inside_the_settle_is_not_emailed_yet(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_that_ended_before_its_write_is_not_emailed() {
+    within_time_limit(async {
+        for status in ended() {
+            shared::a_request_that_ended_before_its_write_is_not_emailed(&upcoming().await, status)
+                .await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_whose_requested_start_passed_is_not_emailed() {
+    within_time_limit(async {
+        shared::a_request_whose_requested_start_passed_is_not_emailed(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_is_not_emailed_once_either_participant_left_the_organization() {
+    within_time_limit(async {
+        for left in [Seat::CoachId, Seat::CoacheeId] {
+            shared::a_request_is_not_emailed_once_a_participant_left_the_organization(
+                &upcoming().await,
+                left,
+            )
+            .await;
+        }
     })
     .await;
 }

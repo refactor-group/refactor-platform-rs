@@ -1,9 +1,22 @@
-//! What the tests of every request table share.
+//! What the tests of every request table share: fixtures, and the coach notice and decline
+//! test bodies each table runs against its own [`Scene`].
 
-use chrono::TimeDelta;
-use sea_orm::Iterable;
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
+use sea_orm::{ConnectionTrait, DatabaseConnection, Iterable};
+use service::config::Config;
 
+use crate::coaching_relationship_kind::Seat;
+use crate::email_composition::Email;
+use crate::emails::RequestEmails;
+use crate::error::Error;
+use crate::request::{notify_coach, CoachNotice};
 use crate::requests::{Pending, Request, Status};
+use crate::test_utils::config::composing;
+use crate::test_utils::email_outbox::{only_relationship_email, only_row, relationship_emails};
+use crate::test_utils::jobs::pending_reschedule_tick;
+use crate::test_utils::sqlite::fixture::{archive_organization, remove_roles};
+use crate::test_utils::sqlite::refusal_reason;
+use crate::Id;
 
 /// Every status a request can end in.
 pub(crate) fn ended() -> Vec<Status> {
@@ -22,4 +35,283 @@ pub(crate) const PAST_THE_SETTLE: TimeDelta = TimeDelta::minutes(11);
 /// `request`, which must be pending, as a [`Pending`].
 pub(crate) fn pending<R: Request>(request: R) -> Pending<R> {
     Pending::verify(request).expect("the request is pending")
+}
+
+/// One relationship, both participants members of its organization, and a place in it for
+/// requests of one table, as the shared bodies below arrange them.
+pub(crate) trait Scene {
+    /// The table's request row.
+    type Request: CoachNotice;
+    /// The reason a decline of an ended request is refused with.
+    const NOT_PENDING: &'static str;
+
+    fn db(&self) -> &DatabaseConnection;
+    fn organization_id(&self) -> Id;
+    fn relationship_id(&self) -> Id;
+    fn coach(&self) -> Id;
+    /// Who makes every request.
+    fn coachee(&self) -> Id;
+
+    /// The coachee's request in `status`, seeded `ago` before now.
+    async fn made(&self, status: Status, ago: TimeDelta) -> Id;
+    /// The coachee's pending request, asked through the domain.
+    async fn asked(&self) -> Id;
+    /// The coach declines request `id` with `note`; returns the status it is left in.
+    async fn decline(&self, id: Id, note: Option<String>) -> Result<Status, Error>;
+    /// The coachee withdraws request `id`.
+    async fn withdraw(&self, id: Id);
+    /// When request `id`'s coach was recorded emailed.
+    async fn coach_notified_at(&self, id: Id) -> Option<DateTime<FixedOffset>>;
+    /// Records request `id`'s coach emailed at `at`.
+    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>);
+    /// Moves request `id` to `status`, with no checks.
+    async fn set_status(&self, id: Id, status: Status);
+    /// Moves request `id`'s requested start to `start`, with no checks.
+    async fn set_requested_start(&self, id: Id, start: NaiveDateTime);
+}
+
+/// The outbox kind of the email asking `S`'s coach.
+fn requested_kind<S: Scene>() -> &'static str {
+    <<S::Request as RequestEmails>::Requested as Email>::KIND
+}
+
+/// The outbox kind of the email declining `S`'s request.
+fn declined_kind<S: Scene>() -> &'static str {
+    <<S::Request as RequestEmails>::Declined as Email>::KIND
+}
+
+/// The recipient and HTML of each email of `kind` in the scene's relationship.
+async fn emails<S: Scene>(s: &S, kind: &str) -> Vec<(Id, String)> {
+    relationship_emails(s.db(), s.relationship_id(), kind).await
+}
+
+/// The requests whose coach is owed an email now.
+async fn due<S: Scene>(s: &S) -> Vec<Id> {
+    S::Request::find_due_coach_notices(s.db(), Utc::now().naive_utc(), SETTLE, 10)
+        .await
+        .expect("the due notices read")
+}
+
+/// One tick of the pending reschedule sweep under `config`; how many it handled of those it
+/// tried.
+async fn sweep<S: Scene>(s: &S, config: Config) -> (u64, u64) {
+    pending_reschedule_tick(s.db().clone(), config).await.1
+}
+
+/// Emails request `id`'s coach as the sweep would, past its owed read.
+async fn notify<S: Scene>(s: &S, id: Id) {
+    notify_coach::<S::Request>(s.db(), &composing(), id)
+        .await
+        .expect("the coach notice is handled");
+}
+
+/// Asserts that request `id`'s coach was neither emailed nor recorded emailed.
+async fn assert_not_emailed<S: Scene>(s: &S, id: Id) {
+    assert_eq!(emails(s, requested_kind::<S>()).await, Vec::new());
+    assert_eq!(s.coach_notified_at(id).await, None);
+}
+
+pub(crate) async fn an_ended_request_is_not_due<S: Scene>(s: &S) {
+    for status in ended() {
+        s.made(status, TimeDelta::hours(1)).await;
+    }
+
+    assert_eq!(due(s).await, Vec::<Id>::new());
+}
+
+pub(crate) async fn a_request_inside_the_settle_is_not_emailed_yet<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, TimeDelta::seconds(5)).await;
+
+    assert_eq!(sweep(s, composing()).await, (0, 0));
+    assert_not_emailed(s, request).await;
+}
+
+/// Ended in `status` between the owed read and the write.
+pub(crate) async fn a_request_that_ended_before_its_write_is_not_emailed<S: Scene>(
+    s: &S,
+    status: Status,
+) {
+    let request = s.made(Status::Pending, PAST_THE_SETTLE).await;
+    assert_eq!(due(s).await, vec![request]);
+
+    s.set_status(request, status).await;
+    notify(s, request).await;
+
+    assert_not_emailed(s, request).await;
+}
+
+pub(crate) async fn a_request_whose_requested_start_passed_is_not_emailed<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, PAST_THE_SETTLE).await;
+    s.set_requested_start(request, Utc::now().naive_utc() - TimeDelta::hours(1))
+        .await;
+
+    assert_eq!(sweep(s, composing()).await, (0, 0));
+    notify(s, request).await;
+
+    assert_not_emailed(s, request).await;
+}
+
+/// The participant in seat `left` left the organization.
+pub(crate) async fn a_request_is_not_emailed_once_a_participant_left_the_organization<S: Scene>(
+    s: &S,
+    left: Seat,
+) {
+    let request = s.made(Status::Pending, PAST_THE_SETTLE).await;
+    let user_id = match left {
+        Seat::CoachId => s.coach(),
+        Seat::CoacheeId => s.coachee(),
+    };
+    remove_roles(s.db(), user_id, s.organization_id()).await;
+
+    notify(s, request).await;
+
+    assert_not_emailed(s, request).await;
+}
+
+pub(crate) async fn a_request_is_not_due_once_its_organization_is_archived<S: Scene>(s: &S) {
+    s.made(Status::Pending, TimeDelta::hours(1)).await;
+
+    archive_organization(s.db(), s.organization_id(), s.coach()).await;
+
+    assert_eq!(due(s).await, Vec::<Id>::new());
+}
+
+pub(crate) async fn marking_the_coach_emailed_stamps_once<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, TimeDelta::hours(1)).await;
+
+    S::Request::mark_coach_notified(s.db(), request)
+        .await
+        .expect("the coach is marked emailed");
+    let first = s.coach_notified_at(request).await;
+    let again = S::Request::mark_coach_notified(s.db(), request)
+        .await
+        .expect_err("the coach is marked emailed only once");
+
+    assert!(first.is_some());
+    assert!(again.is_not_found(), "{again:?}");
+    assert_eq!(s.coach_notified_at(request).await, first);
+}
+
+pub(crate) async fn marking_the_coach_emailed_refuses_a_request_that_ended<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, TimeDelta::hours(1)).await;
+
+    s.withdraw(request).await;
+    let refused = S::Request::mark_coach_notified(s.db(), request)
+        .await
+        .expect_err("an ended request is not marked");
+
+    assert!(refused.is_not_found(), "{refused:?}");
+    assert_eq!(s.coach_notified_at(request).await, None);
+}
+
+pub(crate) async fn with_no_email_to_compose_no_coach_is_emailed_or_marked<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, PAST_THE_SETTLE).await;
+
+    assert_eq!(sweep(s, Config::default()).await, (0, 0));
+
+    assert_not_emailed(s, request).await;
+}
+
+/// The migration marks every request that existed before it handled, so none is emailed.
+pub(crate) async fn a_request_already_marked_handled_is_never_emailed<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, TimeDelta::days(1)).await;
+    let handled_at = (Utc::now() - TimeDelta::hours(1)).fixed_offset();
+    s.set_coach_notified_at(request, handled_at).await;
+
+    assert_eq!(sweep(s, composing()).await, (0, 0));
+    notify(s, request).await;
+
+    assert_eq!(emails(s, requested_kind::<S>()).await, Vec::new());
+    assert_eq!(s.coach_notified_at(request).await, Some(handled_at));
+}
+
+pub(crate) async fn a_database_failure_leaves_the_request_owed<S: Scene>(s: &S) {
+    let request = s.made(Status::Pending, PAST_THE_SETTLE).await;
+    s.db()
+        .execute_unprepared("DROP TABLE refactor_platform.email_outbox")
+        .await
+        .expect("the outbox is dropped");
+
+    notify_coach::<S::Request>(s.db(), &composing(), request)
+        .await
+        .expect_err("the outbox write fails");
+
+    assert_eq!(s.coach_notified_at(request).await, None);
+    assert_eq!(due(s).await, vec![request]);
+}
+
+pub(crate) async fn declining_emails_the_requester_alone_the_note_escaped_with_no_deadline<
+    S: Scene,
+>(
+    s: &S,
+) {
+    let request = s.asked().await;
+
+    s.decline(request, Some("<b>That week</b> is full".into()))
+        .await
+        .expect("the coach declines");
+
+    let (recipient, html) =
+        only_relationship_email(s.db(), s.relationship_id(), declined_kind::<S>()).await;
+    assert_eq!(recipient, s.coachee());
+    assert!(
+        html.contains("&lt;b&gt;That week&lt;/b&gt; is full"),
+        "{html}"
+    );
+    assert!(!html.contains("<b>That week"), "{html}");
+    assert_eq!(only_row(s.db()).await.deadline, None);
+}
+
+pub(crate) async fn declining_with_a_blank_note_emails_no_note<S: Scene>(s: &S) {
+    let request = s.asked().await;
+
+    s.decline(request, Some("  ".into()))
+        .await
+        .expect("the coach declines");
+
+    let (recipient, html) =
+        only_relationship_email(s.db(), s.relationship_id(), declined_kind::<S>()).await;
+    assert_eq!(recipient, s.coachee());
+    assert!(!html.contains("Note from"), "{html}");
+}
+
+pub(crate) async fn a_refused_decline_emails_nobody<S: Scene>(s: &S) {
+    let request = s.asked().await;
+    s.withdraw(request).await;
+
+    let refused = s
+        .decline(request, None)
+        .await
+        .expect_err("an ended request is not declined");
+
+    assert_eq!(refusal_reason(refused), (409, S::NOT_PENDING.to_string()));
+    assert_eq!(emails(s, declined_kind::<S>()).await, Vec::new());
+}
+
+pub(crate) async fn declining_twice_emails_the_requester_once<S: Scene>(s: &S) {
+    let request = s.asked().await;
+
+    s.decline(request, None).await.expect("the coach declines");
+    s.decline(request, None)
+        .await
+        .expect_err("a declined request is not declined again");
+
+    let recipients: Vec<Id> = emails(s, declined_kind::<S>())
+        .await
+        .into_iter()
+        .map(|(recipient, _)| recipient)
+        .collect();
+    assert_eq!(recipients, [s.coachee()]);
+}
+
+pub(crate) async fn a_requester_who_left_the_organization_is_declined_without_an_email<S: Scene>(
+    s: &S,
+) {
+    let request = s.asked().await;
+    remove_roles(s.db(), s.coachee(), s.organization_id()).await;
+
+    let status = s.decline(request, None).await.expect("the coach declines");
+
+    assert_eq!(status, Status::Declined);
+    assert_eq!(emails(s, declined_kind::<S>()).await, Vec::new());
 }

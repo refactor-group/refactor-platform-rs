@@ -17,13 +17,10 @@ use service::config::Config;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
-use crate::emails::{DeclinedNotice, RequestNotice};
+use crate::emails::DeclinedNotice;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
-use crate::request::{
-    ensure_requester, lock_ask, record_coach_notice, unless_missing, verify_pending, Asking,
-    CoachNotice,
-};
+use crate::request::{ensure_requester, lock_ask, verify_pending, Asking, CoachNotice};
 use crate::requested_time;
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
@@ -152,27 +149,15 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
-    let notice = DeclinedNotice::of_move(db, config, permit.relationship()).await;
+    let notice = DeclinedNotice::of::<Model>(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
-    DeclinedNotice::enqueue_move(notice.as_ref(), &txn, &locked, &declined).await?;
+    DeclinedNotice::enqueue(notice.as_ref(), &txn, &declined, &locked).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
-}
-
-/// Request `request_id` and its session's relationship.
-async fn find_asked(
-    db: &DatabaseConnection,
-    request_id: Id,
-) -> Result<(Model, coaching_relationships::Model), Error> {
-    let asked = move_request::find_by_id(db, request_id).await?;
-    let (_, relationship) =
-        coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
-            .await?;
-    Ok((asked, relationship))
 }
 
 impl CoachNotice for Model {
@@ -199,30 +184,25 @@ impl CoachNotice for Model {
         Ok(move_request::mark_coach_notified(db, id).await?)
     }
 
-    /// The email shows the session and request as the transaction locked them and is never
-    /// sent once the session starts or the requested start passes.
-    async fn write_coach_notice(
+    async fn find_asked(
         db: &DatabaseConnection,
-        config: &Config,
-        request_id: Id,
-    ) -> Result<(), Error> {
-        // Loaded outside the transaction, which then only locks, checks, renders and writes.
-        let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
-            return Ok(());
-        };
-        let notice = RequestNotice::of_move(db, config, &relationship).await?;
+        id: Id,
+    ) -> Result<(Self, coaching_relationships::Model), Error> {
+        let asked = move_request::find_by_id(db, id).await?;
+        let (_, relationship) =
+            coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
+                .await?;
+        Ok((asked, relationship))
+    }
 
-        let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-        let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
-        let Some((locked, request)) = unless_missing(locked)? else {
-            return Ok(());
-        };
-        let Some(request) = record_coach_notice(&txn, request).await? else {
-            return Ok(());
-        };
-        notice.enqueue_move(&txn, &locked, &request).await?;
-        txn.commit().await.map_err(entity_api::error::Error::from)?;
-        Ok(())
+    /// Locks the request's session first, which its emails show.
+    async fn lock_asked(
+        txn: &DatabaseTransaction,
+        asked: &Self,
+        _: &coaching_relationships::Model,
+    ) -> Result<(Self, coaching_sessions::Model), Error> {
+        let (session, request) = lock_request(txn, asked.coaching_session_id, asked.id).await?;
+        Ok((request, session))
     }
 }
 
