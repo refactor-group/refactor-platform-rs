@@ -331,6 +331,8 @@ pub(crate) mod reason {
     pub(crate) const REQUESTED_TIME_PASSED: &str = "requested_time_passed";
     pub(crate) const REQUESTED_START_IN_PAST: &str = "requested_start_in_past";
     pub(crate) const REQUESTED_START_UNCHANGED: &str = "requested_start_unchanged";
+    pub(crate) const SESSION_REQUEST_NOT_PENDING: &str = "session_request_not_pending";
+    pub(crate) const INVALID_SESSION_REQUEST: &str = "invalid_session_request";
 }
 
 impl fmt::Display for Error {

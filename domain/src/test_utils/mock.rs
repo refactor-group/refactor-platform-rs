@@ -1,38 +1,13 @@
-//! Helpers for mock database tests: a recording event publisher and membership fixtures.
+//! Helpers for mock database tests: membership fixtures and statement assertions.
 
-use crate::events::{DomainEvent, EventPublisher};
 use crate::test_utils::config::composing_with;
 use crate::Id;
 use crate::{coaching_relationships, organizations};
-use async_trait::async_trait;
-use events::EventHandler;
 use mockito::{Matcher, Mock, ServerGuard};
 use sea_orm::{DatabaseConnection, MockExecResult, Statement, Transaction, Value};
 use service::config::Config;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-
-/// Captures every published event, in order, for assertion.
-struct RecordingHandler {
-    events: Arc<Mutex<Vec<DomainEvent>>>,
-}
-
-#[async_trait]
-impl EventHandler for RecordingHandler {
-    async fn handle(&self, event: &DomainEvent) {
-        self.events.lock().unwrap().push(event.clone());
-    }
-}
-
-/// Builds an `EventPublisher` wired to a recording handler, returning the
-/// publisher plus a shared handle to the events it captures.
-pub(crate) fn recording_publisher() -> (EventPublisher, Arc<Mutex<Vec<DomainEvent>>>) {
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let handler = Arc::new(RecordingHandler {
-        events: events.clone(),
-    });
-    (EventPublisher::new().with_handler(handler), events)
-}
 
 /// Mock rows for the organization-membership filter, keeping both participants.
 ///

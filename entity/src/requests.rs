@@ -40,10 +40,12 @@ impl Status {
     pub const TOLD_TO_REQUESTER: [Self; 3] = [Self::Accepted, Self::Declined, Self::Lapsed];
 }
 
-/// A stored request: its id and where it stands.
+/// A stored request: its id, who made it, and where it stands.
 pub trait Request {
     /// The request's id.
     fn id(&self) -> Id;
+    /// Who made the request.
+    fn requester_id(&self) -> Id;
     /// Where the request stands.
     fn status(&self) -> Status;
 }
@@ -79,8 +81,39 @@ pub fn time_passed(requested_start: DateTime, now: DateTime) -> bool {
 #[cfg(test)]
 mod tests {
     use chrono::{TimeDelta, Utc};
+    use sea_orm::Iterable;
 
     use super::*;
+
+    /// A request that is only its status.
+    #[derive(Debug)]
+    struct Stub(Status);
+
+    impl Request for Stub {
+        fn id(&self) -> Id {
+            Id::nil()
+        }
+
+        fn requester_id(&self) -> Id {
+            Id::nil()
+        }
+
+        fn status(&self) -> Status {
+            self.0
+        }
+    }
+
+    #[test]
+    fn only_a_pending_request_verifies_as_pending() {
+        for status in Status::iter() {
+            let verified = Pending::verify(Stub(status)).map(|request| request.status());
+            let expected = match status {
+                Status::Pending => Ok(Status::Pending),
+                ended => Err(ended),
+            };
+            assert_eq!(verified, expected, "{status:?}");
+        }
+    }
 
     #[test]
     fn a_start_at_now_has_passed_and_one_a_minute_later_has_not() {

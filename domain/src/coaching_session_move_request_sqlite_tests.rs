@@ -32,15 +32,16 @@ use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::sqlite::fixture::{
-    change_move_request, make_colleagues, record_move, remove_roles, request_move,
+    change_move_request, make_colleagues, permit, record_move, remove_roles, request_move,
     seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
 };
 use crate::test_utils::sqlite::{
-    a_month_ahead, database, minute, mirrored_database, refusal, seed_coaching_session,
-    seed_membership, seed_organization, seed_user, set, within_time_limit, Params,
+    a_month_ahead, database, minute, mirrored_database, refusal, refusal_reason,
+    seed_coaching_session, seed_membership, seed_organization, seed_user, set, within_time_limit,
+    Params,
 };
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
@@ -621,14 +622,12 @@ impl Scene {
 
     /// The coachee's permit to ask.
     async fn ask_permit(&self) -> AskPermit {
-        AskPermit::verify(self.relationship().await, &self.user(self.coachee).await)
-            .expect("the member coachee may ask")
+        permit(&self.db, self.relationship_id, self.coachee).await
     }
 
     /// The coach's permit to answer.
     async fn scheduling_permit(&self) -> SchedulingPermit {
-        SchedulingPermit::verify(self.relationship().await, &self.user(self.coach).await)
-            .expect("the member coach may schedule")
+        permit(&self.db, self.relationship_id, self.coach).await
     }
 
     /// The coachee asks to move the session `later` than it starts.
@@ -783,15 +782,6 @@ impl Scene {
     }
 }
 
-/// The status and `details.reason` of a refusal.
-fn reason(err: Error) -> (u16, String) {
-    let (status, details) = refusal(err);
-    (
-        status,
-        details["reason"].as_str().unwrap_or_default().to_string(),
-    )
-}
-
 /// The coach edits the session with `params` as a direct reschedule.
 async fn coach_edits(scene: &Scene, params: Params) {
     with_permit::update(
@@ -843,7 +833,7 @@ async fn asking_on_a_started_session_is_refused() {
 
         let err = s.ask_later(TimeDelta::days(1)).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "session_started".to_string()));
+        assert_eq!(refusal_reason(err), (409, "session_started".to_string()));
         assert_eq!(statuses(&s.db).await, BTreeMap::new());
     })
     .await;
@@ -873,7 +863,7 @@ async fn a_coach_with_no_notice_can_be_asked_until_the_session_starts() {
 
         let default_notice = s.ask_later(TimeDelta::hours(1)).await.expect_err("refused");
         assert_eq!(
-            reason(default_notice),
+            refusal_reason(default_notice),
             (409, "inside_notice_period".to_string())
         );
 
@@ -909,10 +899,13 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
         };
 
         let past = ask_for(Utc::now().naive_utc() - TimeDelta::hours(1)).await;
-        assert_eq!(reason(past), (422, "requested_start_in_past".to_string()));
+        assert_eq!(
+            refusal_reason(past),
+            (422, "requested_start_in_past".to_string())
+        );
         let unchanged = ask_for(session.date).await;
         assert_eq!(
-            reason(unchanged),
+            refusal_reason(unchanged),
             (422, "requested_start_unchanged".to_string())
         );
         assert_eq!(statuses(&s.db).await, BTreeMap::new());
@@ -1028,7 +1021,10 @@ async fn accepting_a_request_whose_time_passed_is_refused() {
 
         let err = s.accept(request.id).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "requested_time_passed".to_string()));
+        assert_eq!(
+            refusal_reason(err),
+            (409, "requested_time_passed".to_string())
+        );
         assert_eq!(s.session().await.date, before.date);
         assert_eq!(
             move_request(&s.db, request.id).await.status,
@@ -1056,7 +1052,7 @@ async fn an_answered_request_cannot_be_answered_again() {
 
         let accepted = s.accept(request.id).await.expect_err("refused");
         assert_eq!(
-            reason(accepted),
+            refusal_reason(accepted),
             (409, "move_request_not_pending".to_string())
         );
         assert_eq!(s.session().await.date, session.date);
@@ -1085,7 +1081,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
             s.withdraw(s.coachee, request.id).await,
         ] {
             assert_eq!(
-                reason(err.expect_err("refused")),
+                refusal_reason(err.expect_err("refused")),
                 (409, "session_started".to_string())
             );
         }
@@ -1304,7 +1300,10 @@ async fn a_refused_decline_emails_nobody() {
 
         let err = s.decline(withdrawn.id, None).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "move_request_not_pending".to_string()));
+        assert_eq!(
+            refusal_reason(err),
+            (409, "move_request_not_pending".to_string())
+        );
         assert_eq!(move_emails(&s, "move_declined").await, Vec::new());
     })
     .await;

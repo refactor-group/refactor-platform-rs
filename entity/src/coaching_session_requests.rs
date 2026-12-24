@@ -144,6 +144,10 @@ impl Request for Model {
         self.id
     }
 
+    fn requester_id(&self) -> Id {
+        self.requester_id
+    }
+
     fn status(&self) -> Status {
         self.status
     }

@@ -70,6 +70,15 @@ pub fn refusal(err: Error) -> (u16, serde_json::Value) {
     }
 }
 
+/// The status a refused request answers with, and its `details.reason`.
+pub fn refusal_reason(err: Error) -> (u16, String) {
+    let (status, details) = refusal(err);
+    (
+        status,
+        details["reason"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
 /// Ceiling on one SQLite test. Per-acquire timeouts still add up across many rows.
 const TEST_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 

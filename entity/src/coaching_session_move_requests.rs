@@ -150,6 +150,10 @@ impl Request for Model {
         self.id
     }
 
+    fn requester_id(&self) -> Id {
+        self.requester_id
+    }
+
     fn status(&self) -> Status {
         self.status
     }
@@ -158,7 +162,6 @@ impl Request for Model {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use sea_orm::Iterable;
 
     use super::*;
 
@@ -179,22 +182,6 @@ mod tests {
             coach_notified_at: None,
             created_at: now.into(),
             updated_at: now.into(),
-        }
-    }
-
-    #[test]
-    fn only_a_pending_request_verifies_as_pending() {
-        for status in Status::iter() {
-            let request = Model {
-                status,
-                ..request(None, None)
-            };
-            let verified = Pending::verify(request).map(|request| request.status);
-            let expected = match status {
-                Status::Pending => Ok(Status::Pending),
-                ended => Err(ended),
-            };
-            assert_eq!(verified, expected, "{status:?}");
         }
     }
 

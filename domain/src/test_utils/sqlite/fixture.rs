@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_relationship_kind::Kind;
+use entity::coaching_relationships::{Permit, PermitRule};
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
 use entity::roles::Role;
@@ -374,6 +375,21 @@ pub async fn make_colleagues(db: &DatabaseConnection, relationship: Id) {
     .update(db)
     .await
     .expect("the relationship becomes a colleague one");
+}
+
+/// `user_id`'s permit under `Rule` in relationship `relationship_id`, both read as stored.
+pub async fn permit<Rule: PermitRule>(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+    user_id: Id,
+) -> Permit<Rule> {
+    let relationship = entity_api::coaching_relationship::find_by_id(db, relationship_id)
+        .await
+        .expect("the relationship reads");
+    let user = entity_api::user::find_by_id(db, user_id)
+        .await
+        .expect("the user reads");
+    Permit::verify(relationship, &user).expect("the rule allows the member")
 }
 
 /// Records `requester_id`'s pending request to move session `session_id` to `requested_start`,

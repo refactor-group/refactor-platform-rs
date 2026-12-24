@@ -209,8 +209,10 @@ pub enum DomainEvent {
         /// relationship, i.e. those still in its organization.
         notify_user_ids: Vec<Id>,
     },
-    /// Emitted when sessions or series are scheduled, moved, changed or cancelled. Coarse:
-    /// participants refetch, and a session that no longer loads was cancelled.
+    /// Emitted when sessions or series are scheduled, moved, changed or cancelled, and when a
+    /// session request is made, withdrawn, declined or lapses. Coarse: participants refetch,
+    /// and a session that no longer loads was cancelled. A session request change alone
+    /// carries empty session and series lists.
     CoachingSessionsChanged {
         /// The relationship the sessions belong to.
         coaching_relationship_id: Id,

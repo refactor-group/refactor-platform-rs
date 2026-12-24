@@ -1,23 +1,27 @@
-//! What session request writes leave behind and which requests a reader is shown, against a
-//! real SQL engine.
+//! What session request writes leave behind, which requests a reader is shown, and the rules
+//! for asking, withdrawing, declining and marking a request seen, against a real SQL engine.
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, DurationRound, NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_request::{self, Model, Pending, SessionRequest};
-use entity_api::error::{EntityApiErrorKind, Error};
+use entity_api::error::EntityApiErrorKind;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
-use crate::coaching_relationships::Visibility;
+use super::{ask, decline, mark_seen, withdraw, MAX_NOTE_LEN};
+use crate::coaching_relationships::{self, AskPermit, SchedulingPermit, Visibility};
 use crate::coaching_session_requests;
 use crate::duration::Duration;
+use crate::error::{DomainErrorKind, Error};
+use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::sqlite::fixture::{
-    remove_roles, seed_content_free_session, seed_relationship,
+    make_colleagues, permit, remove_roles, seed_content_free_session, seed_relationship,
 };
+use crate::test_utils::sqlite::read_back::session_request;
 use crate::test_utils::sqlite::{
-    a_month_ahead, member_of, minute, mirrored_database, seed_membership, seed_organization,
-    seed_user, within_time_limit,
+    a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason, seed_membership,
+    seed_organization, seed_user, within_time_limit,
 };
-use crate::{coaching_sessions, Id};
+use crate::{coaching_sessions, users, Id};
 
 /// A coaching relationship in its own organization, both participants members of it.
 struct Pair {
@@ -93,7 +97,7 @@ async fn request_in(db: &DatabaseConnection, pair: &Pair, status: Status) -> Mod
 }
 
 /// `pair`'s coachee's pending request through `create`.
-async fn create(db: &DatabaseConnection, pair: &Pair) -> Result<Model, Error> {
+async fn create(db: &DatabaseConnection, pair: &Pair) -> Result<Model, entity_api::error::Error> {
     coaching_session_request::create(
         db,
         pair.relationship_id,
@@ -108,15 +112,6 @@ async fn create(db: &DatabaseConnection, pair: &Pair) -> Result<Model, Error> {
 /// `request`, which must be pending, as a [`Pending`].
 fn pending(request: Model) -> Pending {
     Pending::verify(request).expect("the request is pending")
-}
-
-/// The stored request `id`.
-async fn read(db: &DatabaseConnection, id: Id) -> Model {
-    coaching_session_requests::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .expect("the request reads")
-        .expect("the request exists")
 }
 
 /// The ids of the requests `viewer` is shown now, in `organization_id` when given, in order.
@@ -201,7 +196,7 @@ async fn each_ending_write_ends_only_a_pending_request() {
             end(pending(request.clone()))
                 .await
                 .expect("the pending request ends");
-            let ended = read(&db, request.id).await;
+            let ended = session_request(&db, request.id).await;
             let again = end(pending(request.clone())).await;
 
             assert_eq!(ended.status, expected);
@@ -212,7 +207,11 @@ async fn each_ending_write_ends_only_a_pending_request() {
                 ),
                 "{expected:?} twice"
             );
-            assert_eq!(read(&db, request.id).await, ended, "{expected:?} twice");
+            assert_eq!(
+                session_request(&db, request.id).await,
+                ended,
+                "{expected:?} twice"
+            );
             let settled_by_session = matches!(expected, Status::Accepted | Status::Lapsed);
             assert_eq!(
                 ended.coaching_session_id,
@@ -242,11 +241,17 @@ async fn a_kind_switch_silently_lapses_only_its_relationships_pending_request() 
             lapsed.iter().map(|request| request.id).collect::<Vec<_>>(),
             vec![open.id]
         );
-        let open = read(&db, open.id).await;
+        let open = session_request(&db, open.id).await;
         assert_eq!(open.status, Status::Lapsed);
         assert!(open.requester_seen_at.is_some(), "a silent lapse is seen");
-        assert_eq!(read(&db, declined.id).await.status, Status::Declined);
-        assert_eq!(read(&db, elsewhere.id).await.status, Status::Pending);
+        assert_eq!(
+            session_request(&db, declined.id).await.status,
+            Status::Declined
+        );
+        assert_eq!(
+            session_request(&db, elsewhere.id).await.status,
+            Status::Pending
+        );
     })
     .await
 }
@@ -264,7 +269,7 @@ async fn mark_seen_stamps_a_told_ending_once() {
                 .await
                 .expect("the mark runs");
             assert_eq!(
-                read(&db, request.id).await.requester_seen_at,
+                session_request(&db, request.id).await.requester_seen_at,
                 None,
                 "{status:?}"
             );
@@ -276,7 +281,10 @@ async fn mark_seen_stamps_a_told_ending_once() {
                 .await
                 .expect("the request is marked seen");
             assert!(
-                read(&db, request.id).await.requester_seen_at.is_some(),
+                session_request(&db, request.id)
+                    .await
+                    .requester_seen_at
+                    .is_some(),
                 "{status:?}"
             );
 
@@ -292,7 +300,7 @@ async fn mark_seen_stamps_a_told_ending_once() {
                 .await
                 .expect("the mark runs again");
             assert_eq!(
-                read(&db, request.id).await.requester_seen_at,
+                session_request(&db, request.id).await.requester_seen_at,
                 Some(earlier.into()),
                 "{status:?} keeps the first time seen"
             );
@@ -500,10 +508,606 @@ async fn deleting_the_session_keeps_the_request_with_no_session() {
             .await
             .expect("the session is deleted");
 
-        let kept = read(&db, request.id).await;
+        let kept = session_request(&db, request.id).await;
         assert_eq!(
             (kept.status, kept.coaching_session_id),
             (Status::Accepted, None)
+        );
+    })
+    .await
+}
+
+impl Pair {
+    /// The coachee's permit to ask.
+    async fn ask_permit(&self, db: &DatabaseConnection) -> AskPermit {
+        permit(db, self.relationship_id, self.coachee).await
+    }
+
+    /// The coach's permit to answer.
+    async fn scheduling_permit(&self, db: &DatabaseConnection) -> SchedulingPermit {
+        permit(db, self.relationship_id, self.coach).await
+    }
+
+    /// The relationship as stored.
+    async fn relationship(&self, db: &DatabaseConnection) -> coaching_relationships::Model {
+        entity_api::coaching_relationship::find_by_id(db, self.relationship_id)
+            .await
+            .expect("the relationship reads")
+    }
+
+    /// The coachee asks for `requested_start` with `note`, naming `replaces`.
+    async fn ask_with(
+        &self,
+        db: &DatabaseConnection,
+        requested_start: NaiveDateTime,
+        note: Option<String>,
+        replaces: Option<Id>,
+    ) -> Result<SessionRequest, Error> {
+        ask(
+            db,
+            &EventPublisher::new(),
+            &self.ask_permit(db).await,
+            self.relationship_id,
+            requested_start,
+            note,
+            replaces,
+        )
+        .await
+    }
+
+    /// The coachee asks for a session a month ahead.
+    async fn ask(&self, db: &DatabaseConnection) -> Result<SessionRequest, Error> {
+        self.ask_with(db, a_month_ahead(), None, None).await
+    }
+
+    /// User `by` withdraws request `request_id`.
+    async fn withdraw(
+        &self,
+        db: &DatabaseConnection,
+        by: Id,
+        request_id: Id,
+    ) -> Result<SessionRequest, Error> {
+        withdraw(
+            db,
+            &EventPublisher::new(),
+            &user(db, by).await,
+            &self.relationship(db).await,
+            request_id,
+        )
+        .await
+    }
+
+    /// The coach declines request `request_id` with `note`.
+    async fn decline(
+        &self,
+        db: &DatabaseConnection,
+        request_id: Id,
+        note: Option<String>,
+    ) -> Result<SessionRequest, Error> {
+        decline(
+            db,
+            &EventPublisher::new(),
+            &self.scheduling_permit(db).await,
+            request_id,
+            note,
+        )
+        .await
+    }
+
+    /// User `by` marks request `request_id` seen.
+    async fn mark_seen(
+        &self,
+        db: &DatabaseConnection,
+        by: Id,
+        request_id: Id,
+    ) -> Result<(), Error> {
+        mark_seen(
+            db,
+            &user(db, by).await,
+            &self.relationship(db).await,
+            request_id,
+        )
+        .await
+    }
+
+    /// Changes one of the coach's settings with `change`.
+    async fn set_coach(&self, db: &DatabaseConnection, change: users::ActiveModel) {
+        users::ActiveModel {
+            id: Set(self.coach),
+            ..change
+        }
+        .update(db)
+        .await
+        .expect("the coach changes");
+    }
+}
+
+/// User `id` as stored.
+async fn user(db: &DatabaseConnection, id: Id) -> users::Model {
+    entity_api::user::find_by_id(db, id)
+        .await
+        .expect("the user reads")
+}
+
+/// The error `result` must be.
+fn refused<T>(result: Result<T, Error>) -> Error {
+    result.err().expect("refused")
+}
+
+/// Every stored request's status, oldest first.
+async fn statuses(db: &DatabaseConnection) -> Vec<(Id, Status)> {
+    let mut requests = coaching_session_requests::Entity::find()
+        .all(db)
+        .await
+        .expect("the requests read");
+    requests.sort_by_key(|request| request.created_at);
+    requests
+        .into_iter()
+        .map(|request| (request.id, request.status))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_coachee_asks_for_a_session_as_long_as_the_coachs_default_on_the_minute() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                default_coaching_session_duration_minutes: Set(45),
+                ..Default::default()
+            },
+        )
+        .await;
+        let asked_for = a_month_ahead();
+
+        let request = p
+            .ask_with(&db, asked_for, None, None)
+            .await
+            .expect("the ask succeeds");
+
+        let row = session_request(&db, request.id).await;
+        assert_eq!(row.status, Status::Pending);
+        assert_eq!(row.requester_id, p.coachee);
+        assert_eq!(row.duration_minutes, 45);
+        assert_eq!(
+            row.requested_start,
+            asked_for
+                .duration_trunc(TimeDelta::minutes(1))
+                .expect("a start truncates")
+        );
+        assert_eq!(request.organization_id, p.organization_id);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn asking_again_replaces_the_pending_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let first = p.ask(&db).await.expect("the first ask succeeds");
+
+        let second = p.ask(&db).await.expect("the second ask replaces it");
+
+        assert_eq!(
+            statuses(&db).await,
+            vec![(first.id, Status::Withdrawn), (second.id, Status::Pending)]
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overtook_is_refused() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let stale = p.ask_permit(&db).await;
+        assert!(AskPermit::verify(p.relationship(&db).await, &user(&db, p.coach).await).is_none());
+
+        make_colleagues(&db, p.relationship_id).await;
+        assert!(
+            AskPermit::verify(p.relationship(&db).await, &user(&db, p.coachee).await).is_none()
+        );
+        let overtaken = ask(
+            &db,
+            &EventPublisher::new(),
+            &stale,
+            p.relationship_id,
+            a_month_ahead(),
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(refusal(refused(overtaken)).0, 403);
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_permit_for_another_relationship_is_refused() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let (p, other) = (pair(&db).await, pair(&db).await);
+
+        let err = ask(
+            &db,
+            &EventPublisher::new(),
+            &p.ask_permit(&db).await,
+            other.relationship_id,
+            a_month_ahead(),
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(refusal(refused(err)).0, 403);
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn asking_when_the_coach_left_the_organization_is_refused() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let permit = p.ask_permit(&db).await;
+        remove_roles(&db, p.coach, p.organization_id).await;
+
+        let err = ask(
+            &db,
+            &EventPublisher::new(),
+            &permit,
+            p.relationship_id,
+            a_month_ahead(),
+            None,
+            None,
+        )
+        .await;
+
+        let (status, details) = refusal(refused(err));
+        assert_eq!(
+            (status, details["reason"].clone()),
+            (409, "participant_not_a_member".into())
+        );
+        assert_eq!(details["user_id"], p.coach.to_string());
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn asking_for_a_start_that_passed_is_refused() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                reschedule_notice_hours: Set(0),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let past = (Utc::now() - TimeDelta::hours(1)).naive_utc();
+        let err = p.ask_with(&db, past, None, None).await;
+
+        assert_eq!(
+            refusal_reason(refused(err)),
+            (422, "requested_start_in_past".to_string())
+        );
+        assert_eq!(statuses(&db).await, vec![]);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn asking_inside_the_coachs_notice_is_refused_and_just_outside_it_is_not() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                reschedule_notice_hours: Set(48),
+                ..Default::default()
+            },
+        )
+        .await;
+        let from_now = |hours: i64, minutes: i64| {
+            (Utc::now() + TimeDelta::hours(hours) + TimeDelta::minutes(minutes)).naive_utc()
+        };
+
+        let inside = p.ask_with(&db, from_now(47, 59), None, None).await;
+        let (status, details) = refusal(refused(inside));
+        assert_eq!(status, 409);
+        assert_eq!(details["reason"], "inside_notice_period");
+        assert_eq!(details["notice_hours"], 48);
+        assert_eq!(statuses(&db).await, vec![]);
+
+        let outside = p
+            .ask_with(&db, from_now(48, 2), None, None)
+            .await
+            .expect("a start past the notice is asked for");
+        assert_eq!(
+            session_request(&db, outside.id).await.status,
+            Status::Pending
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_note_over_500_characters_is_refused_and_a_blank_one_is_stored_as_null() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let kept = p.ask(&db).await.expect("the first ask succeeds");
+
+        let too_long = p
+            .ask_with(
+                &db,
+                a_month_ahead(),
+                Some("é".repeat(MAX_NOTE_LEN + 1)),
+                None,
+            )
+            .await;
+        assert!(matches!(
+            too_long.err().map(|err| err.error_kind),
+            Some(DomainErrorKind::Validation(_))
+        ));
+        assert_eq!(
+            statuses(&db).await,
+            vec![(kept.id, Status::Pending)],
+            "a refused ask replaces nothing"
+        );
+
+        let blank = p
+            .ask_with(&db, a_month_ahead(), Some(" \n\t ".into()), None)
+            .await
+            .expect("a blank note is asked with");
+        assert_eq!(session_request(&db, blank.id).await.note, None);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn naming_the_pending_request_replaces_it() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let first = p.ask(&db).await.expect("the first ask succeeds");
+
+        let second = p
+            .ask_with(&db, a_month_ahead(), None, Some(first.id))
+            .await
+            .expect("the named request is replaced");
+
+        assert_eq!(
+            statuses(&db).await,
+            vec![(first.id, Status::Withdrawn), (second.id, Status::Pending)]
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn naming_an_ended_request_of_the_relationship_is_refused_with_its_status() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let ended = p.ask(&db).await.expect("the first ask succeeds");
+        let pending = p.ask(&db).await.expect("the second ask replaces it");
+
+        let err = p.ask_with(&db, a_month_ahead(), None, Some(ended.id)).await;
+
+        let (status, details) = refusal(refused(err));
+        assert_eq!(
+            (status, details["reason"].clone(), details["status"].clone()),
+            (
+                409,
+                "session_request_not_pending".into(),
+                "withdrawn".into()
+            )
+        );
+        assert_eq!(
+            statuses(&db).await,
+            vec![(ended.id, Status::Withdrawn), (pending.id, Status::Pending)]
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn naming_another_relationships_request_or_none_is_refused_alike() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let (p, other) = (pair(&db).await, pair(&db).await);
+        let pending = p.ask(&db).await.expect("the ask succeeds");
+        let foreign = other.ask(&db).await.expect("the other ask succeeds");
+
+        for named in [foreign.id, Id::new_v4()] {
+            let err = p.ask_with(&db, a_month_ahead(), None, Some(named)).await;
+            assert_eq!(
+                refusal_reason(refused(err)),
+                (422, "invalid_session_request".to_string())
+            );
+        }
+        assert_eq!(
+            statuses(&db).await,
+            vec![(pending.id, Status::Pending), (foreign.id, Status::Pending)]
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_the_requester_withdraws_and_only_a_pending_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+
+        let by_coach = p.withdraw(&db, p.coach, request.id).await;
+        assert_eq!(refusal(refused(by_coach)).0, 403);
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Pending
+        );
+
+        let withdrawn = p
+            .withdraw(&db, p.coachee, request.id)
+            .await
+            .expect("the requester withdraws");
+        assert_eq!(withdrawn.status, Status::Withdrawn);
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Withdrawn
+        );
+
+        let again = p.withdraw(&db, p.coachee, request.id).await;
+        let (status, details) = refusal(refused(again));
+        assert_eq!(
+            (status, details["reason"].clone(), details["status"].clone()),
+            (
+                409,
+                "session_request_not_pending".into(),
+                "withdrawn".into()
+            )
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn withdrawing_inside_the_notice_is_allowed() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        p.set_coach(
+            &db,
+            users::ActiveModel {
+                reschedule_notice_hours: Set(720),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        p.withdraw(&db, p.coachee, request.id)
+            .await
+            .expect("the requester withdraws");
+
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Withdrawn
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_coach_declines_with_a_note_and_only_a_pending_request() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        assert!(
+            SchedulingPermit::verify(p.relationship(&db).await, &user(&db, p.coachee).await)
+                .is_none(),
+            "the coachee may not decline"
+        );
+
+        let declined = p
+            .decline(&db, request.id, Some("That week is full".into()))
+            .await
+            .expect("the coach declines");
+
+        assert_eq!(declined.status, Status::Declined);
+        let row = session_request(&db, request.id).await;
+        assert_eq!(row.status, Status::Declined);
+        assert_eq!(row.answered_by_user_id, Some(p.coach));
+        assert_eq!(row.answer_note.as_deref(), Some("That week is full"));
+
+        let again = p.decline(&db, request.id, None).await;
+        let (status, details) = refusal(refused(again));
+        assert_eq!(
+            (status, details["reason"].clone(), details["status"].clone()),
+            (409, "session_request_not_pending".into(), "declined".into())
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_requester_alone_marks_an_ending_seen_once() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        p.decline(&db, request.id, None)
+            .await
+            .expect("the coach declines");
+
+        let by_coach = p.mark_seen(&db, p.coach, request.id).await;
+        assert_eq!(refusal(refused(by_coach)).0, 403);
+        assert_eq!(
+            session_request(&db, request.id).await.requester_seen_at,
+            None
+        );
+
+        p.mark_seen(&db, p.coachee, request.id)
+            .await
+            .expect("the requester marks it seen");
+        let first_seen = session_request(&db, request.id).await.requester_seen_at;
+        assert!(first_seen.is_some());
+
+        p.mark_seen(&db, p.coachee, request.id)
+            .await
+            .expect("marking seen again succeeds");
+        assert_eq!(
+            session_request(&db, request.id).await.requester_seen_at,
+            first_seen
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_of_another_relationship_is_not_found() {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let first = pair(&db).await;
+        let second = pair_for(&db, first.coachee).await;
+        let request = first.ask(&db).await.expect("the ask succeeds");
+
+        assert_eq!(
+            refusal(refused(
+                second.withdraw(&db, second.coachee, request.id).await
+            ))
+            .0,
+            404
+        );
+        assert_eq!(
+            refusal(refused(second.decline(&db, request.id, None).await)).0,
+            404
+        );
+        assert_eq!(
+            refusal(refused(
+                second.mark_seen(&db, second.coachee, request.id).await
+            ))
+            .0,
+            404
+        );
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Pending
         );
     })
     .await

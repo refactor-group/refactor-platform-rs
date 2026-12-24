@@ -47,10 +47,9 @@ pub async fn resolve_duration(
     if let Some(d) = requested {
         return Ok(d);
     }
-    let owner = crate::user::find_by_id(db, owner_id).await?;
-    Ok(Duration::from_minutes_unchecked(
-        owner.default_coaching_session_duration_minutes,
-    ))
+    Ok(crate::user::find_by_id(db, owner_id)
+        .await?
+        .default_session_duration())
 }
 
 /// Validate a duration-bearing entry of an update map if present.

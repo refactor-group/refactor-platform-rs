@@ -34,6 +34,7 @@ pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;
 pub mod coaching_session_move_request;
+pub mod coaching_session_request;
 pub mod coaching_session_series;
 pub mod coaching_session_topic;
 pub mod coaching_session_view;
@@ -55,6 +56,7 @@ pub mod oauth_token_storage;
 pub mod organization;
 pub mod password_policy;
 pub mod password_reset;
+pub(crate) mod request;
 pub(crate) mod requested_time;
 pub mod search;
 pub(crate) mod text;
@@ -77,10 +79,6 @@ pub mod webhook;
 
 #[cfg(any(test, feature = "test-sqlite"))]
 pub mod test_utils;
-
-#[cfg(test)]
-#[path = "coaching_session_request_sqlite_tests.rs"]
-mod coaching_session_request_sqlite_tests;
 
 // Re-export events crate as the events module to maintain existing API
 pub use events;

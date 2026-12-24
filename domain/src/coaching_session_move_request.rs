@@ -10,18 +10,18 @@ use std::collections::HashMap;
 
 use chrono::{NaiveDateTime, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
-use entity_api::{coaching_relationship, coaching_session, mutate, user};
+use entity_api::{coaching_relationship, coaching_session, mutate};
 use log::error;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
-use crate::coaching_relationship::{ensure_permits, participant_not_a_member};
-use crate::coaching_relationship_kind::Seat;
+use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
 use crate::emails::{MoveDeclinedNotice, MoveRequestNotice};
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
+use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
 use crate::requested_time;
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
@@ -32,11 +32,11 @@ pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NO
 /// becomes `withdrawn`. A blank `note` is stored as null.
 ///
 /// Refuses: a permit for another relationship, or one that no longer holds once the
-/// relationship is locked (403); a session that has started (409 `session_started`); a coach
-/// no longer in the organization (409 `participant_not_a_member`); a start that has passed
-/// (422 `requested_start_in_past`) or is the session's own (422 `requested_start_unchanged`);
-/// a session closer than the coach's notice (409 `inside_notice_period`, with `notice_hours`);
-/// a note over [`MAX_NOTE_LEN`] characters (422).
+/// relationship is locked (403); a coach no longer in the organization (409
+/// `participant_not_a_member`); a session that has started (409 `session_started`); a start
+/// that has passed (422 `requested_start_in_past`) or is the session's own (422
+/// `requested_start_unchanged`); a session closer than the coach's notice (409
+/// `inside_notice_period`, with `notice_hours`); a note over [`MAX_NOTE_LEN`] characters (422).
 pub async fn ask(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
@@ -48,23 +48,15 @@ pub async fn ask(
     let requested_start = SessionDate::new(requested_start)?.into_inner();
     ensure_permits(permit, session.coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    // The pair lock a kind switch holds, so a switch in flight lands before the recheck.
-    let relationship = coaching_relationship::find_locked(&txn, permit.relationship()).await?;
+    let Asking {
+        relationship,
+        requester,
+        coach,
+    } = lock_ask(&txn, permit).await?;
     let locked = coaching_session::find_by_id_for_update(&txn, session.id).await?;
-    let requester = user::find_by_id(&txn, permit.user_id()).await?;
-    AskPermit::verify(relationship.clone(), &requester).ok_or_else(Error::forbidden)?;
     let now = Utc::now().naive_utc();
     ensure_not_started(&locked, now)?;
-    // Only the coach can answer, so they must still be in the organization.
-    let coach_id = relationship.participant(Seat::CoachId);
-    if !coaching_relationship::notify_member_ids(&txn, &relationship)
-        .await?
-        .contains(&coach_id)
-    {
-        return Err(participant_not_a_member(&relationship, Seat::CoachId));
-    }
     ensure_requested_start(&locked, requested_start, now)?;
-    let coach = user::find_by_id_without_roles(&txn, coach_id).await?;
     let notice_hours = coach.reschedule_notice_hours;
     requested_time::ensure_outside_notice(
         locked.date,
@@ -337,13 +329,6 @@ async fn lock_request(
         .ok_or_else(Error::not_found)
 }
 
-/// Refuses (403) anyone but who made `request`.
-fn ensure_requester(request: &Model, caller: &users::Model) -> Result<(), Error> {
-    (request.requester_id == caller.id)
-        .then_some(())
-        .ok_or_else(Error::forbidden)
-}
-
 /// `request` as pending, refusing (409) one that has already ended, then a session that has
 /// started by `now`.
 fn ensure_open(
@@ -351,13 +336,7 @@ fn ensure_open(
     request: Model,
     now: NaiveDateTime,
 ) -> Result<Pending, Error> {
-    let request = Pending::verify(request).map_err(|status| {
-        Error::conflict_because(
-            reason::MOVE_REQUEST_NOT_PENDING,
-            "This request has already been answered, withdrawn or overtaken.",
-            serde_json::json!({ "status": status }),
-        )
-    })?;
+    let request = verify_pending(request, reason::MOVE_REQUEST_NOT_PENDING)?;
     ensure_not_started(session, now)?;
     Ok(request)
 }

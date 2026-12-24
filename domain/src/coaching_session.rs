@@ -197,7 +197,7 @@ pub(crate) async fn find_live_or_cancelled_in(
         find_live_or_cancelled(db, id).await,
         |(_, relationship)| relationship.id,
         relationship_id,
-        "The session is not in this coaching relationship.",
+        || Error::validation("The session is not in this coaching relationship."),
     )
     .map(|(found, _)| found)
 }
@@ -1470,9 +1470,10 @@ mod tests {
     use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::{composing, composing_with};
+    use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, recording_publisher, statements, user_with_email, Mailbox,
+        no_pending_move_requests, statements, user_with_email, Mailbox,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
