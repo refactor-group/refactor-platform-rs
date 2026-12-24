@@ -11,7 +11,7 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 use super::{accept, ask, decline, mark_seen, withdraw, Settle, MAX_NOTE_LEN};
 use crate::coaching_relationships::{self, AskPermit, SchedulingPermit, Visibility};
-use crate::coaching_session::{with_permit, Frequency, Recurrence};
+use crate::coaching_session::with_permit;
 use crate::coaching_session_requests;
 use crate::coaching_session_series::{self, Timing};
 use crate::duration::Duration;
@@ -19,15 +19,16 @@ use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    archive_organization, make_colleagues, permit, remove_roles, seed_content_free_session,
-    seed_relationship,
+    archive_organization, make_colleagues, member_relationship, permit, remove_roles,
+    seed_content_free_session,
 };
 use crate::test_utils::sqlite::read_back::{
     relationship_series, relationship_sessions, session_request, take_outbox_addressees,
 };
 use crate::test_utils::sqlite::{
-    a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason, seed_membership,
+    a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason,
     seed_organization, seed_user, within_time_limit,
 };
 use crate::{coaching_sessions, users, Id};
@@ -44,14 +45,11 @@ struct Pair {
 async fn pair_for(db: &DatabaseConnection, coachee: Id) -> Pair {
     let organization_id = seed_organization(db).await;
     let coach = seed_user(db).await;
-    for user in [coach, coachee] {
-        seed_membership(db, user, organization_id).await;
-    }
     Pair {
         organization_id,
         coach,
         coachee,
-        relationship_id: seed_relationship(db, organization_id, coach, coachee).await,
+        relationship_id: member_relationship(db, organization_id, coach, coachee).await,
     }
 }
 
@@ -539,7 +537,6 @@ impl Pair {
             db,
             &EventPublisher::new(),
             &self.ask_permit(db).await,
-            self.relationship_id,
             requested_start,
             note,
             replaces,
@@ -634,13 +631,7 @@ impl Pair {
             &self.scheduling_permit(db).await,
             Timing {
                 start_at,
-                recurrence: Recurrence {
-                    frequency: Frequency::Weekly,
-                    interval: 1,
-                    by_weekdays: None,
-                    count: Some(2),
-                    until: None,
-                },
+                recurrence: weekly(2),
                 requested_duration: None,
             },
             Some(Settle::Schedule(request_id)),
@@ -778,7 +769,6 @@ async fn whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overto
             &db,
             &EventPublisher::new(),
             &stale,
-            p.relationship_id,
             a_month_ahead(),
             None,
             None,
@@ -786,29 +776,6 @@ async fn whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overto
         .await;
 
         assert_eq!(refusal(refused(overtaken)).0, 403);
-        assert_eq!(statuses(&db).await, vec![]);
-    })
-    .await
-}
-
-#[tokio::test]
-async fn a_permit_for_another_relationship_is_refused() {
-    within_time_limit(async {
-        let db = mirrored_database().await;
-        let (p, other) = (pair(&db).await, pair(&db).await);
-
-        let err = ask(
-            &db,
-            &EventPublisher::new(),
-            &p.ask_permit(&db).await,
-            other.relationship_id,
-            a_month_ahead(),
-            None,
-            None,
-        )
-        .await;
-
-        assert_eq!(refusal(refused(err)).0, 403);
         assert_eq!(statuses(&db).await, vec![]);
     })
     .await
@@ -827,7 +794,6 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
             &db,
             &EventPublisher::new(),
             &permit,
-            p.relationship_id,
             a_month_ahead(),
             None,
             None,
@@ -857,7 +823,6 @@ async fn asking_in_an_archived_organization_is_refused_and_stores_nothing() {
             &db,
             &EventPublisher::new(),
             &permit,
-            p.relationship_id,
             a_month_ahead(),
             None,
             None,

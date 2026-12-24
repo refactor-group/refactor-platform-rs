@@ -449,6 +449,7 @@ mod dst_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::model::{counted, weekly};
     use chrono::{NaiveDate, NaiveTime};
     use chrono_tz::UTC;
 
@@ -458,22 +459,12 @@ mod tests {
             .and_time(NaiveTime::from_hms_opt(h, min, 0).unwrap())
     }
 
-    fn rule(frequency: Frequency) -> Recurrence {
-        Recurrence {
-            frequency,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(3),
-            until: None,
-        }
-    }
-
     /// A rule with the given frequency and interval, no weekdays.
     fn cadence(frequency: Frequency, interval: u32) -> Recurrence {
         Recurrence {
             frequency,
             interval,
-            ..rule(frequency)
+            ..counted(frequency, 3)
         }
     }
 
@@ -570,7 +561,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_zero_interval() {
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.interval = 0;
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::InvalidInterval);
@@ -578,7 +569,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_missing_terminator() {
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.count = None;
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::AmbiguousTerminator);
@@ -586,7 +577,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_both_count_and_until() {
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.until = Some(dt(2026, 12, 1, 10, 0));
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::AmbiguousTerminator);
@@ -594,7 +585,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_by_weekdays_on_monthly() {
-        let mut r = rule(Frequency::Monthly);
+        let mut r = counted(Frequency::Monthly, 3);
         r.by_weekdays = Some(vec![Weekday::Mon]);
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::ByWeekdaysOnNonWeekly);
@@ -602,7 +593,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_by_weekdays_on_daily() {
-        let mut r = rule(Frequency::Daily);
+        let mut r = counted(Frequency::Daily, 3);
         r.by_weekdays = Some(vec![Weekday::Mon]);
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::ByWeekdaysOnNonWeekly);
@@ -610,7 +601,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_empty_by_weekdays() {
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.by_weekdays = Some(vec![]);
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::EmptyByWeekdays);
@@ -619,7 +610,7 @@ mod tests {
     #[test]
     fn validate_rejects_start_weekday_not_in_by_weekdays() {
         // 2026-06-01 is a Monday; by_weekdays excludes it.
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.by_weekdays = Some(vec![Weekday::Wed, Weekday::Fri]);
         let err = validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap_err();
         assert_eq!(err, RecurrenceError::StartWeekdayMismatch);
@@ -627,7 +618,7 @@ mod tests {
 
     #[test]
     fn validate_accepts_when_start_weekday_matches() {
-        let mut r = rule(Frequency::Weekly);
+        let mut r = counted(Frequency::Weekly, 3);
         r.by_weekdays = Some(vec![Weekday::Mon, Weekday::Wed]);
         // 2026-06-01 is a Monday.
         validate_recurrence(dt(2026, 6, 1, 10, 0), &r).unwrap();
@@ -698,13 +689,7 @@ mod tests {
     #[test]
     fn expand_weekly_interval_1() {
         let start = dt(2026, 6, 1, 9, 0); // Monday
-        let r = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(3),
-            until: None,
-        };
+        let r = weekly(3);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -879,13 +864,7 @@ mod tests {
     fn expand_rejects_count_producing_too_long_span() {
         // Weekly for 60 weeks: 60*7 = 420 days, exceeds MAX_RECURRING_SPAN_DAYS (366).
         let start = dt(2026, 1, 1, 10, 0);
-        let r = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(60),
-            until: None,
-        };
+        let r = weekly(60);
         let err = expand_recurrence(start, &r, UTC).unwrap_err();
         assert!(matches!(err, RecurrenceError::SpanTooLong { .. }));
     }

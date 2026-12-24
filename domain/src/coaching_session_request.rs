@@ -13,7 +13,7 @@ use futures::future::OptionFuture;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
-use crate::coaching_relationship::{ensure_permits, within};
+use crate::coaching_relationship::within;
 use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
 use crate::coaching_session::{
     parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
@@ -143,16 +143,15 @@ pub async fn find_shown_to_caller(
     .await?)
 }
 
-/// Records `permit`'s user asking for a session at `requested_start` in relationship
-/// `coaching_relationship_id`, truncated to the minute like every session start and as long as
-/// the coach's default session. Replaces the relationship's pending request, if any, which
-/// becomes `withdrawn`. A blank `note` is stored as null. `replaces_request_id`, when sent,
-/// must name that pending request.
+/// Records `permit`'s user asking for a session at `requested_start` in the permit's
+/// relationship, truncated to the minute like every session start and as long as the coach's
+/// default session. Replaces the relationship's pending request, if any, which becomes
+/// `withdrawn`. A blank `note` is stored as null. `replaces_request_id`, when sent, must name
+/// that pending request.
 ///
-/// Refuses: a permit for another relationship, or one that no longer holds once the
-/// relationship is locked (403); a coach no longer in the organization (409
-/// `participant_not_a_member`); an archived organization (409 `organization_archived`); a
-/// start that has passed (422 `requested_start_in_past`); a
+/// Refuses: a permit that no longer holds once the relationship is locked (403); a coach no
+/// longer in the organization (409 `participant_not_a_member`); an archived organization (409
+/// `organization_archived`); a start that has passed (422 `requested_start_in_past`); a
 /// start closer than the coach's notice (409 `inside_notice_period`, with `notice_hours`); a
 /// `replaces_request_id` naming one of the relationship's ended requests (409
 /// `session_request_not_pending`, with `status`) or any other request (422
@@ -161,13 +160,11 @@ pub async fn ask(
     db: &DatabaseConnection,
     event_publisher: &EventPublisher,
     permit: &AskPermit,
-    coaching_relationship_id: Id,
     requested_start: NaiveDateTime,
     note: Option<String>,
     replaces_request_id: Option<Id>,
 ) -> Result<View, Error> {
     let requested_start = SessionDate::new(requested_start)?.into_inner();
-    ensure_permits(permit, coaching_relationship_id)?;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let Asking {
         relationship,
@@ -462,7 +459,6 @@ mod tests {
             &db,
             &event_publisher,
             &coachee_permit(relationship.clone()),
-            relationship.id,
             created.requested_start,
             None,
             None,

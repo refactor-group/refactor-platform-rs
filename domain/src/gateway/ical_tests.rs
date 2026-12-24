@@ -1,5 +1,6 @@
 use super::*;
 use crate::coaching_session::{Frequency, Recurrence};
+use crate::test_utils::model::weekly;
 use chrono::{NaiveDate, NaiveDateTime, Weekday};
 use chrono_tz::America::New_York;
 
@@ -258,14 +259,8 @@ fn override_instance_never_carries_an_rrule() {
 }
 
 /// A six-week weekly series anchored in `tz`, or a one-off when `weekly` is false.
-fn invite_in(tz: chrono_tz::Tz, weekly: bool) -> IcsInvite<'static> {
-    let recurrence = weekly.then_some(Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(6),
-        until: None,
-    });
+fn invite_in(tz: chrono_tz::Tz, recurring: bool) -> IcsInvite<'static> {
+    let recurrence = recurring.then_some(weekly(6));
     invite(person(COACH), person(COACHEE), tz, recurrence)
 }
 

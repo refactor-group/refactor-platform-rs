@@ -4,6 +4,7 @@
 use chrono::{NaiveDate, TimeDelta};
 
 use super::*;
+use crate::test_utils::model::weekly;
 
 /// Monday 2026-11-09 15:00 UTC, the old series' first slot.
 fn first_slot() -> NaiveDateTime {
@@ -19,16 +20,6 @@ fn week(n: i64) -> NaiveDateTime {
 
 fn now() -> NaiveDateTime {
     first_slot() - TimeDelta::days(3)
-}
-
-fn weekly(count: u32) -> Recurrence {
-    Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(count),
-        until: None,
-    }
 }
 
 fn existing_rule(recurrence: Recurrence) -> SeriesRule {

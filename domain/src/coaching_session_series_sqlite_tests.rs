@@ -19,6 +19,7 @@ use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, pointing_at_tiptap};
 use crate::test_utils::email_outbox::emails;
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
     make_colleagues, member_relationship, move_series_into_the_past, record_move, remove_roles,
     set_timezone,
@@ -448,16 +449,6 @@ async fn scheduling_relationship(db: &DatabaseConnection) -> (Id, Id) {
         member_relationship(db, organization_id, coach_id, coachee_id).await,
         coach_id,
     )
-}
-
-fn weekly(count: u32) -> Recurrence {
-    Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(count),
-        until: None,
-    }
 }
 
 fn days_ahead(days: i64) -> NaiveDateTime {

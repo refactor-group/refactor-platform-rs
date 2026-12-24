@@ -11,7 +11,6 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, Transactio
 
 use super::*;
 use crate::action::Edit;
-use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
@@ -19,6 +18,7 @@ use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::{composing, composing_with, sending_to, tiptap};
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, record_move, seed_goal};
 use crate::test_utils::sqlite::read_back::{
     series_state, session_ical_sequence, take_outbox_addressees,
@@ -1021,17 +1021,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
     .await;
 }
 
-/// Two weekly sessions starting the day after next week.
-fn weekly_twice() -> Recurrence {
-    Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(2),
-        until: None,
-    }
-}
-
 /// Creates a weekly two-session series as `seeded`'s coach under `config`.
 async fn create_series(
     db: &DatabaseConnection,
@@ -1045,7 +1034,7 @@ async fn create_series(
         seeded.coach.id,
         Timing {
             start_at: next_week() + TimeDelta::days(1),
-            recurrence: weekly_twice(),
+            recurrence: weekly(2),
             requested_duration: None,
         },
         None,
@@ -1121,7 +1110,7 @@ async fn creating_a_series_writes_both_invites_with_the_create() {
                     first: session_when(sessions[0].date, &reader.timezone),
                     last_date: session_when(sessions[1].date, &reader.timezone).date,
                     duration: "1 hour".to_string(),
-                    cadence: weekly_twice().summary(),
+                    cadence: weekly(2).summary(),
                     count: 2,
                     url: format!(
                         "https://app.example.com/coaching-sessions/{}",

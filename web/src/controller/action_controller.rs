@@ -1,6 +1,6 @@
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use chrono::{DateTime, FixedOffset};
 use domain::action::{ActionWithAssignees, Edit};
@@ -84,7 +84,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(request): Json<ActionRequest>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST Create a New Action from: {:?}", request.action);
 
     let (_, relationship) =
@@ -108,7 +108,7 @@ pub async fn create(
     )
     .await?;
 
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), action)).into_response())
+    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), action)))
 }
 
 /// GET a particular Action specified by its id.

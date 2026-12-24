@@ -11,7 +11,7 @@ use crate::params::WithSortDefaults;
 use crate::{AppState, Error};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use domain::goal as GoalApi;
 use domain::goal_progress as GoalProgressApi;
@@ -80,7 +80,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(goal_model): Json<Model>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST Create a New Goal from: {goal_model:?}");
 
     authorize_relationship(&app_state, &user, goal_model.coaching_relationship_id).await?;
@@ -95,7 +95,7 @@ pub async fn create(
 
     debug!("New Goal: {goal:?}");
 
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), goal)).into_response())
+    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), goal)))
 }
 
 /// GET a particular Goal specified by its id.

@@ -21,7 +21,6 @@ use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::with_permit;
-use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::{
     create_with_sessions, reschedule_following, FollowingReschedule, Timing,
 };
@@ -31,6 +30,7 @@ use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
     change_move_request, make_colleagues, member_relationship, permit, record_move, remove_roles,
     request_move, seed_content_free_session, seed_relationship, seed_session_starting_in,
@@ -715,13 +715,7 @@ impl Scene {
             self.coach,
             Timing {
                 start_at: start,
-                recurrence: Recurrence {
-                    frequency: Frequency::Weekly,
-                    interval: 1,
-                    by_weekdays: None,
-                    count: Some(3),
-                    until: None,
-                },
+                recurrence: weekly(3),
                 requested_duration: None,
             },
             None,

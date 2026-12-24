@@ -9,6 +9,7 @@ use chrono_tz::Europe::London;
 use chrono_tz::UTC;
 
 use super::*;
+use crate::test_utils::model::{counted, on};
 
 fn wall(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(y, m, d)
@@ -27,23 +28,6 @@ fn at(zone: Tz, y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
 
 fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
     wall(y, m, d, h, min)
-}
-
-fn counted(frequency: Frequency, count: u32) -> Recurrence {
-    Recurrence {
-        frequency,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(count),
-        until: None,
-    }
-}
-
-fn on(weekdays: &[Weekday], frequency: Frequency, count: u32) -> Recurrence {
-    Recurrence {
-        by_weekdays: Some(weekdays.to_vec()),
-        ..counted(frequency, count)
-    }
 }
 
 /// The `k`th local slot of a rule with no weekday filter.

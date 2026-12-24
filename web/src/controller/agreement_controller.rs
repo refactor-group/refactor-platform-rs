@@ -10,7 +10,7 @@ use crate::params::WithSortDefaults;
 use crate::{AppState, Error};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use domain::{agreement as AgreementApi, agreements::Model};
 
@@ -46,7 +46,7 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(agreement_model): Json<Model>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST Create a New Agreement from: {agreement_model:?}");
 
     authorize_session(&app_state, &user, agreement_model.coaching_session_id).await?;
@@ -61,7 +61,10 @@ pub async fn create(
 
     debug!("New Agreement: {agreement:?}");
 
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), agreement)).into_response())
+    Ok(Json(ApiResponse::new(
+        StatusCode::CREATED.into(),
+        agreement,
+    )))
 }
 
 /// GET a particular Agreement specified by its id.
