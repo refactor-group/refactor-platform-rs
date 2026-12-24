@@ -15,11 +15,11 @@ pub use entity_api::{
     action_due_reminders, actions, agreements, audit_events, cancelled_coaching_sessions, coachees,
     coaches, coaching_relationship_kind, coaching_relationships, coaching_session_images,
     coaching_session_move_requests, coaching_session_notices, coaching_session_pending_reschedules,
-    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
-    coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
-    magic_link_tokens, meeting_provider, oauth_connections, organizations, password_reset_attempts,
-    pipeline_provider, query::QuerySort, status, token_purpose, topic_status,
-    transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
+    coaching_session_requests, coaching_session_suggested_actions_emails, coaching_session_topics,
+    coaching_session_views, coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit,
+    duration, goals, jwts, magic_link_tokens, meeting_provider, oauth_connections, organizations,
+    password_reset_attempts, pipeline_provider, query::QuerySort, requests, status, token_purpose,
+    topic_status, transcript_analysis_effects, transcript_suggestion_target, user_lookup_attempts,
     user_role_changes, user_roles, users, working_hours, Id,
 };
 
@@ -28,12 +28,14 @@ pub mod action_review;
 pub mod agreement;
 pub mod audit_event;
 pub mod authorized_session;
+pub mod busy_time;
 pub mod coaching_relationship;
 pub mod coaching_session;
 pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;
 pub mod coaching_session_move_request;
+pub mod coaching_session_request;
 pub mod coaching_session_series;
 pub mod coaching_session_topic;
 pub mod coaching_session_view;
@@ -55,6 +57,8 @@ pub mod oauth_token_storage;
 pub mod organization;
 pub mod password_policy;
 pub mod password_reset;
+pub(crate) mod request;
+pub(crate) mod requested_time;
 pub mod search;
 pub(crate) mod text;
 pub mod tiptap_metrics;

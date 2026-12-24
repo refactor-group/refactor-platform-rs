@@ -17,14 +17,16 @@ use super::*;
 use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::config::composing;
+use crate::test_utils::config::{composing, pointing_at_tiptap};
 use crate::test_utils::email_outbox::emails;
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, move_series_into_the_past, record_move, remove_roles, set_timezone,
+    make_colleagues, member_relationship, move_series_into_the_past, record_move, remove_roles,
+    set_timezone,
 };
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
-    seed_membership, seed_organization, seed_topic, seed_user, within_time_limit,
+    seed_organization, seed_topic, seed_user, within_time_limit,
 };
 
 fn monday() -> NaiveDateTime {
@@ -443,35 +445,10 @@ async fn scheduling_relationship(db: &DatabaseConnection) -> (Id, Id) {
     mirror_migration_defaults(db).await;
     let (coach_id, coachee_id) = (seed_user(db).await, seed_user(db).await);
     let organization_id = seed_organization(db).await;
-    for user_id in [coach_id, coachee_id] {
-        seed_membership(db, user_id, organization_id).await;
-    }
-    let now = Utc::now();
-    let relationship_id = Id::new_v4();
-    coaching_relationships::ActiveModel {
-        id: Set(relationship_id),
-        organization_id: Set(organization_id),
-        coach_id: Set(coach_id),
-        coachee_id: Set(coachee_id),
-        kind: Set(crate::coaching_relationship_kind::Kind::Coaching),
-        slug: Set(format!("relationship-{relationship_id}")),
-        created_at: Set(now.into()),
-        updated_at: Set(now.into()),
-    }
-    .insert(db)
-    .await
-    .expect("the relationship is seeded");
-    (relationship_id, coach_id)
-}
-
-fn weekly(count: u32) -> Recurrence {
-    Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(count),
-        until: None,
-    }
+    (
+        member_relationship(db, organization_id, coach_id, coachee_id).await,
+        coach_id,
+    )
 }
 
 fn days_ahead(days: i64) -> NaiveDateTime {
@@ -507,6 +484,7 @@ async fn a_created_series_records_the_acting_user_on_every_session() {
                 recurrence: weekly(3),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -554,6 +532,7 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
                 recurrence: weekly(3),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -664,6 +643,7 @@ async fn a_colleague_series_follows_the_zone_of_the_colleague_who_created_it() {
                 recurrence: weekly(4),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -701,6 +681,7 @@ async fn a_rescheduled_colleague_series_follows_the_zone_of_the_colleague_who_mo
                 recurrence: weekly(2),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -740,6 +721,7 @@ async fn a_rescheduled_coaching_series_keeps_the_coachs_zone() {
                 recurrence: weekly(2),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -770,6 +752,7 @@ async fn series_with_pending_moves(
             recurrence: weekly(3),
             requested_duration: None,
         },
+        None,
     )
     .await
     .expect("the series is created");
@@ -982,6 +965,7 @@ async fn upcoming_series(
             recurrence: weekly(count),
             requested_duration: None,
         },
+        None,
     )
     .await
     .expect("the series is created");
@@ -1157,14 +1141,6 @@ async fn keep_only_the_first(
     .await
 }
 
-fn collab_config(collab: &mockito::ServerGuard) -> Config {
-    Config::from_args([
-        "test",
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", collab.url()),
-    ])
-}
-
 /// A session that was only opened has an empty notes document, which doesn't stop a
 /// reschedule from dropping it; the document goes with it, only if it is still empty.
 #[tokio::test]
@@ -1185,9 +1161,15 @@ async fn a_reschedule_drops_a_session_whose_notes_are_empty_and_deletes_them() {
             .create_async()
             .await;
 
-        keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-            .await
-            .expect("the reschedule drops the session");
+        keep_only_the_first(
+            &db,
+            &pointing_at_tiptap(&collab.url()),
+            coach_id,
+            &series,
+            &sessions,
+        )
+        .await
+        .expect("the reschedule drops the session");
 
         assert_eq!(
             reasons(&db, &sessions).await,
@@ -1214,10 +1196,15 @@ async fn a_reschedule_keeps_a_session_whose_notes_are_not_confirmed_empty() {
                 .create_async()
                 .await;
 
-            let err =
-                keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-                    .await
-                    .expect_err("the reschedule is refused");
+            let err = keep_only_the_first(
+                &db,
+                &pointing_at_tiptap(&collab.url()),
+                coach_id,
+                &series,
+                &sessions,
+            )
+            .await
+            .expect_err("the reschedule is refused");
 
             let DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::Conflict {
                 details: Some(details),
@@ -1254,9 +1241,15 @@ async fn a_reschedule_refused_for_other_content_asks_nothing_about_notes() {
             .create_async()
             .await;
 
-        let err = keep_only_the_first(&db, &collab_config(&collab), coach_id, &series, &sessions)
-            .await
-            .expect_err("the reschedule is refused");
+        let err = keep_only_the_first(
+            &db,
+            &pointing_at_tiptap(&collab.url()),
+            coach_id,
+            &series,
+            &sessions,
+        )
+        .await
+        .expect_err("the reschedule is refused");
 
         assert!(
             matches!(

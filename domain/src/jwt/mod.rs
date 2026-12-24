@@ -103,12 +103,7 @@ pub async fn generate_collab_token(
 fn allowed_documents_scope(collab_document_name: &str) -> Result<String, Error> {
     let (prefix, _suffix) = collab_document_name.rsplit_once('.').ok_or_else(|| {
         warn!("Collab document name '{collab_document_name}' has no '.' separator; cannot derive token scope");
-        Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                "Malformed collab document name: missing '.' separator".to_string(),
-            )),
-        }
+        Error::internal("Malformed collab document name: missing '.' separator")
     })?;
     Ok(format!("{prefix}.*"))
 }

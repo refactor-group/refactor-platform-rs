@@ -1,9 +1,7 @@
-use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
-use crate::cancelled_coaching_session;
-use crate::coaching_relationship::{accessible_to, select_membership, Participant, WithMembership};
-use crate::duration::Duration;
-use crate::mutate::UpdateMap;
-use chrono::NaiveDateTime;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+
+use chrono::{NaiveDateTime, NaiveTime};
 use entity::cancelled_coaching_sessions::Reason;
 use entity::coaching_relationship_kind::{Kind, Seat};
 use entity::{
@@ -29,8 +27,15 @@ use sea_orm::{
     Value,
 };
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet};
 use utoipa::ToSchema;
+
+use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
+use crate::cancelled_coaching_session;
+use crate::coaching_relationship::{
+    self, accessible_to, select_membership, Participant, WithMembership,
+};
+use crate::duration::Duration;
+use crate::mutate::UpdateMap;
 
 /// Resolve the duration for a new coaching session via the defaulting cascade.
 ///
@@ -47,10 +52,9 @@ pub async fn resolve_duration(
     if let Some(d) = requested {
         return Ok(d);
     }
-    let owner = crate::user::find_by_id(db, owner_id).await?;
-    Ok(Duration::from_minutes_unchecked(
-        owner.default_coaching_session_duration_minutes,
-    ))
+    Ok(crate::user::find_by_id(db, owner_id)
+        .await?
+        .default_session_duration())
 }
 
 /// Validate a duration-bearing entry of an update map if present.
@@ -1135,6 +1139,44 @@ pub async fn find_by_user(
     find_by_user_filtered(db, viewer, SessionQueryOptions::default()).await
 }
 
+/// `viewer`'s sessions in relationships they may access (see [`accessible_to`]) that start
+/// within `window`, earliest first.
+pub async fn find_by_user_starting_in(
+    db: &impl ConnectionTrait,
+    viewer: &Visibility,
+    window: Range<NaiveDateTime>,
+) -> Result<Vec<Model>, Error> {
+    find_by_user_filtered(
+        db,
+        viewer,
+        SessionQueryOptions {
+            starts_at_or_after: Some(window.start),
+            starts_before: Some(window.end),
+            sort_column: Some(Column::Date),
+            sort_order: Some(Order::Asc),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Whether session `session_id` belongs to a relationship `a` and `b` share while both are
+/// still members of its organization (see [`coaching_relationship::members_between`]).
+pub async fn is_between_members(
+    db: &impl ConnectionTrait,
+    session_id: Id,
+    a: Id,
+    b: Id,
+) -> Result<bool, Error> {
+    let session = Entity::find_by_id(session_id)
+        .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
+        .filter(coaching_relationship::members_between(a, b))
+        .one(db)
+        .await?;
+
+    Ok(session.is_some())
+}
+
 /// One row of the monthly count aggregation for the user's coaching sessions.
 ///
 /// `month` is `"YYYY-MM"` in the caller-supplied timezone's local calendar; a
@@ -1402,6 +1444,10 @@ pub struct SessionQueryOptions {
     /// `to_date` as calendar-day boundaries in that zone. `None` = UTC-naive.
     /// Validate upstream (web layer); this layer trusts the value.
     pub tz: Option<String>,
+    /// Filter sessions starting at or after this UTC instant.
+    pub starts_at_or_after: Option<NaiveDateTime>,
+    /// Filter sessions starting strictly before this UTC instant.
+    pub starts_before: Option<NaiveDateTime>,
     /// Column to sort results by
     pub sort_column: Option<coaching_sessions::Column>,
     /// Sort direction (ascending or descending)
@@ -1417,36 +1463,48 @@ async fn find_by_user_filtered(
     viewer: &Visibility,
     options: SessionQueryOptions,
 ) -> Result<Vec<Model>, Error> {
-    // Build the optional date-bound filters up-front so the query chain can
-    // stay a single fluent `apply_if` pipeline. When `tz` is supplied, each
-    // bound is wrapped in an `AT TIME ZONE` shift, mirroring the expression
-    // used by `find_counts_by_month_for_user`; otherwise the legacy
-    // `Column::Date.gte/.lt` form is preserved so unchanged callers behave
-    // byte-identically.
+    // With `tz`, each calendar-day bound is shifted via `AT TIME ZONE`, mirroring the
+    // expression used by `find_counts_by_month_for_user`. Without it, a day bound is the
+    // instant at its UTC midnight, combined with any explicit instant bound.
     let tz = options.tz.as_deref();
-    let lower_bound_filter = options.from_date.map(|from| match tz {
-        Some(tz_name) => Expr::cust_with_values(
+    let day_after = |to: chrono::NaiveDate| to.succ_opt().unwrap_or(to);
+    let lower_bound_filter = tz.zip(options.from_date).map(|(tz_name, from)| {
+        Expr::cust_with_values(
             r#""coaching_sessions"."date" >= ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
             [
                 sea_orm::Value::from(from),
                 sea_orm::Value::from(tz_name.to_string()),
             ],
-        ),
-        None => coaching_sessions::Column::Date.gte(from),
+        )
     });
-    let upper_bound_filter = options.to_date.map(|to| {
-        let end_of_day = to.succ_opt().unwrap_or(to);
-        match tz {
-            Some(tz_name) => Expr::cust_with_values(
-                r#""coaching_sessions"."date" < ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
-                [
-                    sea_orm::Value::from(end_of_day),
-                    sea_orm::Value::from(tz_name.to_string()),
-                ],
-            ),
-            None => coaching_sessions::Column::Date.lt(end_of_day),
-        }
+    let upper_bound_filter = tz.zip(options.to_date).map(|(tz_name, to)| {
+        Expr::cust_with_values(
+            r#""coaching_sessions"."date" < ($1::timestamp AT TIME ZONE $2::text) AT TIME ZONE 'UTC'"#,
+            [
+                sea_orm::Value::from(day_after(to)),
+                sea_orm::Value::from(tz_name.to_string()),
+            ],
+        )
     });
+    let utc_midnight = |day: chrono::NaiveDate| day.and_time(NaiveTime::MIN);
+    let utc_days = tz.is_none();
+    let starts_at_or_after = [
+        options.starts_at_or_after,
+        options.from_date.filter(|_| utc_days).map(utc_midnight),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let starts_before = [
+        options.starts_before,
+        options
+            .to_date
+            .filter(|_| utc_days)
+            .map(|to| utc_midnight(day_after(to))),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
 
     // Single fluent builder chain. Each optional knob lands as an `apply_if`
     // so the "is the knob present" branch never escapes into the surrounding
@@ -1465,6 +1523,12 @@ async fn find_by_user_filtered(
         })
         .apply_if(lower_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
         .apply_if(upper_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
+        .apply_if(starts_at_or_after, |q: Select<Entity>, start| {
+            q.filter(coaching_sessions::Column::Date.gte(start))
+        })
+        .apply_if(starts_before, |q: Select<Entity>, end| {
+            q.filter(coaching_sessions::Column::Date.lt(end))
+        })
         .apply_if(
             options.sort_column.zip(options.sort_order),
             |q: Select<Entity>, (col, ord)| q.order_by(col, ord),
@@ -1992,6 +2056,7 @@ mod nearest_tests;
 mod tests {
     use super::*;
     use entity::meeting_provider::Provider;
+    use entity::requests::Status;
     use entity::Id;
     use sea_orm::sea_query::{Alias, PostgresQueryBuilder};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement, Transaction, Value};
@@ -3051,7 +3116,7 @@ mod tests {
                 requested_start: sessions[0].date + chrono::TimeDelta::hours(2),
                 session_start_at_request: sessions[0].date,
                 note: None,
-                status: coaching_session_move_requests::Status::Pending,
+                status: Status::Pending,
                 answered_by_user_id: None,
                 answered_at: None,
                 answer_note: None,
@@ -3510,8 +3575,8 @@ mod tests {
                 [
                     user_id.into(),
                     user_id.into(),
-                    from_date.into(),
-                    to_exclusive.into(),
+                    from_date.and_time(NaiveTime::MIN).into(),
+                    to_exclusive.and_time(NaiveTime::MIN).into(),
                 ]
             )]
         );

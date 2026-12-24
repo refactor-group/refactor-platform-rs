@@ -261,7 +261,6 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::error::{DomainErrorKind, InternalErrorKind};
 
     /// The clock is paused in these tests, so `rx.recv().await` parks the test task, the
     /// runtime goes idle, and tokio jumps the clock to the job's next tick. Every tick
@@ -324,12 +323,7 @@ mod tests {
             let _ = self.ticks.send(Instant::now());
 
             if run < self.fail_first {
-                return Err(Error {
-                    source: None,
-                    error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                        "deliberate test failure".to_string(),
-                    )),
-                });
+                return Err(Error::internal("deliberate test failure"));
             }
 
             Ok(Outcome::processed(1))

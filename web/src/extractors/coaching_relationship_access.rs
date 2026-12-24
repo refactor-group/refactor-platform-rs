@@ -6,7 +6,7 @@ use axum::{
 };
 use domain::{
     coaching_relationship as CoachingRelationshipApi,
-    coaching_relationships::{self, SchedulingPermit},
+    coaching_relationships::{self, Permit, PermitRule},
     users, Id,
 };
 use serde::Deserialize;
@@ -143,16 +143,16 @@ pub(crate) async fn authorize_relationship(
     Ok(relationship)
 }
 
-/// Loads the relationship and issues `user` a scheduling permit for it. 404 when the relationship
-/// doesn't exist, 403 when `user` may not schedule its sessions.
-pub(crate) async fn authorize_scheduling(
+/// Loads the relationship and issues `user` a permit for it under `Rule`. 404 when the
+/// relationship doesn't exist, 403 when `Rule` doesn't allow `user`.
+pub(crate) async fn authorize_permit<Rule: PermitRule>(
     state: &AppState,
     user: &users::Model,
     coaching_relationship_id: Id,
-) -> Result<SchedulingPermit, RejectionType> {
+) -> Result<Permit<Rule>, RejectionType> {
     let relationship = find_relationship(state, coaching_relationship_id).await?;
 
-    SchedulingPermit::verify(relationship, user).ok_or_else(forbidden)
+    Permit::verify(relationship, user).ok_or_else(forbidden)
 }
 
 /// Loads the relationship; an unknown one is a 404.

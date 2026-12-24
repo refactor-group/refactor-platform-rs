@@ -6,19 +6,19 @@ use std::collections::BTreeSet;
 use chrono::{NaiveDateTime, TimeDelta, Timelike, Utc};
 use entity::coaching_session_series as series_entity;
 use entity_api::coaching_session_pending_reschedule;
-use mockito::{Matcher, Server, ServerGuard};
+use mockito::{Matcher, Server};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 
 use super::*;
 use crate::action::Edit;
-use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::Timing;
 use crate::email_composition::ActionAssigned;
 use crate::email_outbox::OutgoingEmail;
 use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::config::{composing, composing_with};
+use crate::test_utils::config::{composing, composing_with, sending_to, tiptap};
 use crate::test_utils::email_outbox::{calendar_part, calendar_parts, emails as outbox};
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{move_series_into_the_past, record_move, seed_goal};
 use crate::test_utils::sqlite::read_back::{
     series_state, session_ical_sequence, take_outbox_addressees,
@@ -27,15 +27,6 @@ use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_action, seed_membership, seed_organization,
     seed_topic, seed_user, within_time_limit,
 };
-
-fn sending(server: &ServerGuard) -> Config {
-    composing_with(&[
-        "--resend-api-key=test_api_key",
-        &format!("--resend-base-url={}", server.url()),
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", server.url()),
-    ])
-}
 
 /// Each outbox row's addressee and kind, oldest first.
 async fn outbox_kinds(db: &DatabaseConnection) -> Vec<(String, String)> {
@@ -1009,10 +1000,11 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
 
         crate::coaching_session::create(
             &db,
-            &sending(&server),
+            &sending_to(&server.url()),
             &EventPublisher::new(),
             session,
             seeded.coach.id,
+            None,
             None,
         )
         .await
@@ -1029,17 +1021,6 @@ async fn session_create_with_the_coach_holding_no_role_reaches_only_the_coachee(
     .await;
 }
 
-/// Two weekly sessions starting the day after next week.
-fn weekly_twice() -> Recurrence {
-    Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: None,
-        count: Some(2),
-        until: None,
-    }
-}
-
 /// Creates a weekly two-session series as `seeded`'s coach under `config`.
 async fn create_series(
     db: &DatabaseConnection,
@@ -1053,9 +1034,10 @@ async fn create_series(
         seeded.coach.id,
         Timing {
             start_at: next_week() + TimeDelta::days(1),
-            recurrence: weekly_twice(),
+            recurrence: weekly(2),
             requested_duration: None,
         },
+        None,
     )
     .await
 }
@@ -1067,7 +1049,7 @@ async fn series_create_with_the_coach_holding_no_role_reaches_only_the_coachee()
         let (db, seeded) = seeded_with(Members::CoacheeOnly).await;
         let server = Server::new_async().await;
 
-        create_series(&db, &sending(&server), &seeded)
+        create_series(&db, &sending_to(&server.url()), &seeded)
             .await
             .expect("the series is created");
 
@@ -1128,7 +1110,7 @@ async fn creating_a_series_writes_both_invites_with_the_create() {
                     first: session_when(sessions[0].date, &reader.timezone),
                     last_date: session_when(sessions[1].date, &reader.timezone).date,
                     duration: "1 hour".to_string(),
-                    cadence: weekly_twice().summary(),
+                    cadence: weekly(2).summary(),
                     count: 2,
                     url: format!(
                         "https://app.example.com/coaching-sessions/{}",
@@ -1615,26 +1597,6 @@ async fn deleting_a_session_writes_both_cancellations_with_the_delete() {
     .await;
 }
 
-/// A Tiptap that accepts every document call, and `config` sending it there.
-async fn tiptap() -> (ServerGuard, Config) {
-    let mut server = Server::new_async().await;
-    server
-        .mock("POST", Matcher::Regex("^/api/documents/".to_string()))
-        .with_status(200)
-        .create_async()
-        .await;
-    server
-        .mock("DELETE", Matcher::Regex("^/api/documents/".to_string()))
-        .with_status(200)
-        .create_async()
-        .await;
-    let config = composing_with(&[
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", server.url()),
-    ]);
-    (server, config)
-}
-
 /// Creating a session writes both participants' invites with the create, coachee first,
 /// ordered in their relationship, each listing the goal and topic the create carried in.
 #[tokio::test]
@@ -1676,7 +1638,7 @@ async fn creating_a_session_writes_both_invites_with_the_create() {
             .await
             .expect("the organization reads");
 
-        let created = crate::coaching_session::create(
+        let (created, _) = crate::coaching_session::create(
             &db,
             &config,
             &EventPublisher::new(),
@@ -1686,6 +1648,7 @@ async fn creating_a_session_writes_both_invites_with_the_create() {
                 ..seeded.session.clone()
             },
             seeded.coachee.id,
+            None,
             None,
         )
         .await
@@ -1787,6 +1750,7 @@ async fn a_create_whose_commit_fails_writes_no_invite() {
                 ..seeded.session.clone()
             },
             seeded.coach.id,
+            None,
             None,
         )
         .await

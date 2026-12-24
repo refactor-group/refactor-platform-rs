@@ -1,4 +1,6 @@
 use super::*;
+use crate::error::WebErrorKind;
+use crate::test_utils::params::refusal_name;
 
 fn params(q: &str) -> IndexParams {
     IndexParams {
@@ -24,15 +26,6 @@ fn params(q: &str) -> IndexParams {
     }
 }
 
-/// The stable discriminator of an `InvalidParam` rejection, or a panic — every
-/// test below pins the exact `error` string the FE branches on.
-fn discriminator(result: Result<Spec, Error>) -> &'static str {
-    match result {
-        Err(Error::Web(WebErrorKind::InvalidParam { error, .. })) => error,
-        other => panic!("expected InvalidParam, got {other:?}"),
-    }
-}
-
 #[test]
 fn a_plain_query_compiles_with_defaults() {
     let spec = params("quarterly review").compile().expect("compiles");
@@ -44,7 +37,7 @@ fn a_plain_query_compiles_with_defaults() {
 
 #[test]
 fn q_shorter_than_two_chars_after_trim_is_rejected() {
-    assert_eq!(discriminator(params("  a  ").compile()), "query_too_short");
+    assert_eq!(refusal_name(params("  a  ").compile()), "query_too_short");
 }
 
 #[test]
@@ -59,7 +52,7 @@ fn q_is_silently_truncated_to_256_chars() {
 fn unknown_type_token_is_a_400() {
     let mut p = params("review");
     p.types = Some("goals,gaols".to_string());
-    assert_eq!(discriminator(p.compile()), "unknown_type");
+    assert_eq!(refusal_name(p.compile()), "unknown_type");
 }
 
 #[test]
@@ -108,32 +101,32 @@ fn unlinked_goal_filter_with_goal_id_is_contradictory() {
     let mut p = params("review");
     p.goal_filter = Some(GoalFilter::Unlinked);
     p.goal_id = Some(Id::new_v4());
-    assert_eq!(discriminator(p.compile()), "contradictory_params");
+    assert_eq!(refusal_name(p.compile()), "contradictory_params");
 }
 
 #[test]
 fn reserved_modes_are_rejected_until_their_phases_ship() {
     let mut p = params("review");
     p.mode = Some(Mode::Semantic);
-    assert_eq!(discriminator(p.compile()), "mode_unavailable");
+    assert_eq!(refusal_name(p.compile()), "mode_unavailable");
 }
 
 #[test]
 fn keyword_weight_range_is_validated_before_the_mode_contradiction() {
     let mut p = params("review");
     p.keyword_weight = Some(1.5);
-    assert_eq!(discriminator(p.compile()), "keyword_weight_out_of_range");
+    assert_eq!(refusal_name(p.compile()), "keyword_weight_out_of_range");
 
     let mut p = params("review");
     p.keyword_weight = Some(0.7);
-    assert_eq!(discriminator(p.compile()), "contradictory_params");
+    assert_eq!(refusal_name(p.compile()), "contradictory_params");
 }
 
 #[test]
 fn malformed_cursor_is_a_400() {
     let mut p = params("review");
     p.cursor = Some("definitely-not-a-cursor".to_string());
-    assert_eq!(discriminator(p.compile()), "malformed_cursor");
+    assert_eq!(refusal_name(p.compile()), "malformed_cursor");
 }
 
 #[test]

@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, DurationRound, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_move_request::{self, Model, Pending, MAX_NOTE_LEN};
-use entity_api::coaching_session_move_requests::{self, Status};
+use entity_api::coaching_session_move_requests;
 use entity_api::error::EntityApiErrorKind;
+use entity_api::requests::Status;
 use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
@@ -18,9 +19,8 @@ use service::config::Config;
 use super::{accept, ask, decline, mark_seen, notify_coach, withdraw};
 use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
 use crate::coaching_relationship_kind::Seat;
-use crate::coaching_relationships::{MovePermit, SchedulingPermit};
+use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::with_permit;
-use crate::coaching_session::{Frequency, Recurrence};
 use crate::coaching_session_series::{
     create_with_sessions, reschedule_following, FollowingReschedule, Timing,
 };
@@ -30,37 +30,21 @@ use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
+use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    change_move_request, make_colleagues, record_move, remove_roles, request_move,
-    seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
+    change_move_request, make_colleagues, member_relationship, permit, record_move, remove_roles,
+    request_move, seed_content_free_session, seed_relationship, seed_session_starting_in,
+    set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
 };
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, refusal, seed_coaching_session, seed_membership,
-    seed_organization, seed_user, set, within_time_limit, Params,
+    a_month_ahead, database, minute, mirrored_database, refusal, refusal_reason,
+    seed_coaching_session, seed_membership, seed_organization, seed_user, set, within_time_limit,
+    Params,
 };
 use crate::{coaching_relationships, coaching_sessions, users, Id};
-
-/// A start a month from now, so a request for it is still ahead.
-fn requested_start() -> NaiveDateTime {
-    (Utc::now() + TimeDelta::days(30)).naive_utc()
-}
-
-/// The instant `minute` minutes into 2026-12-01, UTC.
-fn minute(minute: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 1, 9, minute, 0)
-        .single()
-        .expect("the instant is valid")
-}
-
-/// A database with the migration-only unique index on pending requests.
-async fn indexed_database() -> DatabaseConnection {
-    let db = database().await;
-    mirror_migration_defaults(&db).await;
-    db
-}
 
 /// A request on `session_id` by `requester_id` in `status`, made at `created_at`.
 async fn seed_request(
@@ -74,8 +58,8 @@ async fn seed_request(
         id: Set(Id::new_v4()),
         coaching_session_id: Set(session_id),
         requester_id: Set(requester_id),
-        requested_start: Set(requested_start()),
-        session_start_at_request: Set(requested_start() - TimeDelta::days(1)),
+        requested_start: Set(a_month_ahead()),
+        session_start_at_request: Set(a_month_ahead() - TimeDelta::days(1)),
         note: Set(None),
         status: Set(status),
         answered_by_user_id: Set(None),
@@ -102,7 +86,7 @@ async fn create(
     requester_id: Id,
     note: Option<String>,
 ) -> Result<Model, entity_api::error::Error> {
-    request_move(db, session_id, requester_id, requested_start(), note).await
+    request_move(db, session_id, requester_id, a_month_ahead(), note).await
 }
 
 /// What `viewer_id` sees on `session_ids`, each read as upcoming: request id by session.
@@ -429,7 +413,7 @@ async fn a_request_that_ended_after_it_was_verified_is_not_ended_again() {
 #[tokio::test]
 async fn a_second_pending_request_on_one_session_is_refused() {
     within_time_limit(async {
-        let db = indexed_database().await;
+        let db = mirrored_database().await;
         let (session_id, requester_id) = seed_coaching_session(&db).await;
         let first = create(&db, session_id, requester_id, None)
             .await
@@ -533,7 +517,7 @@ async fn blank_notes_are_stored_as_null_and_others_as_sent() {
         let asked = ask(
             &s.db,
             &EventPublisher::new(),
-            &s.move_permit().await,
+            &s.ask_permit().await,
             &session,
             session.date + TimeDelta::hours(2),
             Some("   ".into()),
@@ -595,13 +579,10 @@ struct Scene {
 
 /// A [`Scene`] whose session starts `starts_in` from now.
 async fn scene(starts_in: TimeDelta) -> Scene {
-    let db = indexed_database().await;
+    let db = mirrored_database().await;
     let organization_id = seed_organization(&db).await;
     let (coach, coachee) = (seed_user(&db).await, seed_user(&db).await);
-    for user_id in [coach, coachee] {
-        seed_membership(&db, user_id, organization_id).await;
-    }
-    let relationship_id = seed_relationship(&db, organization_id, coach, coachee).await;
+    let relationship_id = member_relationship(&db, organization_id, coach, coachee).await;
     let session_id = seed_session_starting_in(&db, relationship_id, starts_in).await;
     Scene {
         db,
@@ -638,15 +619,13 @@ impl Scene {
     }
 
     /// The coachee's permit to ask.
-    async fn move_permit(&self) -> MovePermit {
-        MovePermit::verify(self.relationship().await, &self.user(self.coachee).await)
-            .expect("the member coachee may ask")
+    async fn ask_permit(&self) -> AskPermit {
+        permit(&self.db, self.relationship_id, self.coachee).await
     }
 
     /// The coach's permit to answer.
     async fn scheduling_permit(&self) -> SchedulingPermit {
-        SchedulingPermit::verify(self.relationship().await, &self.user(self.coach).await)
-            .expect("the member coach may schedule")
+        permit(&self.db, self.relationship_id, self.coach).await
     }
 
     /// The coachee asks to move the session `later` than it starts.
@@ -655,7 +634,7 @@ impl Scene {
         ask(
             &self.db,
             &EventPublisher::new(),
-            &self.move_permit().await,
+            &self.ask_permit().await,
             &session,
             session.date + later,
             None,
@@ -736,15 +715,10 @@ impl Scene {
             self.coach,
             Timing {
                 start_at: start,
-                recurrence: Recurrence {
-                    frequency: Frequency::Weekly,
-                    interval: 1,
-                    by_weekdays: None,
-                    count: Some(3),
-                    until: None,
-                },
+                recurrence: weekly(3),
                 requested_duration: None,
             },
+            None,
         )
         .await
         .expect("the series is created");
@@ -801,15 +775,6 @@ impl Scene {
     }
 }
 
-/// The status and `details.reason` of a refusal.
-fn reason(err: Error) -> (u16, String) {
-    let (status, details) = refusal(err);
-    (
-        status,
-        details["reason"].as_str().unwrap_or_default().to_string(),
-    )
-}
-
 /// The coach edits the session with `params` as a direct reschedule.
 async fn coach_edits(scene: &Scene, params: Params) {
     with_permit::update(
@@ -861,7 +826,7 @@ async fn asking_on_a_started_session_is_refused() {
 
         let err = s.ask_later(TimeDelta::days(1)).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "session_started".to_string()));
+        assert_eq!(refusal_reason(err), (409, "session_started".to_string()));
         assert_eq!(statuses(&s.db).await, BTreeMap::new());
     })
     .await;
@@ -891,7 +856,7 @@ async fn a_coach_with_no_notice_can_be_asked_until_the_session_starts() {
 
         let default_notice = s.ask_later(TimeDelta::hours(1)).await.expect_err("refused");
         assert_eq!(
-            reason(default_notice),
+            refusal_reason(default_notice),
             (409, "inside_notice_period".to_string())
         );
 
@@ -916,7 +881,7 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
                 ask(
                     &s.db,
                     &EventPublisher::new(),
-                    &s.move_permit().await,
+                    &s.ask_permit().await,
                     session,
                     start,
                     None,
@@ -927,10 +892,13 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
         };
 
         let past = ask_for(Utc::now().naive_utc() - TimeDelta::hours(1)).await;
-        assert_eq!(reason(past), (422, "requested_start_in_past".to_string()));
+        assert_eq!(
+            refusal_reason(past),
+            (422, "requested_start_in_past".to_string())
+        );
         let unchanged = ask_for(session.date).await;
         assert_eq!(
-            reason(unchanged),
+            refusal_reason(unchanged),
             (422, "requested_start_unchanged".to_string())
         );
         assert_eq!(statuses(&s.db).await, BTreeMap::new());
@@ -942,7 +910,7 @@ async fn asking_for_a_past_or_unchanged_start_is_refused() {
 async fn asking_when_the_coach_left_the_organization_is_refused() {
     within_time_limit(async {
         let s = upcoming().await;
-        let permit = s.move_permit().await;
+        let permit = s.ask_permit().await;
         remove_roles(&s.db, s.coach, s.organization_id).await;
 
         let err = ask(
@@ -971,10 +939,10 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
 async fn whoever_may_schedule_gets_no_permit_to_ask() {
     within_time_limit(async {
         let s = upcoming().await;
-        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coach).await).is_none());
+        assert!(AskPermit::verify(s.relationship().await, &s.user(s.coach).await).is_none());
 
         make_colleagues(&s.db, s.relationship_id).await;
-        assert!(MovePermit::verify(s.relationship().await, &s.user(s.coachee).await).is_none());
+        assert!(AskPermit::verify(s.relationship().await, &s.user(s.coachee).await).is_none());
     })
     .await;
 }
@@ -983,7 +951,7 @@ async fn whoever_may_schedule_gets_no_permit_to_ask() {
 async fn a_permit_a_kind_switch_overtook_is_refused_under_the_lock() {
     within_time_limit(async {
         let s = upcoming().await;
-        let permit = s.move_permit().await;
+        let permit = s.ask_permit().await;
         make_colleagues(&s.db, s.relationship_id).await;
 
         let err = ask(
@@ -1046,7 +1014,10 @@ async fn accepting_a_request_whose_time_passed_is_refused() {
 
         let err = s.accept(request.id).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "requested_time_passed".to_string()));
+        assert_eq!(
+            refusal_reason(err),
+            (409, "requested_time_passed".to_string())
+        );
         assert_eq!(s.session().await.date, before.date);
         assert_eq!(
             move_request(&s.db, request.id).await.status,
@@ -1074,7 +1045,7 @@ async fn an_answered_request_cannot_be_answered_again() {
 
         let accepted = s.accept(request.id).await.expect_err("refused");
         assert_eq!(
-            reason(accepted),
+            refusal_reason(accepted),
             (409, "move_request_not_pending".to_string())
         );
         assert_eq!(s.session().await.date, session.date);
@@ -1103,7 +1074,7 @@ async fn a_request_on_a_started_session_cannot_be_answered_or_withdrawn() {
             s.withdraw(s.coachee, request.id).await,
         ] {
             assert_eq!(
-                reason(err.expect_err("refused")),
+                refusal_reason(err.expect_err("refused")),
                 (409, "session_started".to_string())
             );
         }
@@ -1322,7 +1293,10 @@ async fn a_refused_decline_emails_nobody() {
 
         let err = s.decline(withdrawn.id, None).await.expect_err("refused");
 
-        assert_eq!(reason(err), (409, "move_request_not_pending".to_string()));
+        assert_eq!(
+            refusal_reason(err),
+            (409, "move_request_not_pending".to_string())
+        );
         assert_eq!(move_emails(&s, "move_declined").await, Vec::new());
     })
     .await;

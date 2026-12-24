@@ -13,7 +13,6 @@ use std::time::Duration;
 use chrono::TimeDelta;
 use entity::{coaching_relationships, coaching_sessions, Id};
 use entity_api::meeting_recording as recording_api;
-use entity_api::organization;
 use events::{DomainEvent, EventPublisher};
 use log::*;
 use meeting_ai::traits::{recording_bot, transcription as transcription_trait};
@@ -23,7 +22,7 @@ use sea_orm::DatabaseConnection;
 
 use crate::error::{reason, DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::gateway::recall_ai;
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 
 /// How long a claim may wait for its bot id before it is taken as abandoned.
 const ABANDONED_CLAIM_AFTER: TimeDelta = TimeDelta::minutes(2);
@@ -81,7 +80,7 @@ pub async fn start(
         }
     })?;
 
-    ensure_not_archived(&organization::find_by_id(db, relationship.organization_id).await?)?;
+    ensure_active(db, relationship.organization_id).await?;
 
     let abandoned_before = chrono::Utc::now() - ABANDONED_CLAIM_AFTER;
     recording_api::fail_abandoned_claims(db, session_id, abandoned_before.into()).await?;

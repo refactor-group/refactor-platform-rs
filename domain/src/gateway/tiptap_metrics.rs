@@ -193,16 +193,10 @@ fn build_client(config: &Config) -> Result<reqwest::Client, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use mockito::Server;
 
-    fn test_config(tiptap_url: &str) -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={tiptap_url}"),
-        ])
-    }
+    use super::*;
+    use crate::test_utils::config::pointing_at_tiptap;
 
     fn make_documents_page(start: usize, count: usize) -> String {
         let docs: Vec<_> = (0..count)
@@ -245,7 +239,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let client = Client::new(&config)?;
 
         let docs = client.list_all_documents().await?;
@@ -268,7 +262,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let client = Client::new(&config).expect("client builds");
         let err = client.list_all_documents().await.expect_err("expected Err");
 
@@ -294,7 +288,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let client = Client::new(&config).expect("client builds");
         let err = client.list_all_documents().await.expect_err("expected Err");
 
@@ -318,7 +312,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let client = Client::new(&config)?;
 
         let exported = client.export_document("doc-1").await?;
@@ -338,7 +332,7 @@ mod tests {
             .create_async()
             .await;
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let client = Client::new(&config)?;
 
         assert_eq!(client.export_document("doc-1").await?, None);

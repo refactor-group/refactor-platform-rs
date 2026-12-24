@@ -1,38 +1,13 @@
-//! Helpers for mock database tests: a recording event publisher and membership fixtures.
+//! Helpers for mock database tests: membership fixtures and statement assertions.
 
-use crate::events::{DomainEvent, EventPublisher};
-use crate::test_utils::config::composing_with;
+use crate::test_utils::config::sending_to;
 use crate::Id;
 use crate::{coaching_relationships, organizations};
-use async_trait::async_trait;
-use events::EventHandler;
 use mockito::{Matcher, Mock, ServerGuard};
 use sea_orm::{DatabaseConnection, MockExecResult, Statement, Transaction, Value};
 use service::config::Config;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-
-/// Captures every published event, in order, for assertion.
-struct RecordingHandler {
-    events: Arc<Mutex<Vec<DomainEvent>>>,
-}
-
-#[async_trait]
-impl EventHandler for RecordingHandler {
-    async fn handle(&self, event: &DomainEvent) {
-        self.events.lock().unwrap().push(event.clone());
-    }
-}
-
-/// Builds an `EventPublisher` wired to a recording handler, returning the
-/// publisher plus a shared handle to the events it captures.
-pub(crate) fn recording_publisher() -> (EventPublisher, Arc<Mutex<Vec<DomainEvent>>>) {
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let handler = Arc::new(RecordingHandler {
-        events: events.clone(),
-    });
-    (EventPublisher::new().with_handler(handler), events)
-}
 
 /// Mock rows for the organization-membership filter, keeping both participants.
 ///
@@ -79,29 +54,6 @@ pub(crate) fn organization(id: Id) -> organizations::Model {
         updated_at: now,
         archived_at: None,
         archived_by: None,
-    }
-}
-
-/// A scheduled session `id` of relationship `relationship_id`, starting now.
-pub(crate) fn session_in(id: Id, relationship_id: Id) -> crate::coaching_sessions::Model {
-    let now = chrono::Utc::now();
-    crate::coaching_sessions::Model {
-        id,
-        coaching_relationship_id: relationship_id,
-        coaching_session_series_id: None,
-        ical_sequence: 0,
-        ical_recurrence_id: None,
-        collab_document_name: None,
-        date: now.naive_utc(),
-        duration_minutes: crate::duration::Duration::default_minutes(),
-        title: None,
-        meeting_url: None,
-        provider: None,
-        created_at: now.into(),
-        updated_at: now.into(),
-        hydrated_at: Some(now.into()),
-        scheduled_by_user_id: Id::nil(),
-        meeting_url_created_by_user_id: None,
     }
 }
 
@@ -203,13 +155,7 @@ impl Mailbox {
 
     /// A config sending every session and series email, and Tiptap calls, here.
     pub(crate) fn config(&self) -> Config {
-        let url = self.server.url();
-        composing_with(&[
-            "--resend-api-key=test_api_key",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={url}"),
-            &format!("--resend-base-url={url}"),
-        ])
+        sending_to(&self.server.url())
     }
 
     /// The `to` address of every email sent so far.

@@ -223,7 +223,7 @@ pub(crate) async fn ensure_in_relationship(
         find_by_id(db, goal_id).await.map_err(Error::from),
         |goal| goal.coaching_relationship_id,
         relationship_id,
-        "The goal is not in this coaching relationship.",
+        || Error::validation("The goal is not in this coaching relationship."),
     )
     .map(|_| ())
 }
@@ -232,7 +232,8 @@ pub(crate) async fn ensure_in_relationship(
 #[cfg(feature = "mock")]
 mod integration_tests {
     use super::*;
-    use crate::test_utils::mock::{both_participants_are_members, session_in};
+    use crate::test_utils::mock::both_participants_are_members;
+    use crate::test_utils::model::session_in;
     use entity_api::coaching_sessions_goals;
     use entity_api::status::Status;
     use events::EventPublisher;
@@ -313,7 +314,7 @@ mod integration_tests {
     #[tokio::test]
     async fn create_succeeds_when_the_notify_lookup_fails() {
         let relationship_id = Id::new_v4();
-        let (publisher, recorded) = crate::test_utils::mock::recording_publisher();
+        let (publisher, recorded) = crate::test_utils::events::recording_publisher();
 
         let new_goal = create_test_goal_with(
             Status::NotStarted,

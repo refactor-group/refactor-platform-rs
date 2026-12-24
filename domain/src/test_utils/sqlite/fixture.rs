@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
 use entity::coaching_relationship_kind::Kind;
+use entity::coaching_relationships::{Permit, PermitRule};
 use entity::meeting_provider::Provider;
 use entity::meeting_recording::MeetingRecordingStatus;
 use entity::roles::Role;
@@ -34,7 +35,8 @@ use crate::coaching_session::SessionDate;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
-    coach_of, seed_action, seed_agreement, seed_organization, seed_role, seed_topic, seed_user_as,
+    coach_of, seed_action, seed_agreement, seed_membership, seed_organization, seed_role,
+    seed_topic, seed_user_as,
 };
 
 /// The password every fixture person logs in with.
@@ -376,6 +378,21 @@ pub async fn make_colleagues(db: &DatabaseConnection, relationship: Id) {
     .expect("the relationship becomes a colleague one");
 }
 
+/// `user_id`'s permit under `Rule` in relationship `relationship_id`, both read as stored.
+pub async fn permit<Rule: PermitRule>(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+    user_id: Id,
+) -> Permit<Rule> {
+    let relationship = entity_api::coaching_relationship::find_by_id(db, relationship_id)
+        .await
+        .expect("the relationship reads");
+    let user = entity_api::user::find_by_id(db, user_id)
+        .await
+        .expect("the user reads");
+    Permit::verify(relationship, &user).expect("the rule allows the member")
+}
+
 /// Records `requester_id`'s pending request to move session `session_id` to `requested_start`,
 /// with no checks on who asks or when.
 pub async fn request_move(
@@ -615,6 +632,19 @@ pub async fn seed_relationship(
     .await
     .expect("the relationship is seeded")
     .id
+}
+
+/// A relationship in `organization_id` whose two people both hold a role there.
+pub async fn member_relationship(
+    db: &DatabaseConnection,
+    organization_id: Id,
+    coach_id: Id,
+    coachee_id: Id,
+) -> Id {
+    for user_id in [coach_id, coachee_id] {
+        seed_membership(db, user_id, organization_id).await;
+    }
+    seed_relationship(db, organization_id, coach_id, coachee_id).await
 }
 
 /// A titled session of `relationship_id` at `date`, in `series_id` when given.

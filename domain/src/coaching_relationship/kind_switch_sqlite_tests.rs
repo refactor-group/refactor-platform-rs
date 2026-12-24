@@ -1,19 +1,22 @@
 //! What a confirmed switch writes when the relationship changed after it was first read, and
-//! what it does to pending move requests.
+//! what it does to pending move and session requests.
 
 use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
 
 use super::*;
-use crate::coaching_session_move_requests::Status;
+use crate::duration::Duration;
 use crate::error::EntityErrorKind;
+use crate::requests::Status;
 use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::events::{recording_publisher, sessions_changed};
 use crate::test_utils::sqlite::fixture::{make_colleagues, request_move, seed_session_starting_in};
 use crate::test_utils::sqlite::read_back::{
-    move_request, pending_invites, relationship_row, reminders_sent, session_schedule,
-    shown_move_request,
+    move_request, pending_invites, relationship_row, reminders_sent, session_request,
+    session_schedule, shown_move_request,
 };
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller, Fixture,
+    a_month_ahead, database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller,
+    Fixture,
 };
 
 /// The seeded fixture, and R1 as it stood before the test changed anything.
@@ -198,6 +201,53 @@ async fn a_switch_lapses_its_relationships_pending_move_requests_only() {
             shown_move_request(&db, fixture.s1, coachee).await,
             None,
             "and stays hidden once the session moves"
+        );
+    })
+    .await;
+}
+
+/// REQ-29, REQ-30
+#[tokio::test]
+async fn a_switch_silently_lapses_its_relationships_session_request_and_tells_the_members() {
+    within_time_limit(async {
+        let (db, fixture, _) = seeded().await;
+        let coachee = fixture.user(Caller::Coachee);
+        let request = coaching_session_request::create(
+            &db,
+            fixture.r1,
+            coachee,
+            a_month_ahead(),
+            Duration::default(),
+            None,
+        )
+        .await
+        .expect("asked in R1");
+        let admin = entity_api::user::find_by_id(&db, fixture.user(Caller::Admin))
+            .await
+            .expect("the admin reads");
+        let (event_publisher, events) = recording_publisher();
+
+        switch_for_caller(
+            &db,
+            &Config::from_args(["test"]),
+            Reporters {
+                recorder: &MemoryRecorder::default(),
+                event_publisher: &event_publisher,
+            },
+            &admin,
+            fixture.o1,
+            fixture.r1,
+            confirmed(Kind::Colleague, None),
+        )
+        .await
+        .expect("the switch applies");
+
+        let lapsed = session_request(&db, request.id).await;
+        assert_eq!(lapsed.status, Status::Lapsed);
+        assert!(lapsed.requester_seen_at.is_some(), "a silent lapse is seen");
+        assert_eq!(
+            sessions_changed(&events),
+            vec![(fixture.r1, vec![fixture.user(Caller::Coach), coachee], true)]
         );
     })
     .await;

@@ -13,8 +13,8 @@ use sea_orm::entity::prelude::DateTimeWithTimeZone;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
+use super::invalid_param;
 use super::timezone::Timezone;
-use crate::error::WebErrorKind;
 use crate::Error;
 
 const MIN_QUERY_CHARS: usize = 2;
@@ -91,10 +91,6 @@ pub(crate) struct IndexParams {
     pub(crate) keyword_weight: Option<f32>,
 }
 
-fn invalid(error: &'static str, message: String) -> Error {
-    Error::Web(WebErrorKind::InvalidParam { error, message })
-}
-
 impl IndexParams {
     /// Validate and compile into the domain's `Spec`. Every rejection is a
     /// structured 400 with a stable discriminator.
@@ -104,38 +100,38 @@ impl IndexParams {
         let q_raw: String = self.q.chars().take(MAX_QUERY_CHARS).collect();
         let query = q_raw.trim().to_string();
         if query.chars().count() < MIN_QUERY_CHARS {
-            return Err(invalid(
+            return Err(invalid_param(
                 "query_too_short",
                 format!("`q` must be at least {MIN_QUERY_CHARS} characters after trimming."),
             ));
         }
 
         if self.mode.unwrap_or_default() != Mode::Keyword {
-            return Err(invalid(
+            return Err(invalid_param(
                 "mode_unavailable",
-                "Only `mode=keyword` is available; `semantic` and `hybrid` are reserved for later phases.".to_string(),
+                "Only `mode=keyword` is available; `semantic` and `hybrid` are reserved for later phases.",
             ));
         }
         if let Some(w) = self.keyword_weight {
             if !(0.0..=1.0).contains(&w) {
-                return Err(invalid(
+                return Err(invalid_param(
                     "keyword_weight_out_of_range",
                     format!("`keyword_weight` must be within [0.0, 1.0], got {w}."),
                 ));
             }
             // Range-valid but meaningless outside mode=hybrid (unreachable
             // until PR 7, so any surviving keyword_weight is contradictory).
-            return Err(invalid(
+            return Err(invalid_param(
                 "contradictory_params",
-                "`keyword_weight` only applies to `mode=hybrid`.".to_string(),
+                "`keyword_weight` only applies to `mode=hybrid`.",
             ));
         }
 
         let goal_filter = self.goal_filter.unwrap_or_default();
         if goal_filter == GoalFilter::Unlinked && self.goal_id.is_some() {
-            return Err(invalid(
+            return Err(invalid_param(
                 "contradictory_params",
-                "`goal_filter=unlinked` cannot be combined with `goal_id`.".to_string(),
+                "`goal_filter=unlinked` cannot be combined with `goal_id`.",
             ));
         }
 
@@ -153,9 +149,9 @@ impl IndexParams {
             .as_deref()
             .map(|raw| {
                 Cursor::decode(raw).map_err(|_| {
-                    invalid(
+                    invalid_param(
                         "malformed_cursor",
-                        "`cursor` is not a cursor issued by this endpoint.".to_string(),
+                        "`cursor` is not a cursor issued by this endpoint.",
                     )
                 })
             })
@@ -202,7 +198,7 @@ fn parse_type_token(token: &str) -> Result<Option<HitType>, Error> {
         "users" => Ok(Some(HitType::User)),
         "organizations" => Ok(Some(HitType::Organization)),
         t if INACTIVE_TYPE_TOKENS.contains(&t) => Ok(None),
-        unknown => Err(invalid(
+        unknown => Err(invalid_param(
             "unknown_type",
             format!("`{unknown}` is not a searchable type."),
         )),

@@ -13,7 +13,8 @@ Phase 1 adds the `SCHED` rows (4.15): what each schedule change records, with no
 may make it. Phase 2 adds the `KIND` rows (4.16): each relationship's kind and the one participant
 role type. Phase 4 adds colleague rows, starting with creating one (KIND-04, KIND-11 to KIND-18);
 coach and coachee rows answer as before. Phase 5 adds switching a relationship's kind in place
-(KIND-28 to KIND-44).
+(KIND-28 to KIND-44). The `BUSY` rows (4.18) cover who may read another person's busy times and
+what the reply holds.
 
 Rows marked `[cancelled]` cover cancelled sessions and series answering 410 to their
 participants; see `docs/architecture/cancelled_sessions.md`. Run them on a disposable session or
@@ -822,7 +823,7 @@ SELECT typowner::regrole FROM pg_type WHERE typname = 'coaching_relationship_kin
 A participant whose seat can't schedule a session, the coachee of a coaching relationship, asks
 the coach to move it to a new start; the coach accepts or declines. A session holds at most one
 pending request. Whoever may schedule moves the session directly instead, so the coach and both
-colleagues are refused the ask. The ask route issues a move permit
+colleagues are refused the ask. The ask route issues an ask permit
 (`web/src/extractors/coaching_session_access.rs`, `CoachingSessionMoveAccess`); accept and
 decline need the scheduling permit (`CoachingSessionSchedulingAccess`); withdraw and seen take
 participant access (`CoachingSessionAccess`) and the domain admits only the requester. Every
@@ -864,10 +865,10 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 | ID | Action | Caller | Expected | Enforced at | Notes |
 |---|---|---|---|---|---|
 | MOVE-01 | POST /coaching_sessions/S1/move_requests `{requested_start: START, note}` | COACHEE | 200 (201); `data` has exactly the eight fields above, `answer_note` null; `status` `pending`, `requester_id` COACHEE_ID, `requested_start` START | `CoachingSessionMoveAccess`; `domain::coaching_session_move_request::ask` | |
-| MOVE-02 | MOVE-01's request | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `CoachingSessionMoveAccess` (`MovePermit::verify`) | The coach moves the session with PUT /coaching_sessions/S1 |
-| MOVE-03 | MOVE-01's request with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `MovePermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
+| MOVE-02 | MOVE-01's request | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `CoachingSessionMoveAccess` (`AskPermit::verify`) | The coach moves the session with PUT /coaching_sessions/S1 |
+| MOVE-03 | MOVE-01's request with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `AskPermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
 | MOVE-04 | MOVE-01, then the same with START one day later | COACHEE | 200 (201) each, two ids; psql: the first `withdrawn`, the second `pending`; GET /coaching_sessions/S1 shows the second | `domain::coaching_session_move_request::ask` | Asking again replaces the pending request |
-| MOVE-05 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then MOVE-01 | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no new row | `domain::coaching_session_move_request::ask` (`ensure_outside_notice`) | S1 is three days out. Set the notice back to 24 afterwards; 0 allows asking until the start |
+| MOVE-05 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then MOVE-01 | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no new row | `domain::coaching_session_move_request::ask` (`requested_time::ensure_outside_notice`) | S1 is three days out. Set the notice back to 24 afterwards; 0 allows asking until the start |
 | MOVE-06 | MOVE-01 with START in the past; with S1's own `date`; with a 501-character `note` | COACHEE | 422 each: `details.reason` `requested_start_in_past`; `requested_start_unchanged`; `error` `validation_error` with no reason | `domain::coaching_session_move_request::ask`; `entity_api::coaching_session_move_request::create` | |
 | MOVE-07 | POST /coaching_sessions/S1/move_requests/MR1/withdraw after MOVE-01; then again | COACH; COACHEE; COACHEE | 403; 200 `status` `withdrawn`; 409 `details.reason` `move_request_not_pending`, `details.status` `withdrawn` | `CoachingSessionAccess`; `domain::coaching_session_move_request::withdraw` | Withdrawing is allowed inside the notice period |
 | MOVE-08 | POST /coaching_sessions/S1/move_requests/MR1/accept after MOVE-01 | COACHEE; COACH | 403; 200 `status` `accepted`; GET /coaching_sessions/S1 `date` = START, `move_request` null for COACH; after the settle period both receive the reschedule email (MAIL-02) | `CoachingSessionSchedulingAccess`; `domain::coaching_session_move_request::accept` | The move is recorded as the coach's own (SCHED-04) |
@@ -888,6 +889,153 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 | MOVE-23 | After MOVE-01: KIND-29 switches R1 to colleague (MOVE-15) and back, then PUT /coaching_sessions/S1 moving `date` elsewhere; GET /coaching_sessions/S1. Separately, after a new MOVE-01: psql `UPDATE coaching_sessions SET date = now() - interval '1 hour' WHERE id = S1`, then PUT moving `date` to tomorrow; the GET again | ADMIN for the switch; COACH for the PUTs; COACHEE for the GETs | psql: each request `lapsed` with `requester_seen_at` set; COACHEE's `move_request` null both times | `entity_api::coaching_session_move_request::lapse_pending_for_relationship`; `domain::coaching_session_move_request::settle_on_move` (`Lapse::Silent`) | A lapse is told only when the coach moved a session that hadn't started. Put S1 back three days out afterwards |
 | MOVE-24 | MOVE-01 with START on the minute, then PUT /coaching_sessions/S1 with `date` START plus 30 seconds | COACHEE, then COACH | 200; GET /coaching_sessions/S1 `date` START, seconds `00`; psql: the request `accepted` | `domain::coaching_session::update_locked` (`SessionDate::truncate_in_update_map`) | An edit stores its start on the minute, as a create does |
 | MOVE-25 | Before migrating, with the backend on the previous commit: let the reminder sweep remind COACHEE of S1 (JOB-01); as COACH PUT `{date}` moving another session of R1, S1B, then before its settle runs psql `UPDATE coaching_session_pending_reschedules SET announced_date = announced_date + interval '39 seconds' WHERE coaching_session_id = S1B`; psql `UPDATE coaching_sessions SET date = date + interval '39 seconds' WHERE id = S1` and `UPDATE coaching_session_reminders SET sent_for_start = sent_for_start + interval '39 seconds' WHERE coaching_session_id = S1`. Migrate up; run the reminder sweep again; MOVE-01; then PUT /coaching_sessions/S1 changing only `title`, echoing the `date` GET returns | psql, COACH, then COACHEE, then COACH | psql after migrating: S1's `date`, its reminder's `sent_for_start` and S1B's `announced_date` each end `:00`; the second sweep sends COACHEE no reminder for S1; 200 each; psql: the request still `pending`, no `coaching_session_pending_reschedules` row for S1; no reschedule email for S1 | `m20261221_000000_store_session_starts_on_the_minute` (`up`) | Session starts are stored on the minute, and so is every copy compared to one, so an echoed start is not a move and a reminder already sent is not sent again |
+
+### 4.18 Busy times (`BUSY`)
+
+`GET /users/{user_id}/busy_times?from=&to=&except_session_id=` tells someone when another person
+is busy, so they can pick a time to move or schedule a session. The caller must share a
+relationship of either kind with the user, in either seat, while both are still members of its
+organization. The user themselves, everyone else and an unknown id get 403; a SuperAdmin gets no
+exception. The route's extractor is `UserBusyTimesAccess`
+(`web/src/extractors/user_busy_times_access.rs`), which asks `domain::busy_time::may_view`.
+
+Every session of the user counts, in each organization they still belong to (every organization
+for a SuperAdmin user), including sessions in relationships the caller is not in. Only each
+session's start and end leave. The reply is `{from, to, busy: [{start, end}]}`, all naive UTC like
+a session's `date`: `from` clamped up to now, `to` clamped down to now plus 90 days, and each
+session trimmed to that window, with overlapping or touching blocks merged, earliest first.
+`except_session_id` leaves that session out only when it belongs to a relationship the caller and
+the user share; any other id is ignored. Every refused window is a 400 with `error`
+`invalid_busy_times_window` and a `message`.
+
+S1, S2 and S3 must start within the next 30 days for the default window below. Two of a person's
+sessions that overlap or touch read as one block (BUSY-18).
+
+```sh
+NOW=$(date -u '+%Y-%m-%dT%H:%M:%S')
+IN30=$(date -u -v+30d '+%Y-%m-%dT%H:%M:%S')   # GNU date: date -u -d '+30 days' ...
+# $1 = jar, $2 = user id, $3 = from, $4 = to, $5 = optional except_session_id.
+busy() { call "$1" GET "/users/$2/busy_times?from=${3:-$NOW}&to=${4:-$IN30}${5:+&except_session_id=$5}"; }
+
+busy coachee "$COACH_ID"
+```
+
+| ID | Action | Caller | Expected | Enforced at | Notes |
+|---|---|---|---|---|---|
+| BUSY-01 | `busy coachee $COACH_ID` | COACHEE | 200; `data` has exactly `from`, `to` and `busy`, each block exactly `start` and `end`; a block at S1's time | `UserBusyTimesAccess`; `domain::busy_time::may_view`; `domain::busy_time::Report` | No title, relationship or other person in the reply |
+| BUSY-02 | `busy coach $COACHEE_ID` | COACH | 200; blocks at S1's and S2's times | `domain::busy_time::may_view` (`entity_api::coaching_relationship::exists_between_members`) | S2 is in R2, which COACH is not in |
+| BUSY-03 | `busy coach $MEMBER_ID`; `busy member $COACH_ID` | COACH; MEMBER | 200 each | `domain::busy_time::may_view` | RC the KIND-04 colleague relationship. Run before KIND-04's relationship is deleted |
+| BUSY-04 | `busy other_coach $COACHEE_ID` | OTHER_COACH | 200; blocks at S1's and S2's times, start and end only | `domain::busy_time::find` (`entity_api::coaching_session::find_by_user_starting_in`) | S1 is in R1, which OTHER_COACH is not in |
+| BUSY-05 | `busy coach $COACH_ID` | COACH | 403 | `domain::busy_time::may_view` (`caller_id != user_id`) | Nobody reads their own |
+| BUSY-06 | `busy <caller> $COACH_ID` | MEMBER, ADMIN, OUTSIDER, SUPER | 403 each | `domain::busy_time::may_view` | Sharing an organization, administering it or being a SuperAdmin is not enough |
+| BUSY-07 | `busy coachee $(uuidgen)` | COACHEE | 403 | `domain::busy_time::may_view` | An unknown id answers as a stranger does, never 404 |
+| BUSY-08 | `busy coach $REMOVED_ID`; `busy removed $COACH_ID` | COACH; REMOVED | 403 each | `entity_api::coaching_relationship::exists_between_members` | R3 still exists, but REMOVED holds no O1 role |
+| BUSY-09 | BUSY-01 with no session cookie | signed out | 401 | `web/src/middleware/auth.rs:12` (`require_auth`) | |
+| BUSY-10 | `busy coachee $COACH_ID` | COACHEE | 200; a block at S3's time | `domain::busy_time::find` (`domain::search::visibility_for`) | S3 is in R3, whose coachee left O1; COACH is still a member, so it counts |
+| BUSY-11 | As SUPER: add COACHEE to O2 (ORG-03 on O2) and create R4, OUTSIDER coaching COACHEE in O2 (REL-15); as OUTSIDER create S6 in R4 tomorrow (SES-09). `busy coach $COACHEE_ID`; then remove COACHEE from O2 (ORG-04 on O2) and read again | COACH | 200 each; the first has a block at S6's time, the second does not | `domain::busy_time::find` (`domain::search::visibility_for`) | Sessions in an organization the user left do not count. Delete S6 and R4 afterwards |
+| BUSY-12 | `busy coachee $COACH_ID "$(date -u -v-1d '+%Y-%m-%dT%H:%M:%S')"` | COACHEE | 200; `from` is the time of the request in whole seconds, not yesterday | `domain::busy_time::Window::new` | |
+| BUSY-13 | `busy coachee $COACH_ID "$(date -u -v+80d '+%Y-%m-%dT00:00:00')" "$(date -u -v+100d '+%Y-%m-%dT00:00:00')"` | COACHEE | 200; `to` is the time of the request plus 90 days | `domain::busy_time::Window::new` (`MAX_AHEAD`) | |
+| BUSY-14 | `F=$(date -u -v+1d '+%Y-%m-%dT00:00:00')`; `busy coachee $COACH_ID $F <F plus 42 days and one minute>`; then with `to` F plus 42 days | COACHEE | 400, `message` "`from` to `to` must span no more than 42 days."; then 200 | `domain::busy_time::Window::new` (`MAX_SPAN`); `web/src/params/user/busy_time.rs` (`IndexParams::compile`) | The span is measured after clamping |
+| BUSY-15 | `call coachee GET "/users/$COACH_ID/busy_times?from=$NOW"`; then with `to=tomorrow` | COACHEE | 400 each, `message` "`to` is required."; "`to` must be a datetime such as 2026-10-30T14:00:00 (UTC) or 2026-10-30T09:00:00-05:00." | `web/src/params/mod.rs` (`Refusal::required`, `Refusal::instant`) | A missing or bad `from` reads the same with `from` |
+| BUSY-16 | `busy coachee $COACH_ID "$(date -u -v+2d '+%Y-%m-%dT00:00:00')" "$(date -u -v+1d '+%Y-%m-%dT00:00:00')"` | COACHEE | 400, `message` "`to` must be later than both `from` and now, and `from` no more than 90 days from now." | `domain::busy_time::Window::new` | A window wholly in the past, or starting past 90 days, reads the same |
+| BUSY-17 | `busy coachee $COACH_ID "" "" nope` | COACHEE | 400, `message` "`except_session_id` must be a UUID." | `web/src/params/user/busy_time.rs` (`IndexParams::compile`) | |
+| BUSY-18 | As COACH create two sessions in R1 (SES-09), S6 at T and S7 at T plus 60 minutes, each 60 minutes, T tomorrow; `busy coachee $COACH_ID` | COACHEE | 200; one block from T to T plus 120 minutes | `domain::busy_time::blocks` | Overlapping sessions merge too; a gap keeps them apart. Delete S6 and S7 afterwards |
+| BUSY-19 | With S1 at T and 60 minutes long: `busy coachee $COACH_ID <T plus 30 minutes> <T plus 1 day>`; then `busy coachee $COACH_ID <T minus 1 day> <T plus 30 minutes>` | COACHEE | 200 each; the first block runs from T plus 30 minutes to T plus 60; the last block runs from T to T plus 30 | `domain::busy_time::Window::trim` | A session ending as the window starts is left out |
+| BUSY-20 | `busy coachee $COACH_ID "" "" $S1` | COACHEE | 200; no block at S1's time | `domain::busy_time::find` (`shared_session`, `entity_api::coaching_session::is_between_members`) | The session being moved does not block its own new time |
+| BUSY-21 | `busy coachee $COACH_ID "" "" $S2`; `busy other_coach $COACHEE_ID "" "" $S1` | COACHEE; OTHER_COACH | 200 each, the same blocks as without `except_session_id` | `domain::busy_time::find` (`shared_session`) | S2 is not a session of R1; S1 is not a session of R2 |
+| BUSY-22 | `busy coachee $COACH_ID "" "" $(uuidgen)` | COACHEE | 200; the same blocks as BUSY-01 | `domain::busy_time::find` (`shared_session`) | An unknown id is ignored, not an error |
+
+### 4.19 New-session requests (`REQ`)
+
+The coachee of a coaching relationship asks the coach for a new session at a start; the coach
+accepts, which schedules it, or declines. A relationship holds at most one pending request.
+Whoever may schedule creates the session directly instead, so the coach and both colleagues are
+refused the ask. The ask route issues an ask permit from the body's `coaching_relationship_id`
+(`web/src/extractors/coaching_relationship_access.rs`, `authorize_permit`); accept and decline
+need the scheduling permit (`web/src/extractors/coaching_session_request_access.rs`,
+`CoachingSessionRequestSchedulingAccess`); withdraw and seen take participant access
+(`CoachingSessionRequestAccess`) and the domain admits only the requester. `requested_start`
+is naive UTC like a session's `date`, and is stored on the minute.
+
+Each request is `{id, coaching_relationship_id, organization_id, requester_id, requested_start,
+duration_minutes, note, answer_note, status, coaching_session_id, created_at}`.
+`duration_minutes` is the coach's default session length when asked. `note` is the
+requester's, `answer_note` the coach's when declining (null on every other status); each is at
+most 500 characters and a blank one is stored as null. `coaching_session_id` names the session
+that settled the request: on `accepted` the one at the requested start, on `lapsed` the one
+the coach scheduled at another time; null otherwise. The ask body is `{coaching_relationship_id,
+requested_start, note, replaces_request_id}`, the last two optional; decline takes an optional
+body `{note}`.
+
+`GET /users/{id}/coaching_session_requests` (optional `organization_id`) shows, oldest first,
+the pending requests whose requested start is still ahead in the caller's relationships, to
+both participants, and the caller's own requests that were `accepted`, `declined` or `lapsed`
+because the coach scheduled another time, until they mark them seen. Without
+`organization_id`, organizations the caller has left are left out.
+
+`POST /coaching_sessions` and `POST /coaching_session_series` take an optional
+`coaching_session_request_id`: the new session (a series: its first) settles that request, `accepted`
+when it starts at the requested minute and `lapsed` otherwise.
+
+Every change except seen sends `coaching_sessions_changed` for R1 to the participants still in
+O1: ask, withdraw and decline with empty `coaching_session_ids` and
+`coaching_session_series_ids`; accept and a create naming a request with the new session, as
+any create does.
+
+Read the stored requests of a relationship:
+
+```sql
+SELECT id, status, requested_start, duration_minutes, note, answer_note,
+       coaching_session_id, answered_by_user_id, requester_seen_at
+FROM refactor_platform.coaching_session_requests
+WHERE coaching_relationship_id = '<relationship id>' ORDER BY created_at;
+```
+
+```sh
+START=$(date -u -v+5d '+%Y-%m-%dT15:00:00')   # GNU date: date -u -d '+5 days' ...
+call coachee POST "/coaching_session_requests" \
+  "{\"coaching_relationship_id\": \"$R1\", \"requested_start\": \"$START\", \"note\": \"kumquat: a session Friday?\"}"
+# Then export the new request's id as NR1, and later ones as NR2, ...
+call coach POST "/coaching_session_requests/$NR1/accept"
+call coachee GET "/users/$COACHEE_ID/coaching_session_requests"
+```
+
+Email rows need a mock Resend (`RESEND_BASE_URL`) unless every inbox is yours. Each row starts
+from R1 with no pending request: withdraw a leftover one first. Accept and create rows add a
+session or series to R1: delete it afterwards (SES-21, SER-12).
+
+| ID | Action | Caller | Expected | Enforced at | Notes |
+|---|---|---|---|---|---|
+| REQ-01 | PUT /users/COACH_ID `{default_coaching_session_duration_minutes: 45}`; then POST /coaching_session_requests `{coaching_relationship_id: R1, requested_start: START plus 30 seconds, note}` | COACH, then COACHEE | 200; then 200 (201), `data` has exactly the eleven fields above: `status` `pending`, `requester_id` COACHEE_ID, `organization_id` O1, `requested_start` START (seconds `00`), `duration_minutes` 45, `answer_note` and `coaching_session_id` null | `authorize_permit` (`AskPermit`); `domain::coaching_session_request::ask` | Set the length back to 60 afterwards |
+| REQ-02 | REQ-01's ask | COACH, MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 403 each; psql: no row | `authorize_permit` (`AskPermit::verify`) | The coach schedules with POST /coaching_sessions |
+| REQ-03 | REQ-01's ask with R1 made a colleague relationship (KIND-29) | COACH, COACHEE | 403 each | `AskPermit::verify` | Both colleagues may schedule. Switch R1 back afterwards |
+| REQ-04 | REQ-01's ask with `coaching_relationship_id` an unknown id | COACHEE | 404 | `authorize_permit` (`find_relationship`) | |
+| REQ-05 | REQ-01's ask, then the same with START one day later | COACHEE | 200 (201) each, two ids; psql: the first `withdrawn`, the second `pending`; the read (REQ-20) shows only the second | `domain::coaching_session_request::ask` | Asking again replaces the pending request |
+| REQ-06 | REQ-01's ask with START in the past | COACHEE | 422, `details.reason` `requested_start_in_past`; psql: no row | `domain::coaching_session_request::ask` (`requested_time::ensure_not_in_past`) | |
+| REQ-07 | PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then REQ-01's ask | COACH, then COACHEE | 200; then 409, `details.reason` `inside_notice_period`, `details.notice_hours` 720; psql: no row | `domain::coaching_session_request::ask` (`requested_time::ensure_outside_notice`) | Set the notice back to 24 afterwards; 0 allows asking until the start |
+| REQ-08 | Remove COACH from O1 (ORG-04), then REQ-01's ask | ADMIN, then COACHEE | 409, `details.reason` `participant_not_a_member`, `details.user_id` COACH_ID; psql: no row | `domain::coaching_session_request::ask` (`domain::request::lock_ask`) | Re-add COACH afterwards |
+| REQ-09 | REQ-01's ask with a 501-character `note`; then with `note` `"   "` | COACHEE | 422 `error` `validation_error` with no `details`, psql: a pending request asked before stays `pending`; then 200 (201), `note` null | `entity_api::coaching_session_request::create` (`checked_note`) | |
+| REQ-10 | After REQ-01 (NR1): REQ-01's ask with `replaces_request_id` NR1; then again naming NR1, now ended; then naming an unknown id; then naming a request of R2 | COACHEE | 200 (201), psql: NR1 `withdrawn`; 409 `details.reason` `session_request_not_pending`, `details.status` `withdrawn`; 422 `details.reason` `invalid_session_request`; 422 the same | `domain::coaching_session_request::ask` (`ensure_replaces`) | A refused ask replaces nothing. The R2 request needs R2's coachee to ask first |
+| REQ-11 | POST /coaching_session_requests/NR1/withdraw after REQ-01; then again | COACH; COACHEE; COACHEE | 403; 200 `status` `withdrawn`; 409 `details.reason` `session_request_not_pending`, `details.status` `withdrawn` | `CoachingSessionRequestAccess`; `domain::coaching_session_request::withdraw` | |
+| REQ-12 | After REQ-01: PUT /users/COACH_ID `{reschedule_notice_hours: 720}`, then POST .../NR1/withdraw | COACH, then COACHEE | 200; 200 `status` `withdrawn` | `domain::coaching_session_request::withdraw` | Withdrawing is allowed inside the notice period. Set the notice back to 24 afterwards |
+| REQ-13 | POST /coaching_session_requests/NR1/accept after REQ-01; then GET /coaching_sessions/{its `coaching_session_id`} | COACHEE; COACH; COACH | 403; 200 `status` `accepted`, `coaching_session_id` the new session; the session's `date` START and `duration_minutes` the request's; COACH and COACHEE each get the session-scheduled email with its invite (MAIL-01) | `CoachingSessionRequestSchedulingAccess`; `domain::coaching_session_request::accept` | Scheduled through the ordinary session create, as COACH's own (SCHED rows) |
+| REQ-14 | POST .../NR1/accept after REQ-11 withdrew it; the same after REQ-16 declined it | COACH | 409 each, `details.reason` `session_request_not_pending`, `details.status` `withdrawn`; `declined`; no session created | `domain::coaching_session_request::accept` (`find_in`, then under the lock) | Refused before the notes document or meeting link is made |
+| REQ-15 | After REQ-01: psql `UPDATE coaching_session_requests SET requested_start = now() - interval '1 hour' WHERE id = NR1`, then accept; separately, after REQ-01 remove COACHEE from O1 (ORG-04), then accept | COACH; ADMIN, then COACH | 409 `details.reason` `requested_time_passed`; 409 `participant_not_a_member`; psql: the request still `pending`, no session created | `domain::coaching_session_request::accept`; `domain::coaching_session::with_permit::create` | Re-add COACHEE afterwards |
+| REQ-16 | POST .../NR1/decline after REQ-01, with no body; after a new REQ-01, with `{note: "kumquat: not that week"}`; then again | COACHEE; COACH; COACH; COACH | 403, psql: still `pending`; 200 `status` `declined`, `answer_note` null; 200 `declined`, `answer_note` the note; 409 `details.reason` `session_request_not_pending`, `details.status` `declined`. No email either time | `CoachingSessionRequestSchedulingAccess`; `domain::coaching_session_request::decline` | A decline email comes in a later change |
+| REQ-17 | POST .../NR1/seen after REQ-16; then again | COACH; COACHEE; COACHEE | 403; 204; 204, psql `requester_seen_at` unchanged by the second | `CoachingSessionRequestAccess`; `domain::coaching_session_request::mark_seen` | On a pending request it is 204 and changes nothing |
+| REQ-18 | POST /coaching_session_requests/{unknown id}/{withdraw, accept, decline, seen}; then each on NR1 after REQ-01 | COACHEE; MEMBER, OTHER_COACH, ADMIN, SUPER, OUTSIDER | 404 each; 403 each, NR1 unchanged | `CoachingSessionRequestAccess`, `CoachingSessionRequestSchedulingAccess` | |
+| REQ-19 | Every route above, signed out | none | 401 each | `web/src/middleware/auth.rs` | |
+| REQ-20 | GET /users/{self}/coaching_session_requests after REQ-01; GET /users/COACHEE_ID/coaching_session_requests | COACH, COACHEE; COACH | NR1 for both; 403 | `UserSelfAccess`; `entity_api::coaching_session_request::find_shown_to` | [rows] |
+| REQ-21 | The REQ-20 read after REQ-16, after REQ-17, and after REQ-13 then POST .../NR1/seen | COACH, COACHEE | COACH: none throughout; COACHEE: NR1 `declined`, then none; NR1 `accepted`, then none | `entity_api::coaching_session_request::find_shown_to` (`unseen_endings_of`) | [rows] A withdrawn request never shows |
+| REQ-22 | The REQ-20 read with `?organization_id=O1` and `?organization_id=O2` after REQ-01 | COACHEE | NR1, its `organization_id` O1; none | `entity_api::coaching_session_request::find_shown_to` | [rows] |
+| REQ-23 | After REQ-01: remove COACH from O1 (ORG-04), then the REQ-20 read | ADMIN, then COACH | none; COACHEE still reads NR1 | `entity_api::coaching_session_request::find_shown_to` (`accessible_to`) | [rows] Re-add COACH afterwards |
+| REQ-24 | After REQ-01: psql `UPDATE coaching_session_requests SET requested_start = now() - interval '1 hour' WHERE id = NR1`, then the REQ-20 read | COACH, COACHEE | none for both | `entity_api::coaching_session_request::find_shown_to` (`answerable`) | [rows] |
+| REQ-25 | After REQ-01: POST /coaching_sessions `{coaching_relationship_id: R1, date: START, coaching_session_request_id: NR1}`; separately, after a new REQ-01, the same with `date` START plus one hour | COACH | 200 (201) each; psql: the first request `accepted`, the second `lapsed`, each with `coaching_session_id` the new session and `answered_by_user_id` COACH_ID | `domain::coaching_session::with_permit::create` (`Settle::Schedule`); `domain::coaching_session_request::settle` | COACHEE's read shows each until seen (REQ-21). A request whose start passed still settles |
+| REQ-26 | POST /coaching_sessions naming `coaching_session_request_id` an unknown id, a request of R2, and NR1 after REQ-16 declined it | COACH | 422 `details.reason` `invalid_session_request` twice; 409 `session_request_not_pending`, `details.status` `declined`; no session created, no notes document made | `domain::coaching_session_request::{ensure_settleable, lock_settled}` | |
+| REQ-27 | After REQ-01: POST /coaching_session_series `{coaching_relationship_id: R1, start_at: START, recurrence: {frequency: weekly, interval: 1, count: 2}, duration_minutes: 60, coaching_session_request_id: NR1}`; separately, after a new REQ-01, with `start_at` START plus one day | COACH | 200 (201) each; psql: the first request `accepted`, the second `lapsed`, each with `coaching_session_id` the series' first session | `domain::coaching_session_series::with_permit::create_with_sessions` (`Settle::Schedule`); `domain::coaching_session_request::settle` | |
+| REQ-28 | REQ-27's create naming an unknown id, a request of R2, and NR1 after REQ-16 declined it | COACH | 422 `details.reason` `invalid_session_request` twice; 409 `session_request_not_pending`, `details.status` `declined`; no series or session created | `domain::coaching_session_request::{ensure_settleable, lock_settled}` | |
+| REQ-29 | After REQ-01, KIND-29 switches R1 to colleague; then the REQ-20 read | ADMIN; COACH, COACHEE | psql: NR1 `lapsed` with `requester_seen_at` set; COACH and COACHEE get `coaching_sessions_changed` for R1 on their event streams; none for both | `domain::coaching_relationship::kind_switch`; `entity_api::coaching_session_request::lapse_pending_for_relationship` | Lapsed silently: COACHEE is never shown it. Requests in other relationships stay pending. Switch R1 back afterwards |
+| REQ-30 | With COACH's, COACHEE's and MEMBER's `/sse` streams open: REQ-01, REQ-11, REQ-16, REQ-17, REQ-13, REQ-25 | COACHEE and COACH as in each row | COACH and COACHEE each get one `coaching_sessions_changed` for R1 per row: empty `coaching_session_ids` and `coaching_session_series_ids` for the ask, withdraw and decline; the new session for accept and the create; nothing for seen. MEMBER gets nothing. With COACH removed from O1 before a withdraw, only COACHEE is told | `domain::coaching_session_request` (`publish_changed`); `domain::coaching_session::publish_sessions_changed` | [rows] recipients are the participants still in O1 |
 
 ## 5. Background jobs and emails
 
@@ -1430,3 +1578,55 @@ a frozen `domain` test, or by hand with the reason.
 | MOVE-23 | `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_lapses_its_relationships_pending_move_requests_only`, `domain/src/coaching_session_move_request_sqlite_tests.rs::moving_a_started_session_lapses_its_request_without_telling_the_requester` |
 | MOVE-24 | `domain/src/coaching_session_move_request_sqlite_tests.rs::starts_are_stored_on_the_minute_so_a_direct_move_to_the_asked_minute_accepts_it` |
 | MOVE-25 | by hand: the migration's `date_trunc` is Postgres-only SQL |
+| BUSY-01 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_coachee_reads_their_coachs_busy_times_as_start_and_end_only`, `domain/src/busy_time_sqlite_tests.rs::a_coachee_may_view_their_coach`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_a_relationship_is_admitted` |
+| BUSY-02 | `domain/src/busy_time_sqlite_tests.rs::a_coach_may_view_their_coachee` |
+| BUSY-03 | `domain/src/busy_time_sqlite_tests.rs::a_colleague_may_view_a_colleague` |
+| BUSY-04 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
+| BUSY-05 | `domain/src/busy_time_sqlite_tests.rs::no_one_views_themselves` |
+| BUSY-06 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_caller_sharing_no_relationship_is_forbidden`, `domain/src/busy_time_sqlite_tests.rs::a_stranger_may_not_view`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_no_relationship_is_forbidden` |
+| BUSY-07 | by hand: an unknown id takes the stranger's query (BUSY-06), and no test names one |
+| BUSY-08 | `domain/src/busy_time_sqlite_tests.rs::no_one_views_a_person_removed_from_the_organization`; by hand for REMOVED reading COACH: the tests remove only the person read |
+| BUSY-09 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_signed_out_request_is_refused` |
+| BUSY-10 | by hand: no test removes the other participant of one of the user's relationships |
+| BUSY-11 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
+| BUSY-12 | `domain/src/busy_time.rs::tests::a_past_from_becomes_now`, `domain/src/busy_time.rs::tests::a_from_clamped_to_now_drops_its_sub_seconds` |
+| BUSY-13 | `domain/src/busy_time.rs::tests::a_to_past_the_horizon_becomes_the_horizon` |
+| BUSY-14 | `domain/src/busy_time.rs::tests::a_window_a_minute_longer_than_the_longest_span_is_refused`, `domain/src/busy_time.rs::tests::a_window_of_exactly_the_longest_span_is_accepted`, `web/src/params/user/busy_time.rs::tests::a_window_longer_than_the_longest_span_is_refused` |
+| BUSY-15 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_bad_window_is_the_structured_400`, `web/src/params/user/busy_time.rs::tests::a_missing_from_is_named`, `web/src/params/user/busy_time.rs::tests::an_unparseable_to_is_named` |
+| BUSY-16 | `domain/src/busy_time.rs::tests::a_to_not_after_the_clamped_from_is_refused`, `web/src/params/user/busy_time.rs::tests::an_empty_window_is_refused` |
+| BUSY-17 | `web/src/params/user/busy_time.rs::tests::an_except_session_id_that_is_no_uuid_is_named` |
+| BUSY-18 | `domain/src/busy_time.rs::tests::touching_sessions_merge`, `domain/src/busy_time.rs::tests::overlapping_sessions_merge`, `domain/src/busy_time.rs::tests::sessions_with_a_gap_stay_apart`, `domain/src/busy_time.rs::tests::blocks_are_sorted_though_sessions_are_not` |
+| BUSY-19 | `domain/src/busy_time.rs::tests::a_session_that_started_before_the_window_is_trimmed_to_its_start`, `domain/src/busy_time.rs::tests::a_session_running_past_the_window_is_trimmed_to_its_end`, `domain/src/busy_time.rs::tests::a_session_ending_as_the_window_starts_is_left_out`, `domain/src/busy_time_sqlite_tests.rs::a_session_that_started_before_the_window_shows_trimmed_to_it`, `domain/src/busy_time_sqlite_tests.rs::the_longest_session_shows_its_last_minute_in_the_window` |
+| BUSY-20 | `domain/src/busy_time_sqlite_tests.rs::a_session_the_two_share_can_be_left_out`, `domain/src/busy_time.rs::tests::the_excluded_session_is_dropped_but_one_overlapping_it_stays`, `web/src/params/user/busy_time.rs::tests::a_full_query_compiles_into_the_window_and_session` |
+| BUSY-21 | `domain/src/busy_time_sqlite_tests.rs::a_session_with_someone_else_is_not_left_out` |
+| BUSY-22 | `domain/src/busy_time_sqlite_tests.rs::an_unknown_session_changes_nothing` |
+| REQ-01 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::the_coachee_asks_for_a_session`, `domain/src/coaching_session_request_sqlite_tests.rs::the_coachee_asks_for_a_session_as_long_as_the_coachs_default_on_the_minute` |
+| REQ-02 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::only_a_participant_who_cannot_schedule_may_ask` |
+| REQ-03 | `domain/src/coaching_session_request_sqlite_tests.rs::whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overtook_is_refused` |
+| REQ-04 | by hand: the ask's relationship lookup is the one every permit route shares |
+| REQ-05 | `domain/src/coaching_session_request_sqlite_tests.rs::asking_again_replaces_the_pending_request` |
+| REQ-06 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason`, `domain/src/coaching_session_request_sqlite_tests.rs::asking_for_a_start_that_passed_is_refused` |
+| REQ-07 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason`, `domain/src/coaching_session_request_sqlite_tests.rs::asking_inside_the_coachs_notice_is_refused_and_just_outside_it_is_not` |
+| REQ-08 | `domain/src/coaching_session_request_sqlite_tests.rs::asking_when_the_coach_left_the_organization_is_refused` |
+| REQ-09 | `domain/src/coaching_session_request_sqlite_tests.rs::a_note_over_500_characters_is_refused_and_a_blank_one_is_stored_as_null` |
+| REQ-10 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason`, `domain/src/coaching_session_request_sqlite_tests.rs::naming_the_pending_request_replaces_it`, `domain/src/coaching_session_request_sqlite_tests.rs::naming_an_ended_request_of_the_relationship_is_refused_with_its_status`, `domain/src/coaching_session_request_sqlite_tests.rs::naming_another_relationships_request_or_none_is_refused_alike` |
+| REQ-11 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::only_the_requester_withdraws`, `domain/src/coaching_session_request_sqlite_tests.rs::only_the_requester_withdraws_and_only_a_pending_request` |
+| REQ-12 | `domain/src/coaching_session_request_sqlite_tests.rs::withdrawing_inside_the_notice_is_allowed` |
+| REQ-13 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::the_coach_accepts_and_the_session_is_scheduled`, `domain/src/coaching_session_request_sqlite_tests.rs::accepting_schedules_the_requested_session_and_accepts_the_request`, `domain/src/coaching_session_request_sqlite_tests.rs::the_coachee_gets_no_permit_to_accept`, `domain/src/coaching_session_request.rs::tests::accepting_locks_the_pair_then_the_request_before_the_insert_and_settles_it_before_the_invites`; by hand for the email's delivery: Resend |
+| REQ-14 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason`, `domain/src/coaching_session_request_sqlite_tests.rs::accepting_an_ended_request_is_refused_with_its_status_and_creates_nothing`, `domain/src/coaching_session_request.rs::tests::accepting_an_ended_request_stops_before_any_outside_work` |
+| REQ-15 | `domain/src/coaching_session_request_sqlite_tests.rs::accepting_after_the_requested_start_passed_is_refused_and_creates_nothing`, `domain/src/coaching_session_request_sqlite_tests.rs::accepting_when_the_coachee_left_is_refused_as_creating_is_and_keeps_the_request` |
+| REQ-16 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::the_coach_declines_with_or_without_a_note`, `domain/src/coaching_session_request_sqlite_tests.rs::the_coach_declines_with_a_note_and_only_a_pending_request`; by hand for no email |
+| REQ-17 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::only_the_requester_marks_an_answer_seen`, `domain/src/coaching_session_request_sqlite_tests.rs::the_requester_alone_marks_an_ending_seen_once`, `domain/src/coaching_session_request_sqlite_tests.rs::mark_seen_stamps_a_told_ending_once` |
+| REQ-18 | `web/src/extractors/coaching_session_request_access_tests.rs::an_unknown_request_is_not_found`, `web/src/extractors/coaching_session_request_access_tests.rs::a_caller_outside_the_relationship_is_forbidden`, `web/src/extractors/coaching_session_request_access_tests.rs::the_coachee_may_not_answer_a_request`, `domain/src/coaching_session_request_sqlite_tests.rs::a_request_of_another_relationship_is_not_found` |
+| REQ-19 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_session_requests` |
+| REQ-20 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_participant_reads_the_pending_request_and_no_one_elses_list`, `domain/src/coaching_session_request_sqlite_tests.rs::a_pending_request_ahead_is_shown_to_both_sides_until_its_start_passes` |
+| REQ-21 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::only_the_requester_marks_an_answer_seen`, `domain/src/coaching_session_request_sqlite_tests.rs::a_requester_is_shown_their_own_unseen_endings_only` |
+| REQ-22 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_participant_reads_the_pending_request_and_no_one_elses_list`, `domain/src/coaching_session_request_sqlite_tests.rs::the_organization_filter_narrows_and_each_row_carries_its_relationships_organization`, `domain/src/coaching_session_request_sqlite_tests.rs::requests_are_shown_oldest_first` |
+| REQ-23 | `domain/src/coaching_session_request_sqlite_tests.rs::a_relationship_in_an_organization_the_caller_left_is_not_shown` |
+| REQ-24 | `domain/src/coaching_session_request_sqlite_tests.rs::a_pending_request_ahead_is_shown_to_both_sides_until_its_start_passes` |
+| REQ-25 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::a_session_create_settles_the_request_it_names`, `domain/src/coaching_session_request_sqlite_tests.rs::a_session_naming_the_request_accepts_it_at_its_minute_and_lapses_it_at_another`, `domain/src/coaching_session_request_sqlite_tests.rs::a_session_naming_a_request_whose_start_passed_still_settles_it` |
+| REQ-26 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::a_session_create_settles_the_request_it_names`, `domain/src/coaching_session_request_sqlite_tests.rs::a_session_naming_another_relationships_request_none_or_an_ended_one_is_not_created`, `domain/src/coaching_session_request_sqlite_tests.rs::a_request_one_create_settled_refuses_the_next_and_nothing_more_is_written` |
+| REQ-27 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::a_series_create_settles_the_request_it_names`, `domain/src/coaching_session_request_sqlite_tests.rs::a_series_settles_the_request_by_its_first_session` |
+| REQ-28 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::a_series_create_settles_the_request_it_names`, `domain/src/coaching_session_request_sqlite_tests.rs::a_series_naming_another_relationships_request_is_not_created`; by hand for an ended request |
+| REQ-29 | `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_silently_lapses_its_relationships_session_request_and_tells_the_members`, `domain/src/coaching_session_request_sqlite_tests.rs::a_kind_switch_silently_lapses_only_its_relationships_pending_request` |
+| REQ-30 | `domain/src/coaching_session_request.rs::tests::ask_locks_the_pair_before_the_request_and_tells_the_current_members`, `domain/src/coaching_session_request.rs::tests::decline_locks_the_pair_before_the_request_and_tells_the_members`, `domain/src/coaching_session_request.rs::tests::mark_seen_tells_nobody`, `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_silently_lapses_its_relationships_session_request_and_tells_the_members`; by hand for withdraw, accept and the create |

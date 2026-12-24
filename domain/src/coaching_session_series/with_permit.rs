@@ -12,19 +12,22 @@ use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
 use crate::coaching_session::publish_sessions_changed;
+use crate::coaching_session_request::Settle;
 use crate::coaching_sessions;
 use crate::error::Error;
 use crate::events::EventPublisher;
 use crate::Id;
 
 /// Creates a recurring series and all its sessions in `permit`'s relationship, and emails both
-/// participants the series invite.
+/// participants the series invite. With `settle`, its first session settles that session
+/// request; the one event naming the series also tells pages the request changed.
 pub async fn create_with_sessions(
     db: &DatabaseConnection,
     config: &Config,
     event_publisher: &EventPublisher,
     permit: &SchedulingPermit,
     timing: Timing,
+    settle: Option<Settle>,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
     let (series, sessions) = super::create_with_sessions(
         db,
@@ -32,6 +35,7 @@ pub async fn create_with_sessions(
         permit.relationship().id,
         permit.user_id(),
         timing,
+        settle,
     )
     .await?;
     publish_sessions_changed(

@@ -81,6 +81,7 @@ fn base_create_params() -> CreateParams {
         meeting_url: None,
         provider: None,
         title: None,
+        coaching_session_request_id: None,
     }
 }
 

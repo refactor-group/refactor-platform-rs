@@ -16,7 +16,7 @@ use crate::{
     AppState,
 };
 use domain::{
-    coaching_relationships::{self, MovePermit, SchedulingPermit},
+    coaching_relationships::{self, AskPermit, SchedulingPermit},
     coaching_sessions, users,
 };
 use log::*;
@@ -51,9 +51,9 @@ pub(crate) struct CoachingSessionSchedulingAccess(
 );
 
 /// For routes where a participant who can't schedule asks to move a session: loads the session
-/// named in the path and issues the caller a move permit for its relationship. 404 when the
+/// named in the path and issues the caller an ask permit for its relationship. 404 when the
 /// session doesn't exist, 403 when the caller may not ask, including one who may schedule.
-pub(crate) struct CoachingSessionMoveAccess(pub coaching_sessions::Model, pub MovePermit);
+pub(crate) struct CoachingSessionMoveAccess(pub coaching_sessions::Model, pub AskPermit);
 
 #[derive(Deserialize)]
 struct SessionQueryParams {
@@ -116,7 +116,7 @@ where
         let (session, permit) = permitted(
             parts,
             &AppState::from_ref(state),
-            MovePermit::verify,
+            AskPermit::verify,
             "not permitted to ask to move",
         )
         .await?;

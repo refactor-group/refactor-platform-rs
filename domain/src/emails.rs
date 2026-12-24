@@ -1393,12 +1393,9 @@ fn require_all(reach: &[Id], envelopes: Vec<Envelope>, kind: &str) -> Result<Vec
         .collect();
     match missing.is_empty() {
         true => Ok(envelopes),
-        false => Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(format!(
-                "the {kind} emails to {missing:?} did not render"
-            ))),
-        }),
+        false => Err(Error::internal(format!(
+            "the {kind} emails to {missing:?} did not render"
+        ))),
     }
 }
 
@@ -2821,12 +2818,9 @@ fn build_series_snapshot_ics(
     let rule: SeriesRule = serde_json::from_value(series.rule.clone())?;
     let anchor_tz = rule.zone();
     let slots = rule.slots()?;
-    let start = *slots.first().ok_or_else(|| Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-            "Cannot build series snapshot: rule produced no slots".to_string(),
-        )),
-    })?;
+    let start = *slots
+        .first()
+        .ok_or_else(|| Error::internal("Cannot build series snapshot: rule produced no slots"))?;
 
     let slotted: Vec<(NaiveDateTime, Option<&coaching_sessions::Model>)> = slots
         .iter()

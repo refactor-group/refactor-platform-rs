@@ -13,10 +13,10 @@ use axum::{
 
 use crate::controller::{
     action_controller, agreement_controller, coaching_session, coaching_session_controller,
-    coaching_session_series_controller, goal_controller, jwt_controller, magic_link_controller,
-    oauth_controller, organization, organization_controller, password_reset_controller,
-    search_controller, tiptap_metrics_controller, user, user_controller, user_session_controller,
-    webhook_controller,
+    coaching_session_request_controller, coaching_session_series_controller, goal_controller,
+    jwt_controller, magic_link_controller, oauth_controller, organization, organization_controller,
+    password_reset_controller, search_controller, tiptap_metrics_controller, user, user_controller,
+    user_session_controller, webhook_controller,
 };
 use crate::sse;
 
@@ -72,6 +72,11 @@ use utoipa_rapidoc::RapiDoc;
             coaching_session::move_request_controller::accept,
             coaching_session::move_request_controller::decline,
             coaching_session::move_request_controller::seen,
+            coaching_session_request_controller::create,
+            coaching_session_request_controller::withdraw,
+            coaching_session_request_controller::accept,
+            coaching_session_request_controller::decline,
+            coaching_session_request_controller::seen,
             coaching_session::image_controller::create,
             coaching_session::image_controller::read,
             coaching_session::image_controller::delete,
@@ -150,10 +155,12 @@ use utoipa_rapidoc::RapiDoc;
             user::notification_settings_controller::update,
             user::organization_controller::index,
             user::action_controller::index,
+            user::busy_time_controller::index,
             user::coaching_relationships_controller::index,
             user::coaching_session_controller::index,
             user::coaching_session_controller::counts,
             user::coaching_session_controller::nearest,
+            user::coaching_session_request_controller::index,
             user::goal_controller::index,
             search_controller::index,
             jwt_controller::generate_collab_token,
@@ -168,6 +175,8 @@ use utoipa_rapidoc::RapiDoc;
                 crate::controller::coaching_session_controller::SessionWithOrganization,
                 crate::params::coaching_session::move_request::AskParams,
                 crate::params::coaching_session::move_request::DeclineParams,
+                crate::params::coaching_session_request::AskParams,
+                crate::params::coaching_session_request::DeclineParams,
                 crate::controller::coaching_session_series_controller::SeriesWithSessions,
                 crate::controller::coaching_session::topic_controller::CreateParams,
                 crate::controller::coaching_session::topic_controller::UpdateParams,
@@ -204,6 +213,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::action::ActionWithAssignees,
                 domain::action::ActionForViewer,
                 domain::action_review::MarkReviewed,
+                domain::busy_time::Block,
+                domain::busy_time::Report,
                 domain::actions::Model,
                 domain::agreements::Model,
                 domain::coaching_relationship::Capabilities,
@@ -220,7 +231,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::coaching_session::SessionWithDisplayTitle,
                 domain::coaching_session_images::Model,
                 domain::coaching_session_move_requests::Model,
-                domain::coaching_session_move_requests::Status,
+                domain::coaching_session_request::View,
+                domain::requests::Status,
                 domain::coaching_session_topics::Model,
                 domain::coaching_session_view::MarkViewed,
                 domain::coaching_sessions::Model,
@@ -331,6 +343,7 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(coaching_session_meeting_recording_routes(app_state.clone()))
         .merge(coaching_session_image_routes(app_state.clone()))
         .merge(coaching_session_move_request_routes(app_state.clone()))
+        .merge(coaching_session_request_routes(app_state.clone()))
         .merge(coaching_session_topic_routes(app_state.clone()))
         .merge(coaching_session_transcript_suggestion_routes(
             app_state.clone(),
@@ -346,6 +359,8 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(user_organizations_routes(app_state.clone()))
         .merge(user_actions_routes(app_state.clone()))
         .merge(user_coaching_sessions_routes(app_state.clone()))
+        .merge(user_coaching_session_requests_routes(app_state.clone()))
+        .merge(user_busy_times_routes(app_state.clone()))
         .merge(user_goals_routes(app_state.clone()))
         .merge(user_coaching_relationships_routes(app_state.clone()))
         .merge(magic_link_routes(app_state.clone()))
@@ -790,6 +805,26 @@ fn user_coaching_sessions_routes(app_state: AppState) -> Router {
         .with_state(app_state)
 }
 
+fn user_coaching_session_requests_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/users/{user_id}/coaching_session_requests",
+            get(user::coaching_session_request_controller::index),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn user_busy_times_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/users/{user_id}/busy_times",
+            get(user::busy_time_controller::index),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
 fn user_goals_routes(app_state: AppState) -> Router {
     Router::new()
         .route("/users/{user_id}/goals", get(user::goal_controller::index))
@@ -870,6 +905,32 @@ fn coaching_session_move_request_routes(app_state: AppState) -> Router {
         .route(
             "/coaching_sessions/{coaching_session_id}/move_requests/{move_request_id}/seen",
             post(coaching_session::move_request_controller::seen),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn coaching_session_request_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/coaching_session_requests",
+            post(coaching_session_request_controller::create),
+        )
+        .route(
+            "/coaching_session_requests/{id}/withdraw",
+            post(coaching_session_request_controller::withdraw),
+        )
+        .route(
+            "/coaching_session_requests/{id}/accept",
+            post(coaching_session_request_controller::accept),
+        )
+        .route(
+            "/coaching_session_requests/{id}/decline",
+            post(coaching_session_request_controller::decline),
+        )
+        .route(
+            "/coaching_session_requests/{id}/seen",
+            post(coaching_session_request_controller::seen),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)

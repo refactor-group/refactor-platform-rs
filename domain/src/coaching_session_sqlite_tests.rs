@@ -1,6 +1,6 @@
-//! Which sessions the nearest window, the prior/next lookups and a user's own session
-//! lists select, and who a created session records as its scheduler and link creator,
-//! against a real SQL engine.
+//! Which sessions the nearest window, the prior/next lookups, a user's own session lists and
+//! the start window select, whether a session is between two members, and who a created
+//! session records as its scheduler and link creator, against a real SQL engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,10 +14,14 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 use super::*;
 use crate::coaching_relationship::Membership;
 use crate::coaching_relationships::Visibility;
-use crate::test_utils::sqlite::fixture::{make_colleagues, set_google_meeting_url};
+use crate::test_utils::config::{pointing_at_tiptap, pointing_at_tiptap_and_meet, ENCRYPTION_KEY};
+use crate::test_utils::sqlite::fixture::{
+    self, make_colleagues, member_relationship, set_google_meeting_url,
+};
 use crate::test_utils::sqlite::{
-    coach_of, database, mirror_migration_defaults, organization_of, seed_lapsed_membership,
-    seed_membership, seed_organization, seed_user, within_time_limit, LapsedMembership,
+    coach_of, database, member_of, mirror_migration_defaults, organization_of,
+    seed_lapsed_membership, seed_membership, seed_organization, seed_user, within_time_limit,
+    LapsedMembership,
 };
 
 /// 2026-10-30 14:00 UTC, the window's center in every test.
@@ -598,34 +602,15 @@ async fn documents() -> (ServerGuard, Mock, Config) {
         .with_status(200)
         .create_async()
         .await;
-    let config = Config::from_args([
-        "test",
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", server.url()),
-    ]);
+    let config = pointing_at_tiptap(&server.url());
     (server, mock, config)
 }
 
 /// A new session on `rel` as a create request carries it.
 fn new_session(rel: &Relationship, provider: Option<Provider>) -> coaching_sessions::Model {
-    let now = Utc::now();
     coaching_sessions::Model {
-        id: Id::nil(),
-        coaching_relationship_id: rel.id,
-        coaching_session_series_id: None,
-        ical_sequence: 0,
-        ical_recurrence_id: None,
-        collab_document_name: None,
-        date: days_from_around(1),
-        duration_minutes: 60,
-        title: None,
-        meeting_url: None,
         provider,
-        created_at: now.into(),
-        updated_at: now.into(),
-        hydrated_at: None,
-        scheduled_by_user_id: Id::nil(),
-        meeting_url_created_by_user_id: None,
+        ..coaching_sessions::Model::draft(rel.id, days_from_around(1), 60)
     }
 }
 
@@ -635,12 +620,13 @@ async fn create_as(
     session: coaching_sessions::Model,
     acting_user_id: Id,
 ) -> coaching_sessions::Model {
-    let created = create(
+    let (created, _) = create(
         db,
         config,
         &EventPublisher::new(),
         session,
         acting_user_id,
+        None,
         None,
     )
     .await
@@ -694,11 +680,7 @@ async fn create_deletes_the_document_when_its_create_fails() {
             .expect(1)
             .create_async()
             .await;
-        let config = Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={}", server.url()),
-        ]);
+        let config = pointing_at_tiptap(&server.url());
 
         let result = create(
             &db,
@@ -706,6 +688,7 @@ async fn create_deletes_the_document_when_its_create_fails() {
             &EventPublisher::new(),
             new_session(&rel, None),
             rel.coach_id,
+            None,
             None,
         )
         .await;
@@ -976,9 +959,6 @@ async fn a_colleague_session_takes_the_schedulers_default_duration() {
     .await;
 }
 
-/// 32 bytes hex, the shape `encryption::encrypt` expects.
-const ENCRYPTION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
 /// A Google connection for `user_id` whose unexpiring access token is `token`.
 async fn connect_google(db: &DatabaseConnection, user_id: Id, token: &str) {
     let now = Utc::now();
@@ -1021,16 +1001,7 @@ async fn documents_and_meet(token: &str) -> (ServerGuard, [Mock; 2], Config) {
         ))
         .create_async()
         .await;
-    let config = Config::from_args([
-        "test".to_string(),
-        "--tiptap-auth-key=test-auth-key".to_string(),
-        format!("--tiptap-url={}", server.url()),
-        format!("--google-meet-api-url={}", server.url()),
-        format!("--encryption-key={ENCRYPTION_KEY}"),
-        "--google-client-id=client-id".to_string(),
-        "--google-client-secret=client-secret".to_string(),
-        "--google-redirect-uri=https://app.example.com/oauth/google/callback".to_string(),
-    ]);
+    let config = pointing_at_tiptap_and_meet(&server.url());
     (server, [documents, spaces], config)
 }
 
@@ -1163,4 +1134,173 @@ async fn a_coaching_session_with_no_provider_never_links_with_the_coachees_conne
         assert_eq!(created.meeting_url_created_by_user_id, None);
     })
     .await;
+}
+
+/// The ids of `viewer`'s sessions starting in `window`, in the order read.
+async fn starting_in(
+    db: &DatabaseConnection,
+    viewer: &Visibility,
+    window: std::ops::Range<NaiveDateTime>,
+) -> Result<Vec<Id>, Error> {
+    Ok(
+        coaching_session::find_by_user_starting_in(db, viewer, window)
+            .await?
+            .into_iter()
+            .map(|s| s.id)
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn sessions_starting_in_a_window_span_orgs_seats_and_kinds_earliest_first(
+) -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let (user, coachee, coach, colleague) = (
+            seed_user(&db).await,
+            seed_user(&db).await,
+            seed_user(&db).await,
+            seed_user(&db).await,
+        );
+        let (o1, o2) = (seed_organization(&db).await, seed_organization(&db).await);
+        let coaching = member_relationship(&db, o1, user, coachee).await;
+        let coached = member_relationship(&db, o2, coach, user).await;
+        let colleagues = member_relationship(&db, o1, colleague, user).await;
+        make_colleagues(&db, colleagues).await;
+        let third = seed_session(&db, colleagues, around() + TimeDelta::hours(2)).await;
+        let first = seed_session(&db, coaching, around()).await;
+        let second = seed_session(&db, coached, around() + TimeDelta::hours(1)).await;
+
+        let found = starting_in(
+            &db,
+            &member_of(user, &[o1, o2]),
+            around()..days_from_around(1),
+        )
+        .await?;
+
+        assert_eq!(found, [first, second, third]);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sessions_starting_in_a_window_skip_an_org_the_user_left() -> Result<(), Error> {
+    within_time_limit(async {
+        let db = database().await;
+        let m = seed_lapsed_membership(&db, around()).await;
+
+        let found = starting_in(&db, &m.in_o1(), around()..days_from_around(1)).await?;
+
+        assert_eq!(found, [m.sessions[0]]);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sessions_starting_in_a_window_include_its_start_and_exclude_its_end() -> Result<(), Error>
+{
+    within_time_limit(async {
+        let db = database().await;
+        let (user, coachee, o1) = (
+            seed_user(&db).await,
+            seed_user(&db).await,
+            seed_organization(&db).await,
+        );
+        let relationship = member_relationship(&db, o1, user, coachee).await;
+        seed_session(&db, relationship, around() - TimeDelta::minutes(1)).await;
+        let at_start = seed_session(&db, relationship, around()).await;
+        seed_session(&db, relationship, days_from_around(1)).await;
+
+        let found =
+            starting_in(&db, &member_of(user, &[o1]), around()..days_from_around(1)).await?;
+
+        assert_eq!(found, [at_start]);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+/// COACH coaches COACHEE in O1, both members, with one session; COACH also coaches OTHER
+/// there, with one session.
+struct BetweenMembers {
+    db: DatabaseConnection,
+    coach: Id,
+    coachee: Id,
+    o1: Id,
+    shared: Id,
+    elsewhere: Id,
+}
+
+async fn between_members() -> BetweenMembers {
+    let db = database().await;
+    let (coach, coachee, other, o1) = (
+        seed_user(&db).await,
+        seed_user(&db).await,
+        seed_user(&db).await,
+        seed_organization(&db).await,
+    );
+    let relationship = member_relationship(&db, o1, coach, coachee).await;
+    let shared = seed_session(&db, relationship, around()).await;
+    let elsewhere_relationship = fixture::seed_relationship(&db, o1, coach, other).await;
+    seed_membership(&db, other, o1).await;
+    let elsewhere = seed_session(&db, elsewhere_relationship, around()).await;
+    BetweenMembers {
+        db,
+        coach,
+        coachee,
+        o1,
+        shared,
+        elsewhere,
+    }
+}
+
+#[tokio::test]
+async fn a_session_of_the_pairs_relationship_is_between_them() -> Result<(), Error> {
+    within_time_limit(async {
+        let b = between_members().await;
+        assert!(coaching_session::is_between_members(&b.db, b.shared, b.coachee, b.coach).await?);
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_of_another_relationship_is_not_between_them() -> Result<(), Error> {
+    within_time_limit(async {
+        let b = between_members().await;
+        assert!(
+            !coaching_session::is_between_members(&b.db, b.elsewhere, b.coach, b.coachee).await?
+        );
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_unknown_session_is_not_between_them() -> Result<(), Error> {
+    within_time_limit(async {
+        let b = between_members().await;
+        assert!(
+            !coaching_session::is_between_members(&b.db, Id::new_v4(), b.coach, b.coachee).await?
+        );
+        Ok::<(), Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_colleague_session_is_between_the_colleagues() -> Result<(), Error> {
+    within_time_limit(async {
+        let b = between_members().await;
+        let colleague = seed_user(&b.db).await;
+        let relationship = member_relationship(&b.db, b.o1, colleague, b.coachee).await;
+        make_colleagues(&b.db, relationship).await;
+        let session = seed_session(&b.db, relationship, around()).await;
+
+        assert!(coaching_session::is_between_members(&b.db, session, b.coachee, colleague).await?);
+        Ok::<(), Error>(())
+    })
+    .await
 }

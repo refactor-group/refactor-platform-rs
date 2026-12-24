@@ -1,6 +1,6 @@
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::Json;
 use chrono::{DateTime, FixedOffset};
 use domain::action::{ActionWithAssignees, Edit};
@@ -84,14 +84,11 @@ pub async fn create(
     AuthenticatedUser(user): AuthenticatedUser,
     State(app_state): State<AppState>,
     Json(request): Json<ActionRequest>,
-) -> Result<Response, Error> {
+) -> Result<impl IntoResponse, Error> {
     debug!("POST Create a New Action from: {:?}", request.action);
 
-    let relationship =
-        match authorize_session(&app_state, &user, request.action.coaching_session_id).await {
-            Ok((_, relationship)) => relationship,
-            Err(rejection) => return Ok(rejection.into_response()),
-        };
+    let (_, relationship) =
+        authorize_session(&app_state, &user, request.action.coaching_session_id).await?;
     validate_assignees(&relationship, &request)?;
     CoachingRelationshipApi::ensure_assignees_are_members(
         app_state.db_conn_ref(),
@@ -111,7 +108,7 @@ pub async fn create(
     )
     .await?;
 
-    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), action)).into_response())
+    Ok(Json(ApiResponse::new(StatusCode::CREATED.into(), action)))
 }
 
 /// GET a particular Action specified by its id.

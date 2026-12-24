@@ -19,7 +19,7 @@ use super::{verify_chain, ChainCheck, DatabaseRecorder, NewEvent, Recorder};
 
 use crate::coaching_relationship::InviteeRelationship;
 use crate::coaching_relationship_kind::Kind;
-use crate::error::{DomainErrorKind, Error, InternalErrorKind};
+use crate::error::Error;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_membership, seed_organization, seed_user,
@@ -245,12 +245,7 @@ impl Recorder for FailsAfter {
         if self.attempts.fetch_add(1, Ordering::SeqCst) < self.stored {
             return DatabaseRecorder.record(txn, event).await;
         }
-        Err(Error {
-            source: None,
-            error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(
-                "the audit write fails".to_string(),
-            )),
-        })
+        Err(Error::internal("the audit write fails"))
     }
 }
 
