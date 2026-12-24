@@ -13,6 +13,7 @@ use crate::coaching_session_hydration::{
 };
 use crate::coaching_session_image;
 use crate::coaching_session_move_request::{self, Moved};
+use crate::coaching_session_request::{self, Settle};
 use crate::coaching_sessions::Model;
 use crate::emails::{
     self, Agenda, Calendar, Cancellation, Reminder, ReminderNotice, SessionNotice,
@@ -23,7 +24,7 @@ use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
 use crate::meeting_provider::{MeetingProperties, Provider};
 use crate::oauth_connections;
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 use crate::search::visibility_for;
 use crate::{users, Actor, Id};
 use chrono::{DurationRound, NaiveDateTime, TimeDelta, Utc};
@@ -197,7 +198,7 @@ pub(crate) async fn find_live_or_cancelled_in(
         find_live_or_cancelled(db, id).await,
         |(_, relationship)| relationship.id,
         relationship_id,
-        "The session is not in this coaching relationship.",
+        || Error::validation("The session is not in this coaching relationship."),
     )
     .map(|(found, _)| found)
 }
@@ -328,8 +329,9 @@ impl SessionDate {
     }
 }
 
-/// Creates a standalone session scheduled by `acting_user_id`. Any scheduler or link creator
-/// on `coaching_session_model` is ignored.
+/// Creates a standalone session scheduled by `acting_user_id`, settling `settle`'s session
+/// request with it when given, and returns the session and the request as settled. Any
+/// scheduler or link creator on `coaching_session_model` is ignored.
 pub(crate) async fn create(
     db: &DatabaseConnection,
     config: &Config,
@@ -337,14 +339,18 @@ pub(crate) async fn create(
     mut coaching_session_model: Model,
     acting_user_id: Id,
     requested_duration: Option<Duration>,
-) -> Result<Model, Error> {
+    settle: Option<Settle>,
+) -> Result<(Model, Option<coaching_session_request::Model>), Error> {
     let coaching_relationship =
         coaching_relationship::find_by_id(db, coaching_session_model.coaching_relationship_id)
             .await?;
-    let organization = organization::find_by_id(db, coaching_relationship.organization_id).await?;
-    ensure_not_archived(&organization)?;
+    let organization = ensure_active(db, coaching_relationship.organization_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &coaching_relationship).await?;
     ensure_required_participants_are_members(&coaching_relationship, &member_ids)?;
+    // Before the meeting link and the document, so a request that can't settle usually costs
+    // neither. Unlocked: a racing settle can still pass here and fail at `lock_settled`, which
+    // discards the document but not a provider meeting.
+    coaching_session_request::ensure_settleable(db, settle, coaching_relationship.id).await?;
     let owner_id = coaching_relationship.schedule_owner_id(acting_user_id);
 
     coaching_session_model.date = SessionDate::new(coaching_session_model.date)?.into_inner();
@@ -401,7 +407,16 @@ pub(crate) async fn create(
     // succeed or fail atomically. If the transaction fails, compensate by
     // deleting the Tiptap document we just created.
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let result: Result<(Model, Vec<DomainEvent>), Error> = async {
+    let result: Result<
+        (
+            Model,
+            Option<coaching_session_request::Model>,
+            Vec<DomainEvent>,
+        ),
+        Error,
+    > = async {
+        let request =
+            coaching_session_request::lock_settled(&txn, settle, &coaching_relationship).await?;
         let session = coaching_session::create(
             &txn,
             coaching_session_model,
@@ -419,6 +434,8 @@ pub(crate) async fn create(
             member_ids: &member_ids,
         };
         let hydrated = run_coaching_session_hydration_tasks(&ctx).await?;
+        let settled =
+            coaching_session_request::settle(&txn, request, &session, acting_user_id).await?;
         if let Some(notice) = &notice {
             let agenda = Agenda::carried(&hydrated);
             let scheduled = notice.scheduled_by(&session, acting_user_id);
@@ -428,16 +445,16 @@ pub(crate) async fn create(
         }
 
         txn.commit().await.map_err(entity_api::error::Error::from)?;
-        Ok((session, hydrated.events))
+        Ok((session, settled, hydrated.events))
     }
     .await;
 
     // Publish after commit so subscribers never refetch against goal links
     // that a rolled-back transaction never persisted.
     match result {
-        Ok((session, events)) => {
+        Ok((session, settled, events)) => {
             publish_events(event_publisher, events).await;
-            Ok(session)
+            Ok((session, settled))
         }
         Err(e) => {
             discard_document(&tiptap, &document_name, "a DB error").await;
@@ -1180,12 +1197,7 @@ impl Reschedule {
 
 /// Session `id` moved between loading its reschedule and locking it, so the write is retried.
 fn changed_while_loading(id: Id) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(format!(
-            "session {id} moved while its reschedule loaded"
-        ))),
-    }
+    Error::internal(format!("session {id} moved while its reschedule loaded"))
 }
 
 /// `session`'s relationship and which of its participants are still in its organization.
@@ -1469,10 +1481,14 @@ mod tests {
     use super::*;
     use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
-    use crate::test_utils::config::{composing, composing_with};
+    use crate::test_utils::config::{
+        composing, pointing_at_tiptap, pointing_at_tiptap_and_meet, pointing_at_tiptap_with,
+        COMPOSING, ENCRYPTION_KEY,
+    };
+    use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, recording_publisher, statements, user_with_email, Mailbox,
+        no_pending_move_requests, statements, user_with_email, Mailbox,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -1551,14 +1567,6 @@ mod tests {
             scheduled_by_user_id: Id::nil(),
             meeting_url_created_by_user_id: None,
         }
-    }
-
-    fn test_config(tiptap_url: &str) -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={tiptap_url}"),
-        ])
     }
 
     fn date_update(date: chrono::NaiveDateTime) -> mutate::UpdateMap {
@@ -1806,7 +1814,7 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (publisher, recorded) = recording_publisher();
         create(
             &db,
@@ -1815,6 +1823,7 @@ mod tests {
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -1858,7 +1867,7 @@ mod tests {
             .append_query_results(vec![vec![org.clone()]])
             .into_connection();
 
-        let config = test_config("http://unused.test");
+        let config = pointing_at_tiptap("http://unused.test");
         let (publisher, _recorded) = recording_publisher();
         let result = create(
             &db,
@@ -1867,6 +1876,7 @@ mod tests {
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await;
 
@@ -1942,7 +1952,7 @@ mod tests {
             .append_query_results(vec![vec![moved_topic.clone()]])
             .into_connection();
 
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let (publisher, recorded) = recording_publisher();
         create(
             &db,
@@ -1951,6 +1961,7 @@ mod tests {
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2009,14 +2020,15 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
-        let result = create(
+        let config = pointing_at_tiptap(&server.url());
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2051,11 +2063,12 @@ mod tests {
 
         create(
             &db,
-            &test_config(&server.url()),
+            &pointing_at_tiptap(&server.url()),
             &EventPublisher::new(),
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2075,10 +2088,7 @@ mod tests {
             .with_status(200)
             .create_async()
             .await;
-        let config = composing_with(&[
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={}", server.url()),
-        ]);
+        let config = pointing_at_tiptap_with(&server.url(), &[COMPOSING]);
         let org = test_organization();
         let (coach, coachee) = (
             user_with_email("coach@example.com"),
@@ -2114,6 +2124,7 @@ mod tests {
             session,
             coach.id,
             Some(Duration::default()),
+            None,
         )
         .await
         .expect("the session is created");
@@ -2373,6 +2384,7 @@ mod tests {
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2484,7 +2496,7 @@ mod tests {
 
         ensure_hydrated(
             &db,
-            &test_config(&server.url()),
+            &pointing_at_tiptap(&server.url()),
             &EventPublisher::new(),
             session,
         )
@@ -2520,8 +2532,6 @@ mod tests {
         Ok(())
     }
 
-    /// 32 bytes hex, the shape `encryption::encrypt` expects.
-    const ENCRYPTION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const MEET_LINK: &str = "https://meet.google.com/new-link-abc";
 
     /// `user_id`'s Google connection, its access token `token`, never expiring.
@@ -2562,16 +2572,7 @@ mod tests {
             .expect(spaces)
             .create_async()
             .await;
-        let config = Config::from_args([
-            "test".to_string(),
-            "--tiptap-auth-key=test-auth-key".to_string(),
-            format!("--tiptap-url={}", server.url()),
-            format!("--google-meet-api-url={}", server.url()),
-            format!("--encryption-key={ENCRYPTION_KEY}"),
-            "--google-client-id=client-id".to_string(),
-            "--google-client-secret=client-secret".to_string(),
-            "--google-redirect-uri=https://app.example.com/oauth/google/callback".to_string(),
-        ]);
+        let config = pointing_at_tiptap_and_meet(&server.url());
         (server, meet, config)
     }
 
@@ -2822,14 +2823,15 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
-        let result = create(
+        let config = pointing_at_tiptap(&server.url());
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session,
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2880,14 +2882,15 @@ mod tests {
             .append_query_results(vec![Vec::<coaching_sessions::Model>::new()])
             .into_connection();
 
-        let config = test_config(&server.url());
-        let result = create(
+        let config = pointing_at_tiptap(&server.url());
+        let (result, _) = create(
             &db,
             &config,
             &EventPublisher::new(),
             session.clone(),
             Id::new_v4(),
             Some(Duration::default()),
+            None,
         )
         .await?;
 
@@ -2903,7 +2906,7 @@ mod tests {
     async fn ensure_hydrated_short_circuits_when_refetch_under_lock_finds_row_hydrated(
     ) -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap_mock = server
             .mock("POST", mockito::Matcher::Any)
             .with_status(500)
@@ -2944,7 +2947,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_keeps_tiptap_doc_when_post_create_step_fails() {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let doc_path = mockito::Matcher::Regex(r"^/api/documents/.+".to_string());
         let _create_mock = server
@@ -3000,7 +3003,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_short_circuits_for_already_hydrated_session() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         // Asserts Tiptap is never hit — any HTTP call to mockito server would 404.
         let _tiptap_mock = server
             .mock("POST", mockito::Matcher::Any)
@@ -3074,7 +3077,7 @@ mod tests {
     #[tokio::test]
     async fn delete_unhydrated_session_skips_tiptap_and_succeeds() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let tiptap_mock = server
             .mock("DELETE", mockito::Matcher::Any)
@@ -3129,7 +3132,7 @@ mod tests {
     #[tokio::test]
     async fn delete_bumps_ical_sequence_in_sql_before_deleting() -> Result<(), Error> {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(204)
@@ -3182,7 +3185,7 @@ mod tests {
     async fn delete_reads_the_image_storage_keys_before_deleting_the_session() -> Result<(), Error>
     {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let _tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(204)
@@ -3242,7 +3245,7 @@ mod tests {
     #[tokio::test]
     async fn sd_04_a_refused_delete_never_loads_the_recipients() {
         let server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let (session, bumped) = session_with_document();
         let db = MockDatabase::new(DatabaseBackend::Postgres)
@@ -3267,7 +3270,7 @@ mod tests {
     async fn sd_05_a_failed_document_delete_does_not_fail_a_committed_delete() -> Result<(), Error>
     {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
         let tiptap = server
             .mock("DELETE", mockito::Matcher::Any)
             .with_status(500)
@@ -3326,7 +3329,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_hydrated_reuses_same_doc_name_when_retried_after_failure() {
         let mut server = Server::new_async().await;
-        let config = test_config(&server.url());
+        let config = pointing_at_tiptap(&server.url());
 
         let org = test_organization();
         let relationship = test_coaching_relationship(Id::new_v4(), org.id);

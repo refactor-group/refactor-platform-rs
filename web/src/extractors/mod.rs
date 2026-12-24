@@ -5,6 +5,7 @@ pub(crate) mod coaching_relationship_access;
 pub(crate) mod coaching_session_access;
 pub(crate) mod coaching_session_goal_access;
 pub(crate) mod coaching_session_image_access;
+pub(crate) mod coaching_session_request_access;
 pub(crate) mod coaching_session_series_access;
 pub(crate) mod coaching_session_topic_access;
 pub(crate) mod compare_api_version;
@@ -62,6 +63,13 @@ impl From<(StatusCode, String)> for Rejection {
 impl From<DomainError> for Rejection {
     fn from(err: DomainError) -> Self {
         Self(Box::new(Error::Domain(err).into_response()))
+    }
+}
+
+/// Lets a handler that authorizes an id from its body answer a refusal with `?`.
+impl From<Rejection> for Error {
+    fn from(rejection: Rejection) -> Self {
+        Error::Rejected(rejection)
     }
 }
 

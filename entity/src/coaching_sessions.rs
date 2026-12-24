@@ -88,6 +88,30 @@ pub struct Model {
 }
 
 impl Model {
+    /// A session not yet stored, in relationship `coaching_relationship_id` at `date` for
+    /// `duration_minutes`, with no title, link or provider; creating it fills in the rest.
+    pub fn draft(coaching_relationship_id: Id, date: DateTime, duration_minutes: i16) -> Self {
+        let now = chrono::Utc::now();
+        Self {
+            id: Id::nil(),
+            coaching_relationship_id,
+            coaching_session_series_id: None,
+            ical_sequence: 0,
+            ical_recurrence_id: None,
+            collab_document_name: None,
+            date,
+            duration_minutes,
+            title: None,
+            meeting_url: None,
+            provider: None,
+            created_at: now.into(),
+            updated_at: now.into(),
+            hydrated_at: None,
+            scheduled_by_user_id: Id::nil(),
+            meeting_url_created_by_user_id: None,
+        }
+    }
+
     /// Whether this session has started by `now`, naive UTC like `date`.
     pub fn has_started(&self, now: DateTime) -> bool {
         self.date <= now

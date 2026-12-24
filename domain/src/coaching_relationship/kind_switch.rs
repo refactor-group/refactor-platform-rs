@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{TimeDelta, Utc};
 use entity_api::coaching_session_pending_invite::{self, Target};
 use entity_api::{
-    coaching_relationship, coaching_session, coaching_session_move_request, organization,
+    coaching_relationship, coaching_session, coaching_session_move_request,
+    coaching_session_request,
 };
 use log::error;
 use sea_orm::{DatabaseConnection, TransactionTrait};
@@ -25,7 +26,7 @@ use crate::coaching_relationships::Model;
 use crate::coaching_session::publish_sessions_changed;
 use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
 use crate::events::{DomainEvent, EventPublisher};
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 use crate::{coaching_sessions, users, Actor, Id};
 
 /// What an administrator asks a relationship to become.
@@ -112,7 +113,7 @@ pub async fn switch_for_caller(
     let target = target_of(&relationship, request)?;
 
     if target != draft_of(&relationship) {
-        ensure_not_archived(&organization::find_by_id(db, organization_id).await?)?;
+        ensure_active(db, organization_id).await?;
         let switched = Model {
             coach_id: target.coach_id,
             coachee_id: target.coachee_id,
@@ -138,6 +139,7 @@ pub async fn switch_for_caller(
             before,
             after,
             lapsed_session_ids,
+            session_request_lapsed,
         }) = apply(
             db,
             config,
@@ -149,7 +151,7 @@ pub async fn switch_for_caller(
         .await?
         {
             publish_kind_changed(db, reporters.event_publisher, &before, &after).await;
-            if !lapsed_session_ids.is_empty() {
+            if session_request_lapsed || !lapsed_session_ids.is_empty() {
                 publish_sessions_changed(
                     db,
                     reporters.event_publisher,
@@ -289,20 +291,21 @@ fn needs_confirmation(consequences: Consequences) -> Error {
     }
 }
 
-/// A switch [`apply`] made: the relationship before and after, and the sessions whose move
-/// request lapsed.
+/// A switch [`apply`] made: the relationship before and after, the sessions whose move
+/// request lapsed, and whether its session request lapsed.
 #[derive(Debug, PartialEq)]
 struct Switched {
     before: Model,
     after: Model,
     lapsed_session_ids: Vec<Id>,
+    session_request_lapsed: bool,
 }
 
 /// Under the pair's lock, switches `relationship` as it now stands to what `request` asks,
 /// marks as sent the reminders the switch newly owes for sessions inside the reminder window,
 /// owes both participants the invite of every upcoming session and series, lapses every pending
-/// move request, and records the switch as `actor`'s, in one transaction. Returns `None` when
-/// it already was what `request` asks, writing nothing.
+/// move request and the pending session request, and records the switch as `actor`'s, in one
+/// transaction. Returns `None` when it already was what `request` asks, writing nothing.
 async fn apply(
     db: &DatabaseConnection,
     config: &Config,
@@ -337,6 +340,10 @@ async fn apply(
             .into_iter()
             .map(|request| request.coaching_session_id)
             .collect();
+    let session_request_lapsed =
+        !coaching_session_request::lapse_pending_for_relationship(&txn, current.id)
+            .await?
+            .is_empty();
     recorder
         .record(
             &txn,
@@ -348,6 +355,7 @@ async fn apply(
         before: current,
         after: switched,
         lapsed_session_ids,
+        session_request_lapsed,
     }))
 }
 

@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use entity::coaching_relationships::Visibility;
 use entity::meeting_recording::MeetingRecordingStatus;
 use entity::roles::Role;
@@ -17,13 +17,14 @@ use entity::{
     cancelled_coaching_session_series, cancelled_coaching_sessions, coaching_relationships,
     coaching_session_images, coaching_session_move_requests, coaching_session_notices,
     coaching_session_pending_invites, coaching_session_pending_reschedules,
-    coaching_session_reminders, coaching_session_series, coaching_session_suggested_actions_emails,
-    coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
-    cost_pricing_config, email_outbox, goals, magic_link_tokens, meeting_recording,
-    oauth_connections, organizations, password_reset_attempts, platform_cost_metrics,
-    transcript_analysis, transcript_analysis_effects, transcript_participant, transcript_segment,
-    transcript_suggestion, transcription, user_activity, user_lookup_attempts,
-    user_notification_settings, user_role_changes, user_roles, users, Id,
+    coaching_session_reminders, coaching_session_requests, coaching_session_series,
+    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
+    coaching_sessions, coaching_sessions_goals, cost_pricing_config, email_outbox, goals,
+    magic_link_tokens, meeting_recording, oauth_connections, organizations,
+    password_reset_attempts, platform_cost_metrics, transcript_analysis,
+    transcript_analysis_effects, transcript_participant, transcript_segment, transcript_suggestion,
+    transcription, user_activity, user_lookup_attempts, user_notification_settings,
+    user_role_changes, user_roles, users, Id,
 };
 use entity_api::mutate::{IntoUpdateMap, UpdateMap};
 #[cfg(all(test, feature = "mock"))]
@@ -67,6 +68,15 @@ pub fn refusal(err: Error) -> (u16, serde_json::Value) {
         EntityErrorKind::NotFound => (404, serde_json::Value::Null),
         other => panic!("unexpected refusal {other:?}"),
     }
+}
+
+/// The status a refused request answers with, and its `details.reason`.
+pub fn refusal_reason(err: Error) -> (u16, String) {
+    let (status, details) = refusal(err);
+    (
+        status,
+        details["reason"].as_str().unwrap_or_default().to_string(),
+    )
 }
 
 /// Ceiling on one SQLite test. Per-acquire timeouts still add up across many rows.
@@ -140,6 +150,7 @@ pub async fn database() -> DatabaseConnection {
         .register(coaching_session_notices::Entity)
         .register(coaching_session_pending_invites::Entity)
         .register(coaching_session_pending_reschedules::Entity)
+        .register(coaching_session_requests::Entity)
         .register(coaching_session_reminders::Entity)
         .register(coaching_session_series::Entity)
         .register(coaching_session_suggested_actions_emails::Entity)
@@ -188,6 +199,7 @@ const MIGRATION_DEFAULTS: &[(Option<&str>, &str, &str)] = &[
         "status",
         "'pending'",
     ),
+    (Some("coaching_session_requests"), "status", "'pending'"),
     (Some("coaching_session_series"), "ical_sequence", "0"),
     (Some("coaching_sessions"), "ical_sequence", "0"),
     (Some("coaching_sessions"), "duration_minutes", "60"),
@@ -233,6 +245,8 @@ const MIGRATION_INDEXES: &[&str] = &[
      WHERE status NOT IN ('completed', 'failed', 'cancelled')",
     "CREATE UNIQUE INDEX refactor_platform.coaching_session_move_requests_one_pending \
      ON coaching_session_move_requests (coaching_session_id) WHERE status = 'pending'",
+    "CREATE UNIQUE INDEX refactor_platform.coaching_session_requests_one_pending \
+     ON coaching_session_requests (coaching_relationship_id) WHERE status = 'pending'",
 ];
 
 /// Rebuilds every table with the column defaults the migrations declare
@@ -288,6 +302,35 @@ pub async fn mirror_migration_defaults(db: &DatabaseConnection) {
     db.execute_unprepared("PRAGMA foreign_keys = ON")
         .await
         .expect("foreign keys resume");
+}
+
+/// A fresh [`database`] with the column defaults and unique indexes only the migrations create.
+pub async fn mirrored_database() -> DatabaseConnection {
+    let db = database().await;
+    mirror_migration_defaults(&db).await;
+    db
+}
+
+/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
+pub fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
+    Visibility {
+        user_id,
+        is_super_admin: false,
+        admin_org_ids: vec![],
+        member_org_ids: organization_ids.to_vec(),
+    }
+}
+
+/// The instant `minute` minutes into 2026-12-01 09:00, UTC.
+pub fn minute(minute: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 1, 9, minute, 0)
+        .single()
+        .expect("the instant is valid")
+}
+
+/// A start a month from now, naive UTC, so a request for it is still ahead.
+pub fn a_month_ahead() -> NaiveDateTime {
+    (Utc::now() + TimeDelta::days(30)).naive_utc()
 }
 
 /// Puts the statement's object in the `refactor_platform` schema.
@@ -733,16 +776,6 @@ impl LapsedMembership {
 
     fn member_of(&self, organization_ids: &[Id]) -> Visibility {
         member_of(self.user, organization_ids)
-    }
-}
-
-/// A non-SuperAdmin `user_id` holding a role in each of `organization_ids`.
-pub fn member_of(user_id: Id, organization_ids: &[Id]) -> Visibility {
-    Visibility {
-        user_id,
-        is_super_admin: false,
-        admin_org_ids: vec![],
-        member_org_ids: organization_ids.to_vec(),
     }
 }
 

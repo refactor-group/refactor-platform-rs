@@ -5,7 +5,7 @@
 //! never touch the `users` row itself.
 
 use entity_api::error::{EntityApiErrorKind, Error as EntityApiError};
-use entity_api::{organization, user, user_role, user_role_change};
+use entity_api::{user, user_role, user_role_change};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use service::config::Config;
@@ -15,7 +15,7 @@ use crate::audit_event::{self, Recorder};
 use crate::coaching_relationship::{create_for_invitee, InviteeRelationship};
 use crate::emails::enqueue_added_to_organization;
 use crate::error::Error;
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 use crate::user::Role;
 use crate::{user_roles, users, Actor, Id};
 
@@ -73,8 +73,7 @@ pub async fn attach_to_organization(
 
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
-    let organization = organization::find_by_id(&txn, organization_id).await?;
-    ensure_not_archived(&organization)?;
+    let organization = ensure_active(&txn, organization_id).await?;
 
     // Held for the rest of the transaction so a concurrent account deletion
     // cannot read this user's memberships before the new row lands and then
@@ -229,8 +228,7 @@ pub async fn update_role_in_organization(
 ) -> Result<(Role, users::Model), Error> {
     let txn = db.begin().await.map_err(EntityApiError::from)?;
 
-    let organization = organization::find_by_id(&txn, organization_id).await?;
-    ensure_not_archived(&organization)?;
+    ensure_active(&txn, organization_id).await?;
 
     // Taken before the membership read and before the admin count, so this path
     // locks users then user_roles like account deletion does and cannot deadlock.

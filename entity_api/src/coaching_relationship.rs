@@ -12,7 +12,9 @@ use entity::{
     coachees, coaches,
     coaching_relationship_kind::{Kind, Role, Seat},
     coaching_relationships::{self, viewer_of, ActiveModel, Entity, Model, Viewer, Visibility},
-    coaching_sessions, users, Id,
+    coaching_sessions,
+    duration::{MAX_DURATION_MINUTES, MIN_DURATION_MINUTES},
+    users, Id,
 };
 use log::*;
 use sea_orm::{
@@ -601,6 +603,10 @@ fn select_with_user_names(
             Expr::cust("coaches.reschedule_notice_hours"),
             "coach_reschedule_notice_hours",
         )
+        .column_as(
+            Expr::cust("coaches.default_coaching_session_duration_minutes"),
+            "coach_default_coaching_session_duration_minutes",
+        )
 }
 
 /// Pairs a coaching relationship with the names and emails of its coach and coachee.
@@ -627,6 +633,8 @@ fn with_user_names(
         coach_timezone: coach.timezone.clone(),
         coachee_timezone: coachee.timezone.clone(),
         coach_reschedule_notice_hours: coach.reschedule_notice_hours,
+        coach_default_coaching_session_duration_minutes: coach
+            .default_coaching_session_duration_minutes,
         created_at: coaching_relationship.created_at,
         updated_at: coaching_relationship.updated_at,
         membership: Membership {
@@ -1025,8 +1033,10 @@ pub struct CoachingRelationshipWithUserNames {
     pub coachee_email: String,
     pub coach_timezone: String,
     pub coachee_timezone: String,
-    /// How many hours before a session the coachee may still ask to move it.
+    /// How many hours before a session the coachee may still ask to move it or ask for one.
     pub coach_reschedule_notice_hours: i16,
+    /// The coach seat's default session length, in minutes.
+    pub coach_default_coaching_session_duration_minutes: i16,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     #[sea_orm(nested)]
@@ -1099,13 +1109,23 @@ impl PartialSchema for CoachingRelationshipWithUserNames {
             .minimum(Some(users::MIN_RESCHEDULE_NOTICE_HOURS))
             .maximum(Some(users::MAX_RESCHEDULE_NOTICE_HOURS))
             .description(Some(format!(
-                "Hours before a session that the coachee may still ask to move it; the coach's \
+                "Hours before a session that the coachee may still ask to move it, and before the \
+                 requested start that they may still ask for a new session; the coach's \
                  preference, {} to {}. Applies only to `kind: coaching` relationships; on a \
                  colleague relationship it is the coach seat's setting and governs nothing.",
                 users::MIN_RESCHEDULE_NOTICE_HOURS,
                 users::MAX_RESCHEDULE_NOTICE_HOURS
             )));
-        let fields: [(&str, RefOr<Schema>); 8] = [
+        let default_coaching_session_duration_minutes = ObjectBuilder::new()
+            .schema_type(Type::Integer)
+            .minimum(Some(MIN_DURATION_MINUTES))
+            .maximum(Some(MAX_DURATION_MINUTES))
+            .description(Some(
+                "The coach's default session length in minutes, the length of a session the \
+                 coachee asks for. Applies only to `kind: coaching` relationships; on a \
+                 colleague relationship it is the coach seat's setting and governs nothing.",
+            ));
+        let fields: [(&str, RefOr<Schema>); 9] = [
             ("id", utoipa::schema!(Uuid).into()),
             ("coach_id", utoipa::schema!(Uuid).into()),
             ("coachee_id", utoipa::schema!(Uuid).into()),
@@ -1115,6 +1135,10 @@ impl PartialSchema for CoachingRelationshipWithUserNames {
             ),
             ("participants", participants.into()),
             ("reschedule_notice_hours", reschedule_notice_hours.into()),
+            (
+                "default_coaching_session_duration_minutes",
+                default_coaching_session_duration_minutes.into(),
+            ),
             ("created_at", utoipa::schema!(DateTime<FixedOffset>).into()),
             ("updated_at", utoipa::schema!(DateTime<FixedOffset>).into()),
         ];
@@ -1168,7 +1192,7 @@ impl Serialize for CoachingRelationshipWithUserNames {
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("CoachingRelationship", 11)?;
+        let mut state = serializer.serialize_struct("CoachingRelationship", 12)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("coach_id", &self.coach_id)?;
         state.serialize_field("coachee_id", &self.coachee_id)?;
@@ -1177,6 +1201,10 @@ impl Serialize for CoachingRelationshipWithUserNames {
         state.serialize_field(
             "reschedule_notice_hours",
             &self.coach_reschedule_notice_hours,
+        )?;
+        state.serialize_field(
+            "default_coaching_session_duration_minutes",
+            &self.coach_default_coaching_session_duration_minutes,
         )?;
         state.serialize_field("created_at", &self.created_at)?;
         state.serialize_field("updated_at", &self.updated_at)?;
@@ -1214,6 +1242,7 @@ mod wire_tests {
             coach_timezone: String::new(),
             coachee_timezone: String::new(),
             coach_reschedule_notice_hours: 24,
+            coach_default_coaching_session_duration_minutes: 60,
             created_at: now,
             updated_at: now,
             membership: Membership::default(),
@@ -1383,7 +1412,7 @@ mod tests {
             db.into_transaction_log(),
             [Transaction::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                r#"SELECT "coaching_relationships"."id", "coaching_relationships"."organization_id", "coaching_relationships"."coach_id", "coaching_relationships"."coachee_id", CAST("coaching_relationships"."kind" AS "text"), "coaching_relationships"."slug", "coaching_relationships"."created_at", "coaching_relationships"."updated_at", coaches.first_name AS "coach_first_name", coaches.last_name AS "coach_last_name", coachees.first_name AS "coachee_first_name", coachees.last_name AS "coachee_last_name", coaches.email AS "coach_email", coachees.email AS "coachee_email", coaches.timezone AS "coach_timezone", coachees.timezone AS "coachee_timezone", coaches.reschedule_notice_hours AS "coach_reschedule_notice_hours", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coach_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($1 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coach_is_member", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coachee_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($2 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coachee_is_member" FROM "refactor_platform"."coaching_relationships" JOIN "refactor_platform"."users" AS "coaches" ON "coaching_relationships"."coach_id" = "coaches"."id" JOIN "refactor_platform"."users" AS "coachees" ON "coaching_relationships"."coachee_id" = "coachees"."id" WHERE "coaching_relationships"."organization_id" IN (SELECT "organizations"."id" FROM "refactor_platform"."organizations" WHERE "organizations"."id" = $3)"#,
+                r#"SELECT "coaching_relationships"."id", "coaching_relationships"."organization_id", "coaching_relationships"."coach_id", "coaching_relationships"."coachee_id", CAST("coaching_relationships"."kind" AS "text"), "coaching_relationships"."slug", "coaching_relationships"."created_at", "coaching_relationships"."updated_at", coaches.first_name AS "coach_first_name", coaches.last_name AS "coach_last_name", coachees.first_name AS "coachee_first_name", coachees.last_name AS "coachee_last_name", coaches.email AS "coach_email", coachees.email AS "coachee_email", coaches.timezone AS "coach_timezone", coachees.timezone AS "coachee_timezone", coaches.reschedule_notice_hours AS "coach_reschedule_notice_hours", coaches.default_coaching_session_duration_minutes AS "coach_default_coaching_session_duration_minutes", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coach_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($1 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coach_is_member", EXISTS(SELECT 1 FROM "refactor_platform"."user_roles" WHERE "user_roles"."user_id" = "coaching_relationships"."coachee_id" AND ("user_roles"."organization_id" = "coaching_relationships"."organization_id" OR ("user_roles"."role" = (CAST($2 AS "role")) AND "user_roles"."organization_id" IS NULL))) AS "coachee_is_member" FROM "refactor_platform"."coaching_relationships" JOIN "refactor_platform"."users" AS "coaches" ON "coaching_relationships"."coach_id" = "coaches"."id" JOIN "refactor_platform"."users" AS "coachees" ON "coaching_relationships"."coachee_id" = "coachees"."id" WHERE "coaching_relationships"."organization_id" IN (SELECT "organizations"."id" FROM "refactor_platform"."organizations" WHERE "organizations"."id" = $3)"#,
                 [
                     "super_admin".into(),
                     "super_admin".into(),

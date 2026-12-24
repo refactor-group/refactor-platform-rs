@@ -282,9 +282,10 @@ pub async fn delete_by_id(
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
+    use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
-        assert_in_order, both_participants_are_members, organization, recording_publisher,
-        statements, user_with_email, Mailbox,
+        assert_in_order, both_participants_are_members, organization, statements, user_with_email,
+        Mailbox,
     };
     use crate::{coaching_relationships, coaching_sessions};
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};

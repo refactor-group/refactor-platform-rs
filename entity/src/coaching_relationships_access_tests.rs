@@ -241,11 +241,11 @@ fn both_member_colleagues_get_a_scheduling_permit_and_one_who_left_does_not() {
 }
 
 #[test]
-fn only_a_coaching_relationships_member_coachee_gets_a_move_permit() {
+fn only_a_coaching_relationships_member_coachee_gets_an_ask_permit() {
     let (coach_id, coachee_id) = (Id::new_v4(), Id::new_v4());
     let relationship = create_test_relationship(coach_id, coachee_id);
 
-    let permit = MovePermit::verify(relationship.clone(), &member_of(&relationship, coachee_id))
+    let permit = AskPermit::verify(relationship.clone(), &member_of(&relationship, coachee_id))
         .expect("the member coachee may ask to move sessions");
     assert_eq!(permit.user_id(), coachee_id);
     assert_eq!(permit.relationship().id, relationship.id);
@@ -256,20 +256,20 @@ fn only_a_coaching_relationships_member_coachee_gets_a_move_permit() {
         ("stranger", member_of(&relationship, Id::new_v4())),
     ] {
         assert!(
-            MovePermit::verify(relationship.clone(), &user).is_none(),
+            AskPermit::verify(relationship.clone(), &user).is_none(),
             "{who}"
         );
     }
 }
 
 #[test]
-fn no_colleague_gets_a_move_permit() {
+fn no_colleague_gets_an_ask_permit() {
     let (first, second) = (Id::new_v4(), Id::new_v4());
     let relationship = relationship_of(Kind::Colleague, first, second);
 
     for user_id in [first, second] {
         assert!(
-            MovePermit::verify(relationship.clone(), &member_of(&relationship, user_id)).is_none()
+            AskPermit::verify(relationship.clone(), &member_of(&relationship, user_id)).is_none()
         );
     }
 }

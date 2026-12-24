@@ -17,6 +17,7 @@ use crate::coaching_session;
 use crate::coaching_session::{live_or_cancelled, Found, Gone};
 use crate::coaching_session_image;
 use crate::coaching_session_move_request::{self, Moved};
+use crate::coaching_session_request::{self, Settle};
 use crate::coaching_sessions;
 use crate::duration::Duration;
 use crate::emails;
@@ -28,6 +29,7 @@ use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::gateway::ical;
 use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
+use crate::organization::ensure_active;
 use crate::{Actor, Id};
 use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
@@ -91,13 +93,15 @@ impl SeriesRule {
 
 /// Create a series and materialize its sessions in a single transaction.
 ///
-/// 1. Refuses when the coachee is no longer a member of the relationship's organization.
+/// 1. Refuses an archived organization, or a coachee no longer a member of it.
 /// 2. Expands and validates the recurrence rule.
 /// 3. Resolves the schedule owner's effective duration via the defaulting cascade.
 /// 4. Inserts the series row with the resolved rule (including the resolved
 ///    `duration_minutes`) serialized to JSONB.
 /// 5. Bulk-inserts the materialized sessions linked back to the series via
 ///    `coaching_session_series_id`.
+///
+/// With `settle`, its first session settles that session request.
 ///
 /// Returns `(series, sessions)`. Tiptap docs, meeting URLs, and goal links
 /// are NOT created here — those run lazily on first read via
@@ -108,6 +112,7 @@ pub(crate) async fn create_with_sessions(
     coaching_relationship_id: Id,
     acting_user_id: Id,
     timing: Timing,
+    settle: Option<Settle>,
 ) -> Result<(Model, Vec<coaching_sessions::Model>), Error> {
     let Timing {
         start_at,
@@ -116,6 +121,7 @@ pub(crate) async fn create_with_sessions(
     } = timing;
     let relationship =
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
+    ensure_active(db, relationship.organization_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
     let owner_id = relationship.schedule_owner_id(acting_user_id);
@@ -136,6 +142,7 @@ pub(crate) async fn create_with_sessions(
     let notice = emails::SeriesNotice::scheduled(db, config, &relationship, member_ids).await;
 
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+    let request = coaching_session_request::lock_settled(&txn, settle, &relationship).await?;
 
     let series_input = Model {
         id: Id::nil(),
@@ -161,6 +168,12 @@ pub(crate) async fn create_with_sessions(
     // RETURNING promises no order, and the email dates the first and last.
     sessions.sort_by_key(|session| session.date);
     coaching_session::stamp_inserted_notice(&txn, &relationship, &sessions).await?;
+    if let Some(request) = request {
+        let first = sessions
+            .first()
+            .ok_or_else(|| coaching_session_request::unsettled(request.id))?;
+        coaching_session_request::settle(&txn, Some(request), first, acting_user_id).await?;
+    }
     // The new rows are written, so the outbox's conversation lock comes last.
     if let Some(notice) = &notice {
         notice
@@ -1298,9 +1311,11 @@ mod tests {
     use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
+    use crate::test_utils::config::pointing_at_tiptap;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
-        membership_statements, no_pending_move_requests, statements, user_with_email, Mailbox,
+        membership_statements, no_pending_move_requests, organization, statements, user_with_email,
+        Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1364,19 +1379,9 @@ mod tests {
         coach: &entity::users::Model,
         coachee: &entity::users::Model,
     ) -> MockDatabase {
-        let now = chrono::Utc::now();
         db.append_query_results(vec![vec![coach.clone()]])
             .append_query_results(vec![vec![coachee.clone()]])
-            .append_query_results(vec![vec![entity::organizations::Model {
-                id: organization_id,
-                name: "Acme".into(),
-                logo: None,
-                slug: "acme".into(),
-                created_at: now.into(),
-                updated_at: now.into(),
-                archived_at: None,
-                archived_by: None,
-            }]])
+            .append_query_results(vec![vec![organization(organization_id)]])
     }
 
     /// A relationship whose coach left its organization while the coachee stayed.
@@ -1694,6 +1699,8 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             // 1. coaching_relationship::find_by_id
             .append_query_results(vec![vec![relationship.clone()]])
+            // 1a. the organization is not archived
+            .append_query_results(vec![vec![organization(relationship.organization_id)]])
             // 1b. the coachee is still a member
             .append_query_results(vec![both_participants_are_members(&relationship)])
             // 2. publication zone → the coach
@@ -1726,6 +1733,7 @@ mod tests {
                 recurrence: rule,
                 requested_duration: None,
             },
+            None,
         )
         .await?;
 
@@ -1782,7 +1790,9 @@ mod tests {
             updated_at: now.into(),
         };
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![relationship]])
+            .append_query_results(vec![vec![relationship.clone()]])
+            .append_query_results(vec![vec![organization(relationship.organization_id)]])
+            .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .into_connection();
         let bad_rule = Recurrence {
@@ -1802,9 +1812,69 @@ mod tests {
                 recurrence: bad_rule,
                 requested_duration: Some(Duration::default()),
             },
+            None,
         )
         .await;
         assert!(result.is_err());
+    }
+
+    /// A series insert that returns no first session fails rather than commit the request it
+    /// names still pending.
+    #[tokio::test]
+    async fn a_series_with_no_session_to_settle_its_request_is_not_committed() {
+        let relationship = member_relationship(Id::new_v4());
+        let request = crate::test_utils::coaching_session_request::pending(&relationship);
+        let now = chrono::Utc::now();
+        let series = Model {
+            id: Id::new_v4(),
+            coaching_relationship_id: relationship.id,
+            rule: serde_json::json!({}),
+            ical_sequence: 0,
+            created_by_user_id: relationship.coach_id,
+            created_at: now.into(),
+            updated_at: now.into(),
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([both_participants_are_members(&relationship)])
+            .append_query_results([[coach_row("UTC")]])
+            // the pair lock and any notice stamp
+            .append_exec_results([exec_ok(), exec_ok()])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[series]])
+            .append_query_results([Vec::<coaching_sessions::Model>::new()])
+            .into_connection();
+
+        let err = create_with_sessions(
+            &db,
+            &test_config(),
+            relationship.id,
+            relationship.coach_id,
+            Timing {
+                start_at: start(),
+                recurrence: weekly_rule_count(2),
+                requested_duration: Some(Duration::default()),
+            },
+            Some(Settle::Schedule(request.id)),
+        )
+        .await
+        .expect_err("a series that settles nothing is refused");
+
+        assert!(
+            matches!(
+                err.error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Other(ref message))
+                    if message.contains("not settled")
+            ),
+            "{err:?}"
+        );
+        let sql = statements(db);
+        assert!(
+            !sql.iter().any(|statement| statement == "COMMIT"),
+            "{sql:?}"
+        );
     }
 
     /// Series delete: future sessions are loaded, locked, bulk-deleted, and
@@ -2145,11 +2215,7 @@ mod tests {
     }
 
     fn test_config() -> Config {
-        Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            "--tiptap-url=http://127.0.0.1:0",
-        ])
+        pointing_at_tiptap("http://127.0.0.1:0")
     }
 
     /// A weekly series of `n` sessions, one on each slot of its stored rule.

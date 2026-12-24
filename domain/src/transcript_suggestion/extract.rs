@@ -242,7 +242,11 @@ async fn store<S: Suggestible>(
             })
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| RunError::Domain(internal(format!("Serializing a proposal failed: {e}"))))?;
+        .map_err(|e| {
+            RunError::Domain(Error::internal(format!(
+                "Serializing a proposal failed: {e}"
+            )))
+        })?;
     let count = rows.len();
     let token_count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
 
@@ -314,13 +318,6 @@ fn not_found() -> Error {
     Error {
         source: None,
         error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(EntityErrorKind::NotFound)),
-    }
-}
-
-fn internal(message: String) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(message)),
     }
 }
 

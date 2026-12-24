@@ -21,8 +21,8 @@ use domain::Id;
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, cancelled_session, created_id, field_names, start_in, Reply,
-    TestApp, DATE_RANGE, NON_PARTICIPANTS,
+    assert_signed_out_refused, cancelled_session, created_id, field_names, refusal, start_in,
+    Reply, TestApp, DATE_RANGE, NON_PARTICIPANTS,
 };
 
 /// The path that asks to move `session`.
@@ -494,12 +494,6 @@ async fn the_requester_sees_a_request_a_move_lapsed_until_they_mark_it_seen() {
         assert_eq!(shown_to(&mut app, Caller::Coachee).await, None);
     })
     .await;
-}
-
-/// The 409 or 422 `reply` carries, with its `details.reason`.
-fn refusal(status: StatusCode, body: &Value) -> (StatusCode, String) {
-    let reason = body["details"]["reason"].as_str().unwrap_or_default();
-    (status, reason.to_string())
 }
 
 /// MOVE-05, MOVE-06, MOVE-17: each refusal reaches the wire with its reason.

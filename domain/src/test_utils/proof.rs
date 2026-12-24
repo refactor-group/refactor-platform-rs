@@ -1,4 +1,4 @@
-//! A [`SchedulingPermit`] built without a database, for tests of the functions that take one.
+//! Permits built without a database, for tests of the functions that take one.
 
 use entity::roles::Role;
 
@@ -7,15 +7,28 @@ use crate::{user_roles, users};
 
 /// The proof for `relationship`'s coach, a member of its organization.
 pub(crate) fn coach_permit(relationship: coaching_relationships::Model) -> SchedulingPermit {
-    let coach = member_coach(&relationship);
+    let coach = member(&relationship, relationship.coach_id);
     SchedulingPermit::verify(relationship, &coach).expect("a member coach may schedule sessions")
 }
 
-/// `relationship`'s coach, holding a role in its organization.
-pub(crate) fn member_coach(relationship: &coaching_relationships::Model) -> users::Model {
+/// The proof for `relationship`'s coachee, a member of its organization, to ask.
+#[cfg(feature = "mock")]
+pub(crate) fn coachee_permit(
+    relationship: coaching_relationships::Model,
+) -> coaching_relationships::AskPermit {
+    let coachee = member(&relationship, relationship.coachee_id);
+    coaching_relationships::AskPermit::verify(relationship, &coachee)
+        .expect("a member coachee may ask")
+}
+
+/// Participant `user_id` of `relationship`, holding a role in its organization.
+pub(crate) fn member(
+    relationship: &coaching_relationships::Model,
+    user_id: crate::Id,
+) -> users::Model {
     let now = chrono::Utc::now().fixed_offset();
     users::Model {
-        id: relationship.coach_id,
+        id: user_id,
         email: "coach@example.com".to_string(),
         first_name: "Test".to_string(),
         last_name: "Coach".to_string(),
@@ -32,7 +45,7 @@ pub(crate) fn member_coach(relationship: &coaching_relationships::Model) -> user
             id: crate::Id::new_v4(),
             role: Role::User,
             organization_id: Some(relationship.organization_id),
-            user_id: relationship.coach_id,
+            user_id,
             created_at: now,
             updated_at: now,
         }],

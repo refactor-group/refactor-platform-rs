@@ -9,6 +9,7 @@ use chrono::Utc;
 use entity::coaching_relationship_kind::Kind;
 use entity::coaching_relationships::{ActiveModel, Entity, Visibility};
 use entity::roles::Role;
+use entity::users;
 use entity::Id;
 use entity_api::coaching_relationship::{
     create, exists_between_members, insert_unless_exists, Draft,
@@ -178,6 +179,36 @@ async fn create_returns_the_existing_relationship_of_the_same_kind() {
 
         assert_eq!(again.id, first.id);
         assert_eq!(relationships_between(&db, coach, coachee).await.len(), 1);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn both_relationship_reads_carry_the_coachs_default_duration() {
+    within_time_limit(async {
+        let (db, o, [coach, coachee, _]) = three_members().await;
+        users::ActiveModel {
+            id: Set(coach),
+            default_coaching_session_duration_minutes: Set(45),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("the coach's default changes");
+
+        let created = create(&db, o, draft(coach, coachee, Kind::Coaching))
+            .await
+            .expect("the relationship is created")
+            .relationship;
+        let listed = find_by_user_id_with_user_names(&db, &member_of(coachee, &[o]), None)
+            .await
+            .expect("the relationships are read");
+
+        for read in std::iter::once(created).chain(listed) {
+            assert_eq!(read.coach_default_coaching_session_duration_minutes, 45);
+            let wire = serde_json::to_value(&read).expect("serializes");
+            assert_eq!(wire["default_coaching_session_duration_minutes"], 45);
+        }
     })
     .await
 }

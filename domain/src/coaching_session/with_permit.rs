@@ -12,13 +12,16 @@ use super::publish_session_changed;
 use crate::audit_event::Recorder;
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::SchedulingPermit;
+use crate::coaching_session_request::{self, Settle};
 use crate::coaching_sessions::Model;
 use crate::duration::Duration;
 use crate::error::Error;
 use crate::events::EventPublisher;
 
 /// Schedules a new session in `permit`'s relationship and emails both participants an invite.
-/// The permit's user is recorded as who scheduled it.
+/// The permit's user is recorded as who scheduled it. With `settle`, the session settles that
+/// session request, returned as settled; the one event naming the session also tells pages
+/// the request changed.
 pub async fn create(
     db: &DatabaseConnection,
     config: &Config,
@@ -26,19 +29,21 @@ pub async fn create(
     permit: &SchedulingPermit,
     coaching_session_model: Model,
     requested_duration: Option<Duration>,
-) -> Result<Model, Error> {
+    settle: Option<Settle>,
+) -> Result<(Model, Option<coaching_session_request::Model>), Error> {
     ensure_permits(permit, coaching_session_model.coaching_relationship_id)?;
-    let session = super::create(
+    let (session, settled) = super::create(
         db,
         config,
         event_publisher,
         coaching_session_model,
         permit.user_id(),
         requested_duration,
+        settle,
     )
     .await?;
     publish_session_changed(db, event_publisher, permit.relationship(), &session).await;
-    Ok(session)
+    Ok((session, settled))
 }
 
 /// Edits `session`. Moving it or changing its length records the permit's user as who

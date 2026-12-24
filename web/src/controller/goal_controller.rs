@@ -83,11 +83,7 @@ pub async fn create(
 ) -> Result<Response, Error> {
     debug!("POST Create a New Goal from: {goal_model:?}");
 
-    if let Err(rejection) =
-        authorize_relationship(&app_state, &user, goal_model.coaching_relationship_id).await
-    {
-        return Ok(rejection.into_response());
-    }
+    authorize_relationship(&app_state, &user, goal_model.coaching_relationship_id).await?;
 
     let goal = GoalApi::create(
         app_state.db_conn_ref(),

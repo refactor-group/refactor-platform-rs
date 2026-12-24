@@ -5,7 +5,7 @@
 //! RFC-strict clients resolve wall times correctly.
 
 use crate::coaching_session::{Frequency, Recurrence};
-use crate::error::{DomainErrorKind, Error, InternalErrorKind};
+use crate::error::Error;
 use chrono::{Duration, NaiveDateTime, TimeZone, Utc, Weekday};
 use icalendar::{Calendar, CalendarDateTime, Component, Event, EventLike, Property};
 use log::warn;
@@ -104,13 +104,6 @@ pub struct DescriptionParts<'a> {
 const UTC_BASIC: &str = "%Y%m%dT%H%M%SZ";
 const LOCAL_BASIC: &str = "%Y%m%dT%H%M%S";
 
-fn internal(msg: &str) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(msg.to_string())),
-    }
-}
-
 /// Look up the `VTIMEZONE` block for `tz` and slice out the inner span (CRLF-normalized).
 fn vtimezone_block(tz: chrono_tz::Tz) -> Option<String> {
     let wrapped = VTIMEZONES.get(tz.name())?;
@@ -135,7 +128,7 @@ fn splice_vtimezone(serialized: &str, block: &str) -> Result<String, Error> {
     let marker = "BEGIN:VEVENT";
     let idx = serialized
         .find(marker)
-        .ok_or_else(|| internal("no BEGIN:VEVENT in serialized calendar"))?;
+        .ok_or_else(|| Error::internal("no BEGIN:VEVENT in serialized calendar"))?;
     let (head, tail) = serialized.split_at(idx);
     Ok(format!("{head}{block}\r\n{tail}"))
 }
@@ -190,14 +183,16 @@ pub fn build(invite: &IcsInvite) -> Result<String, Error> {
 pub fn build_calendar(invites: &[IcsInvite]) -> Result<String, Error> {
     let first = invites
         .first()
-        .ok_or_else(|| internal("no invites to build a calendar from"))?;
+        .ok_or_else(|| Error::internal("no invites to build a calendar from"))?;
     if invites.iter().any(|i| i.anchor_tz != first.anchor_tz) {
-        return Err(internal(
+        return Err(Error::internal(
             "invites in one calendar must share an anchor zone",
         ));
     }
     if invites.iter().any(|i| i.method != first.method) {
-        return Err(internal("invites in one calendar must share a method"));
+        return Err(Error::internal(
+            "invites in one calendar must share a method",
+        ));
     }
 
     let method = first.method.as_str();

@@ -14,6 +14,7 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Unchanged, DatabaseConnection, Enti
 use super::*;
 use crate::coaching_relationship::Membership;
 use crate::coaching_relationships::Visibility;
+use crate::test_utils::config::{pointing_at_tiptap, pointing_at_tiptap_and_meet, ENCRYPTION_KEY};
 use crate::test_utils::sqlite::fixture::{
     self, make_colleagues, member_relationship, set_google_meeting_url,
 };
@@ -601,34 +602,15 @@ async fn documents() -> (ServerGuard, Mock, Config) {
         .with_status(200)
         .create_async()
         .await;
-    let config = Config::from_args([
-        "test",
-        "--tiptap-auth-key=test-auth-key",
-        &format!("--tiptap-url={}", server.url()),
-    ]);
+    let config = pointing_at_tiptap(&server.url());
     (server, mock, config)
 }
 
 /// A new session on `rel` as a create request carries it.
 fn new_session(rel: &Relationship, provider: Option<Provider>) -> coaching_sessions::Model {
-    let now = Utc::now();
     coaching_sessions::Model {
-        id: Id::nil(),
-        coaching_relationship_id: rel.id,
-        coaching_session_series_id: None,
-        ical_sequence: 0,
-        ical_recurrence_id: None,
-        collab_document_name: None,
-        date: days_from_around(1),
-        duration_minutes: 60,
-        title: None,
-        meeting_url: None,
         provider,
-        created_at: now.into(),
-        updated_at: now.into(),
-        hydrated_at: None,
-        scheduled_by_user_id: Id::nil(),
-        meeting_url_created_by_user_id: None,
+        ..coaching_sessions::Model::draft(rel.id, days_from_around(1), 60)
     }
 }
 
@@ -638,12 +620,13 @@ async fn create_as(
     session: coaching_sessions::Model,
     acting_user_id: Id,
 ) -> coaching_sessions::Model {
-    let created = create(
+    let (created, _) = create(
         db,
         config,
         &EventPublisher::new(),
         session,
         acting_user_id,
+        None,
         None,
     )
     .await
@@ -697,11 +680,7 @@ async fn create_deletes_the_document_when_its_create_fails() {
             .expect(1)
             .create_async()
             .await;
-        let config = Config::from_args([
-            "test",
-            "--tiptap-auth-key=test-auth-key",
-            &format!("--tiptap-url={}", server.url()),
-        ]);
+        let config = pointing_at_tiptap(&server.url());
 
         let result = create(
             &db,
@@ -709,6 +688,7 @@ async fn create_deletes_the_document_when_its_create_fails() {
             &EventPublisher::new(),
             new_session(&rel, None),
             rel.coach_id,
+            None,
             None,
         )
         .await;
@@ -979,9 +959,6 @@ async fn a_colleague_session_takes_the_schedulers_default_duration() {
     .await;
 }
 
-/// 32 bytes hex, the shape `encryption::encrypt` expects.
-const ENCRYPTION_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
 /// A Google connection for `user_id` whose unexpiring access token is `token`.
 async fn connect_google(db: &DatabaseConnection, user_id: Id, token: &str) {
     let now = Utc::now();
@@ -1024,16 +1001,7 @@ async fn documents_and_meet(token: &str) -> (ServerGuard, [Mock; 2], Config) {
         ))
         .create_async()
         .await;
-    let config = Config::from_args([
-        "test".to_string(),
-        "--tiptap-auth-key=test-auth-key".to_string(),
-        format!("--tiptap-url={}", server.url()),
-        format!("--google-meet-api-url={}", server.url()),
-        format!("--encryption-key={ENCRYPTION_KEY}"),
-        "--google-client-id=client-id".to_string(),
-        "--google-client-secret=client-secret".to_string(),
-        "--google-redirect-uri=https://app.example.com/oauth/google/callback".to_string(),
-    ]);
+    let config = pointing_at_tiptap_and_meet(&server.url());
     (server, [documents, spaces], config)
 }
 

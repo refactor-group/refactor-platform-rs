@@ -827,7 +827,7 @@ async fn duplicates_of(
 
 pub(super) fn read_proposal(suggestion: &Model) -> Result<ActionProposal, Error> {
     serde_json::from_value(suggestion.proposal.clone()).map_err(|e| {
-        internal(format!(
+        Error::internal(format!(
             "Suggestion {} has an unreadable proposal: {e}",
             suggestion.id
         ))
@@ -845,13 +845,6 @@ fn entity_error(kind: EntityErrorKind) -> Error {
     Error {
         source: None,
         error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(kind)),
-    }
-}
-
-fn internal(message: String) -> Error {
-    Error {
-        source: None,
-        error_kind: DomainErrorKind::Internal(InternalErrorKind::Other(message)),
     }
 }
 
