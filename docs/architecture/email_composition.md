@@ -184,8 +184,9 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   fail the same way. Without
   `FRONTEND_BASE_URL` nothing is written or recorded.
 - **Move declined**: the decline writes the requester's email in its transaction, after the
-  request's write, while they are still a member. A `DeclinedNotice` loads the parties and
-  who is still a member before the transaction; the copy is rendered from the declined row and the session as locked: the
+  request's write, while that transaction finds them still a member and the organization not
+  archived. A `DeclinedNotice` loads the parties before the transaction; the copy is rendered
+  from the declined row and the session as locked: the
   coach's name, the session's start, which stays, the start they asked for, each in the
   requester's zone, the coach's note, and an "Open session" button. It goes in the
   relationship's conversation and carries no calendar part. A load or render failure costs

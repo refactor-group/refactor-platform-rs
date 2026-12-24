@@ -19,7 +19,7 @@ use crate::coaching_session_requests;
 use crate::coaching_session_series::{self, Timing};
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
-use crate::request::notify_coach;
+use crate::request::{notify_coach, CoachNotice};
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
 use crate::test_utils::email_outbox::{
@@ -29,8 +29,8 @@ use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
 use crate::test_utils::request::{self as shared, ended, pending, PAST_THE_SETTLE, SETTLE};
 use crate::test_utils::sqlite::fixture::{
-    age_session_request, archive_organization, change_session_request, delete_leaving_orphans,
-    make_colleagues, member_relationship, on_the_minute, permit, remove_roles, request_session,
+    age_request, archive_organization, delete_leaving_orphans, make_colleagues,
+    member_relationship, on_the_minute, permit, remove_roles, request_session,
     seed_content_free_session, seed_session,
 };
 use crate::test_utils::sqlite::read_back::{
@@ -1566,7 +1566,7 @@ impl Pair {
 
 /// The requests whose coach is owed an email at `now`, at most `limit`.
 async fn due_at(db: &DatabaseConnection, now: NaiveDateTime, limit: u64) -> Vec<Id> {
-    coaching_session_request::find_due_coach_notices(db, now, SETTLE, limit)
+    Model::find_due_coach_notices(db, now, SETTLE, limit)
         .await
         .expect("the due notices read")
 }
@@ -1618,13 +1618,13 @@ async fn a_request_is_owed_until_its_coach_is_marked_emailed() {
             .asked_ago(&db, Status::Pending, TimeDelta::hours(1))
             .await;
         let owed = || async {
-            coaching_session_request::is_coach_notice_owed(&db, request.id, Utc::now().naive_utc())
+            Model::is_coach_notice_owed(&db, request.id, Utc::now().naive_utc())
                 .await
                 .expect("the notice reads")
         };
         assert!(owed().await);
 
-        coaching_session_request::mark_coach_notified(&db, request.id)
+        Model::mark_coach_notified(&db, request.id)
             .await
             .expect("the coach is marked emailed");
 
@@ -1826,8 +1826,8 @@ async fn a_request_replaced_quickly_emails_once_about_the_newer_one_once_it_sett
             .expect("the request is replaced");
 
         assert_eq!(p.sweep(&db).await, (0, 0));
-        age_session_request(&db, first.id, PAST_THE_SETTLE).await;
-        age_session_request(&db, second.id, PAST_THE_SETTLE).await;
+        age_request::<coaching_session_requests::Entity>(&db, first.id, PAST_THE_SETTLE).await;
+        age_request::<coaching_session_requests::Entity>(&db, second.id, PAST_THE_SETTLE).await;
         assert_eq!(p.sweep(&db).await, (1, 1));
 
         let (_, html) = only_relationship_email(&db, p.relationship_id, REQUESTED).await;
@@ -1844,7 +1844,7 @@ async fn a_request_replaced_after_its_coach_was_emailed_emails_again_once_the_ne
         let db = mirrored_database().await;
         let p = pair(&db).await;
         let first = p.ask(&db).await.expect("the ask succeeds");
-        age_session_request(&db, first.id, PAST_THE_SETTLE).await;
+        age_request::<coaching_session_requests::Entity>(&db, first.id, PAST_THE_SETTLE).await;
         assert_eq!(p.sweep(&db).await, (1, 1));
 
         let second = p
@@ -1852,7 +1852,7 @@ async fn a_request_replaced_after_its_coach_was_emailed_emails_again_once_the_ne
             .await
             .expect("the request is replaced");
         assert_eq!(p.sweep(&db).await, (0, 0));
-        age_session_request(&db, second.id, PAST_THE_SETTLE).await;
+        age_request::<coaching_session_requests::Entity>(&db, second.id, PAST_THE_SETTLE).await;
         assert_eq!(p.sweep(&db).await, (1, 1));
 
         let emails = p.requested_emails(&db).await;
@@ -1985,42 +1985,6 @@ impl shared::Scene for Requests {
     async fn coach_notified_at(&self, id: Id) -> Option<DateTime<FixedOffset>> {
         coach_notified_at(&self.db, id).await
     }
-
-    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>) {
-        change_session_request(
-            &self.db,
-            id,
-            coaching_session_requests::ActiveModel {
-                coach_notified_at: Set(Some(at)),
-                ..Default::default()
-            },
-        )
-        .await;
-    }
-
-    async fn set_status(&self, id: Id, status: Status) {
-        change_session_request(
-            &self.db,
-            id,
-            coaching_session_requests::ActiveModel {
-                status: Set(status),
-                ..Default::default()
-            },
-        )
-        .await;
-    }
-
-    async fn set_requested_start(&self, id: Id, start: NaiveDateTime) {
-        change_session_request(
-            &self.db,
-            id,
-            coaching_session_requests::ActiveModel {
-                requested_start: Set(start),
-                ..Default::default()
-            },
-        )
-        .await;
-    }
 }
 
 #[tokio::test]
@@ -2111,6 +2075,22 @@ async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
             &requests().await,
         )
         .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn declining_in_an_archived_organization_emails_nobody() {
+    within_time_limit(async {
+        shared::declining_in_an_archived_organization_emails_nobody(&requests().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_requester_removed_as_the_decline_writes_is_not_emailed() {
+    within_time_limit(async {
+        shared::a_requester_removed_as_the_decline_writes_is_not_emailed(&requests().await).await
     })
     .await;
 }

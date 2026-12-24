@@ -394,6 +394,24 @@ pub async fn notify_member_ids(
     .await
 }
 
+/// Whether an automated email about relationship `id` may still reach `user_id`: they still
+/// hold a role in its organization, and that organization is not archived. Read it on the
+/// transaction that writes the email, so a removal or archive that lands first is seen.
+pub async fn may_email(db: &impl ConnectionTrait, id: Id, user_id: Id) -> Result<bool, Error> {
+    Ok(Entity::find_by_id(id)
+        .select_only()
+        .column(coaching_relationships::Column::Id)
+        .filter(is_member(
+            user_id,
+            Expr::col(coaching_relationships::Column::OrganizationId.as_column_ref()),
+        ))
+        .filter(organization_archived().not())
+        .into_tuple::<Id>()
+        .one(db)
+        .await?
+        .is_some())
+}
+
 /// Whether each participant still holds a role in the relationship's organization.
 ///
 /// The same test as [`notify_member_ids`], so `true` means a write naming that

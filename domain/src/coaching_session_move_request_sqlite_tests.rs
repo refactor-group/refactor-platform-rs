@@ -25,7 +25,7 @@ use crate::coaching_session_series::{
 };
 use crate::error::Error;
 use crate::events::EventPublisher;
-use crate::request::notify_coach;
+use crate::request::{notify_coach, CoachNotice};
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{only_relationship_email, relationship_emails, rows};
@@ -33,10 +33,9 @@ use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
 use crate::test_utils::request::{self as shared, ended, pending, PAST_THE_SETTLE, SETTLE};
 use crate::test_utils::sqlite::fixture::{
-    age_move_request, change_move_request, delete_leaving_orphans, make_colleagues,
-    member_relationship, permit, record_move, remove_roles, request_move,
-    seed_content_free_session, seed_relationship, seed_session, seed_session_starting_in,
-    set_requested_start,
+    age_request, change_request, delete_leaving_orphans, make_colleagues, member_relationship,
+    permit, record_move, remove_roles, request_move, seed_content_free_session, seed_relationship,
+    seed_session, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -1648,14 +1647,9 @@ impl Scene {
 
     /// The requests whose coach is owed an email now, at most `limit`.
     async fn due_coach_notices(&self, limit: u64) -> Vec<Id> {
-        coaching_session_move_request::find_due_coach_notices(
-            &self.db,
-            Utc::now().naive_utc(),
-            SETTLE,
-            limit,
-        )
-        .await
-        .expect("the due notices read")
+        Model::find_due_coach_notices(&self.db, Utc::now().naive_utc(), SETTLE, limit)
+            .await
+            .expect("the due notices read")
     }
 }
 
@@ -1685,7 +1679,7 @@ async fn a_request_whose_coach_was_emailed_is_not_due() {
         let s = upcoming().await;
         let request = s.request_made(Status::Pending, TimeDelta::hours(1)).await;
 
-        coaching_session_move_request::mark_coach_notified(&s.db, request.id)
+        Model::mark_coach_notified(&s.db, request.id)
             .await
             .expect("the coach is marked emailed");
 
@@ -1793,12 +1787,13 @@ impl Scene {
         request_id: Id,
         changes: coaching_session_move_requests::ActiveModel,
     ) {
-        change_move_request(&self.db, request_id, changes).await;
+        change_request::<coaching_session_move_requests::Entity>(&self.db, request_id, changes)
+            .await;
     }
 
     /// Makes request `request_id` `ago` old.
     async fn age(&self, request_id: Id, ago: TimeDelta) {
-        age_move_request(&self.db, request_id, ago).await;
+        age_request::<coaching_session_move_requests::Entity>(&self.db, request_id, ago).await;
     }
 }
 
@@ -2014,32 +2009,6 @@ impl shared::Scene for Scene {
     async fn coach_notified_at(&self, id: Id) -> Option<DateTime<FixedOffset>> {
         Scene::coach_notified_at(self, id).await
     }
-
-    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>) {
-        self.change_request(
-            id,
-            coaching_session_move_requests::ActiveModel {
-                coach_notified_at: Set(Some(at)),
-                ..Default::default()
-            },
-        )
-        .await;
-    }
-
-    async fn set_status(&self, id: Id, status: Status) {
-        self.change_request(
-            id,
-            coaching_session_move_requests::ActiveModel {
-                status: Set(status),
-                ..Default::default()
-            },
-        )
-        .await;
-    }
-
-    async fn set_requested_start(&self, id: Id, start: NaiveDateTime) {
-        set_requested_start(&self.db, id, start).await;
-    }
 }
 
 #[tokio::test]
@@ -2130,6 +2099,22 @@ async fn a_requester_who_left_the_organization_is_declined_without_an_email() {
             &upcoming().await,
         )
         .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn declining_in_an_archived_organization_emails_nobody() {
+    within_time_limit(async {
+        shared::declining_in_an_archived_organization_emails_nobody(&upcoming().await).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_requester_removed_as_the_decline_writes_is_not_emailed() {
+    within_time_limit(async {
+        shared::a_requester_removed_as_the_decline_writes_is_not_emailed(&upcoming().await).await
     })
     .await;
 }

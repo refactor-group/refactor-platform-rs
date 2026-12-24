@@ -19,6 +19,11 @@ pub(crate) fn both_participants_are_members(
     members(&[relationship.coach_id, relationship.coachee_id])
 }
 
+/// The mock row of a query that selects one `id`, such as a check that a row passes a filter.
+pub(crate) fn id_row(id: Id) -> BTreeMap<String, Value> {
+    BTreeMap::from([("id".to_string(), id.into())])
+}
+
 /// An exec result for a write that changed one row.
 pub(crate) fn exec_ok() -> MockExecResult {
     MockExecResult {

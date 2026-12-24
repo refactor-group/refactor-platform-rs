@@ -4,7 +4,7 @@
 //! leaves `pending` once: answered (`accepted`, `declined`), taken back (`withdrawn`), or
 //! overtaken (`lapsed`) when the coach schedules another time or the relationship changes kind.
 
-use chrono::{NaiveDateTime, TimeDelta, Utc};
+use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
     entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, JoinType, Order, QueryOrder,
     QuerySelect, QueryTrait, SelectTwo,
@@ -278,38 +278,6 @@ pub async fn lapse_pending_for_relationship(
     .await
 }
 
-/// Up to `limit` pending requests whose coach is owed an email at `now`, oldest first: made at
-/// least `settle` ago and owed by [`is_coach_notice_owed`]'s rule.
-pub async fn find_due_coach_notices(
-    db: &impl ConnectionTrait,
-    now: NaiveDateTime,
-    settle: TimeDelta,
-    limit: u64,
-) -> Result<Vec<Id>, Error> {
-    request::find_due_coach_notices::<Entity>(db, now, settle, limit).await
-}
-
-/// Whether request `id`'s coach is owed an email at `now`: it is pending, the coach not yet
-/// emailed, its requested start still ahead, with both participants still in the
-/// relationship's organization and that organization not archived.
-pub async fn is_coach_notice_owed(
-    db: &impl ConnectionTrait,
-    id: Id,
-    now: NaiveDateTime,
-) -> Result<bool, Error> {
-    request::is_coach_notice_owed::<Entity>(db, id, now).await
-}
-
-/// Records request `id`'s coach handled now: emailed, or never to be.
-///
-/// # Errors
-///
-/// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
-/// already recorded.
-pub async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-    request::mark_coach_notified::<Entity>(db, id).await
-}
-
 /// Records that the requester saw how request `id` ended. Keeps the first time seen; changes
 /// nothing unless the request was accepted, declined or lapsed.
 pub async fn mark_seen(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
@@ -357,6 +325,8 @@ impl Table for Entity {
         Column::CoachNotifiedAt
     }
 
+    /// Owed while both participants are still in the relationship's organization and that
+    /// organization is not archived.
     fn coach_notice_rule(query: Select<Entity>, _now: NaiveDateTime) -> Select<Entity> {
         query
             .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())

@@ -36,8 +36,9 @@ next tick; any other failure records it handled unemailed and logs it at ERROR. 
 `FRONTEND_BASE_URL` the step does nothing.
 
 Declining writes one `session_request_declined` row to the requester, in the same
-conversation and with no deadline, in the decline's transaction, while the requester is still
-in the organization. A decline the API refuses writes nothing. Withdrawing, accepting and a
+conversation and with no deadline, in the decline's transaction, while that transaction finds
+the requester still in the organization and the organization not archived. A decline the API
+refuses writes nothing. Withdrawing, accepting and a
 lapse write no request email.
 
 ## Needs
@@ -283,6 +284,17 @@ and `answer coach $R decline`.
 
 - **Expect** a 200, the request `declined`, and no new `session_request_declined` row.
 - Re-insert the noted role row.
+
+**Organization archived.** Ask again, note `R`, archive the organization:
+
+```sql
+UPDATE organizations SET archived_at = now(), archived_by = :'coach' WHERE id = :'org';
+```
+
+and `answer coach $R decline`.
+
+- **Expect** a 200, the request `declined`, and no new `session_request_declined` row.
+- Clear it: `UPDATE organizations SET archived_at = NULL, archived_by = NULL WHERE id = :'org';`
 
 ### E. Requests owed nothing
 

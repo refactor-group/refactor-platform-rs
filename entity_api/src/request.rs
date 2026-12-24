@@ -17,7 +17,7 @@ use crate::requests::{Pending, Request, Status};
 use crate::{lease, Id};
 
 /// A table of requests that end once, answered by a user at a time.
-pub(crate) trait Table: EntityTrait<Model: Request> {
+pub trait Table: EntityTrait<Model: Request> {
     /// The row id column.
     fn id_column() -> Self::Column;
     /// The column holding where the request stands.
@@ -130,7 +130,7 @@ pub(crate) fn answerable<E: Table>(now: NaiveDateTime) -> Condition {
 
 /// Up to `limit` requests whose coach is owed an email at `now`, oldest first, made at least
 /// `settle` ago.
-pub(crate) async fn find_due_coach_notices<E: Table>(
+pub async fn find_due_coach_notices<E: Table>(
     db: &impl ConnectionTrait,
     now: NaiveDateTime,
     settle: TimeDelta,
@@ -147,7 +147,7 @@ pub(crate) async fn find_due_coach_notices<E: Table>(
 }
 
 /// Whether request `id`'s coach is owed an email at `now`.
-pub(crate) async fn is_coach_notice_owed<E: Table>(
+pub async fn is_coach_notice_owed<E: Table>(
     db: &impl ConnectionTrait,
     id: Id,
     now: NaiveDateTime,
@@ -179,10 +179,7 @@ fn owed_coach_notices<E: Table>(now: NaiveDateTime) -> Select<E> {
 ///
 /// `RecordNotFound` when the request no longer exists, is no longer pending, or its coach was
 /// already recorded.
-pub(crate) async fn mark_coach_notified<E: Table>(
-    db: &impl ConnectionTrait,
-    id: Id,
-) -> Result<(), Error> {
+pub async fn mark_coach_notified<E: Table>(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
     let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
     changes.set(
         E::coach_notified_at_column(),

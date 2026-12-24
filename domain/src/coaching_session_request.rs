@@ -6,7 +6,7 @@
 //! commits. Accepting, or scheduling a session that names the request, settles it inside the
 //! session create, through [`Settle`].
 
-use chrono::{NaiveDateTime, TimeDelta, Utc};
+use chrono::{NaiveDateTime, Utc};
 use entity_api::coaching_relationship;
 use entity_api::coaching_session_request::{self as session_request, Pending};
 use futures::future::OptionFuture;
@@ -25,7 +25,7 @@ use crate::organization::ensure_active;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking, CoachNotice};
 use crate::requested_time;
 use crate::search::visibility_for;
-use crate::{coaching_sessions, users, Id};
+use crate::{coaching_session_requests, coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_request::{find_by_id, Model, View, MAX_NOTE_LEN};
 
@@ -270,8 +270,8 @@ pub async fn withdraw(
 }
 
 /// Turns down request `request_id` in `permit`'s relationship, with `note` for the requester.
-/// A blank `note` is stored as null. The requester is emailed the decline while they are still
-/// in the organization.
+/// A blank `note` is stored as null. The requester is emailed the decline while the declining
+/// transaction finds them still in the organization and it not archived.
 ///
 /// Refuses: a request of another relationship (404); a request no longer pending (409
 /// `session_request_not_pending`, with `status`); a note over [`MAX_NOTE_LEN`] characters (422).
@@ -298,26 +298,7 @@ pub async fn decline(
 impl CoachNotice for Model {
     const LABEL: &'static str = "session request";
 
-    async fn find_due_coach_notices(
-        db: &impl ConnectionTrait,
-        now: NaiveDateTime,
-        settle: TimeDelta,
-        limit: u64,
-    ) -> Result<Vec<Id>, Error> {
-        Ok(session_request::find_due_coach_notices(db, now, settle, limit).await?)
-    }
-
-    async fn is_coach_notice_owed(
-        db: &impl ConnectionTrait,
-        id: Id,
-        now: NaiveDateTime,
-    ) -> Result<bool, Error> {
-        Ok(session_request::is_coach_notice_owed(db, id, now).await?)
-    }
-
-    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-        Ok(session_request::mark_coach_notified(db, id).await?)
-    }
+    type Table = coaching_session_requests::Entity;
 
     async fn find_asked(
         db: &DatabaseConnection,
@@ -436,10 +417,8 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
-    use std::collections::BTreeMap;
-
     use mockito::{Matcher, Server};
-    use sea_orm::{DatabaseBackend, MockDatabase, Value};
+    use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
     use crate::goals;
@@ -448,8 +427,8 @@ mod tests {
     use crate::test_utils::config::{composing, pointing_at_tiptap_with, tiptap, COMPOSING};
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
-        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, members,
-        organization, statements, user_with_email, OUTBOX_WRITE,
+        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, id_row,
+        members, organization, statements, user_with_email, OUTBOX_WRITE,
     };
     use crate::test_utils::model::session_in;
     use crate::test_utils::proof::{coach_permit, coachee_permit, member};
@@ -556,9 +535,9 @@ mod tests {
                 [participant(relationship.coachee_id)],
             ])
             .append_query_results([[organization(relationship.organization_id)]])
-            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[request.clone()], [declined]])
+            .append_query_results([[id_row(relationship.id)]])
             .append_query_results([both_participants_are_members(&relationship)])
             .into_connection();
         let (event_publisher, events) = recording_publisher();
@@ -620,10 +599,7 @@ mod tests {
             .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[request.clone()]])
-            .append_query_results([[BTreeMap::from([(
-                "id".to_string(),
-                Value::from(request.id),
-            )])]])
+            .append_query_results([[id_row(request.id)]])
             .append_query_results([[notified]])
             .into_connection();
 

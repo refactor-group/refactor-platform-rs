@@ -2,6 +2,7 @@
 //! end one, and the once-only email to its coach.
 
 use chrono::{NaiveDateTime, TimeDelta, Utc};
+use entity_api::request::{self, Table};
 use entity_api::{coaching_relationship, user};
 use log::error;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
@@ -79,6 +80,9 @@ pub(crate) trait CoachNotice: RequestEmails + Sized {
     /// What the request is called in logs.
     const LABEL: &'static str;
 
+    /// The table the request is stored in.
+    type Table: Table<Model = Self>;
+
     /// Up to `limit` requests whose coach is owed an email at `now`, oldest first, made at
     /// least `settle` ago.
     async fn find_due_coach_notices(
@@ -86,17 +90,24 @@ pub(crate) trait CoachNotice: RequestEmails + Sized {
         now: NaiveDateTime,
         settle: TimeDelta,
         limit: u64,
-    ) -> Result<Vec<Id>, Error>;
+    ) -> Result<Vec<Id>, Error> {
+        Ok(request::find_due_coach_notices::<Self::Table>(db, now, settle, limit).await?)
+    }
 
-    /// Whether request `id`'s coach is owed an email at `now`.
+    /// Whether request `id`'s coach is owed an email at `now`, by the table's
+    /// [`Table::coach_notice_rule`].
     async fn is_coach_notice_owed(
         db: &impl ConnectionTrait,
         id: Id,
         now: NaiveDateTime,
-    ) -> Result<bool, Error>;
+    ) -> Result<bool, Error> {
+        Ok(request::is_coach_notice_owed::<Self::Table>(db, id, now).await?)
+    }
 
     /// Records request `id`'s coach handled now: emailed, or never to be.
-    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error>;
+    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
+        Ok(request::mark_coach_notified::<Self::Table>(db, id).await?)
+    }
 
     /// Request `id` and its relationship, read before the transaction that emails its coach.
     async fn find_asked(

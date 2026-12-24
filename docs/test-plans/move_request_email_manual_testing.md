@@ -36,8 +36,9 @@ request owed for the next tick; any other failure records it handled unemailed a
 at ERROR. Without `FRONTEND_BASE_URL` the step does nothing.
 
 Declining writes one `move_declined` row to the requester, in the same conversation and with
-no deadline, in the decline's transaction, while the requester is still in the
-organization. A decline the API refuses writes nothing.
+no deadline, in the decline's transaction, while that transaction finds the requester still
+in the organization and the organization not archived. A decline the API refuses writes
+nothing.
 
 ## Needs
 
@@ -323,6 +324,18 @@ Repeat with a fresh session, declining with `'{"note": "   "}'`, and again with 
 
 - **Expect** each `move_declined` email to have no `Note from` row and a preview line ending
   at `<time>.`; `answer_note` null.
+
+**Organization archived.** Run `EXECUTE seed_session \gset`, set `S`, `ask $S $ASKED`, note
+`R`, and archive the organization:
+
+```sql
+UPDATE organizations SET archived_at = now(), archived_by = :'coach' WHERE id = :'org';
+```
+
+and `answer coach $S $R decline`.
+
+- **Expect** a 200, the request `declined`, and no new `move_declined` row.
+- Clear it: `UPDATE organizations SET archived_at = NULL, archived_by = NULL WHERE id = :'org';`
 
 ### G. Migration: requests made before it are never emailed
 

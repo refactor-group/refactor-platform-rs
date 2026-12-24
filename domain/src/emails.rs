@@ -5,7 +5,7 @@ use std::future::Future;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
-use entity_api::coaching_relationship::notify_member_ids;
+use entity_api::coaching_relationship::{may_email, notify_member_ids};
 use entity_api::coaching_session::find_next_dates;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -1729,12 +1729,8 @@ impl RequestNotice {
     }
 }
 
-/// What a declined email names: its request's [`RequestNotice`] and the participants still in
-/// the organization, the only ones it may reach.
-pub(crate) struct DeclinedNotice {
-    notice: RequestNotice,
-    members: Vec<Id>,
-}
+/// What a declined email names: its request's [`RequestNotice`].
+pub(crate) struct DeclinedNotice(RequestNotice);
 
 impl DeclinedNotice {
     /// Loads what the email declining an `R` in `relationship` names, or `None` when a load
@@ -1745,20 +1741,10 @@ impl DeclinedNotice {
         config: &Config,
         relationship: &coaching_relationships::Model,
     ) -> Option<Self> {
-        let load = async {
-            let composing = Composing::at(config, R::PAGE_PATH)?;
-            let (parties, members) = InviteParties::with_members(db, relationship).await?;
-            Ok(Self {
-                notice: RequestNotice {
-                    composing,
-                    parties,
-                    relationship_id: relationship.id,
-                },
-                members,
-            })
-        };
         loaded_or_warned(
-            load.await,
+            RequestNotice::load::<R>(db, config, relationship)
+                .await
+                .map(Self),
             format_args!(
                 "{} emails for relationship {}",
                 R::Declined::KIND,
@@ -1768,21 +1754,23 @@ impl DeclinedNotice {
     }
 
     /// Writes the email declining `declined`, the row the decline wrote, beside `on` as the
-    /// declining transaction locked it, to its requester while they are still in the
-    /// organization, when `notice` was loaded. Call it after the decline's write, so the
-    /// outbox's conversation lock is taken last. A copy that fails to render is logged and
-    /// costs only the email; only the write fails `txn`.
+    /// declining transaction locked it, to its requester, when `notice` was loaded and `txn`
+    /// still finds them in the organization and it not archived. Call it after the decline's
+    /// write, so the outbox's conversation lock is taken last. A copy that fails to render is
+    /// logged and costs only the email; only a database failure fails `txn`.
     pub(crate) async fn enqueue<R: RequestEmails>(
         notice: Option<&Self>,
         txn: &DatabaseTransaction,
         declined: &R,
         on: &R::On,
     ) -> Result<(), Error> {
-        let requester = declined.requester_id();
-        let Some(Self { notice, .. }) = notice.filter(|notice| notice.members.contains(&requester))
-        else {
+        let Some(Self(notice)) = notice else {
             return Ok(());
         };
+        let requester = declined.requester_id();
+        if !may_email(txn, notice.relationship_id, requester).await? {
+            return Ok(());
+        }
         let emails = notice.envelopes(&[requester], |copy| {
             declined.declined(on, copy, &notice.composing.page)
         });

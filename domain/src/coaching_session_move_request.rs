@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{NaiveDateTime, TimeDelta, Utc};
+use chrono::{NaiveDateTime, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
@@ -22,7 +22,7 @@ use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking, CoachNotice};
 use crate::requested_time;
-use crate::{coaching_relationships, coaching_sessions, users, Id};
+use crate::{coaching_relationships, coaching_session_move_requests, coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NOTE_LEN};
 
@@ -143,8 +143,8 @@ pub async fn accept(
 }
 
 /// Turns down request `request_id` on `session`, which stays where it is, with `note` for the
-/// requester. A blank `note` is stored as null. The requester is emailed the decline while
-/// they are still in the organization.
+/// requester. A blank `note` is stored as null. The requester is emailed the decline while the
+/// declining transaction finds them still in the organization and it not archived.
 ///
 /// Refuses: a permit for another relationship (403); a request of another session (404); a
 /// request no longer pending (409 `move_request_not_pending`); a session that has started (409
@@ -173,26 +173,7 @@ pub async fn decline(
 impl CoachNotice for Model {
     const LABEL: &'static str = "move request";
 
-    async fn find_due_coach_notices(
-        db: &impl ConnectionTrait,
-        now: NaiveDateTime,
-        settle: TimeDelta,
-        limit: u64,
-    ) -> Result<Vec<Id>, Error> {
-        Ok(move_request::find_due_coach_notices(db, now, settle, limit).await?)
-    }
-
-    async fn is_coach_notice_owed(
-        db: &impl ConnectionTrait,
-        id: Id,
-        now: NaiveDateTime,
-    ) -> Result<bool, Error> {
-        Ok(move_request::is_coach_notice_owed(db, id, now).await?)
-    }
-
-    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
-        Ok(move_request::mark_coach_notified(db, id).await?)
-    }
+    type Table = coaching_session_move_requests::Entity;
 
     async fn find_asked(
         db: &DatabaseConnection,
@@ -340,10 +321,8 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
-    use std::collections::BTreeMap;
-
     use chrono::TimeDelta;
-    use sea_orm::{DatabaseBackend, MockDatabase, Value};
+    use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
     use crate::coaching_relationships;
@@ -351,7 +330,7 @@ mod tests {
     use crate::test_utils::coaching_session_move_request::pending;
     use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
-        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok,
+        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, id_row,
         organization, statements, user_with_email, OUTBOX_WRITE,
     };
     use crate::test_utils::model::session_in;
@@ -501,9 +480,9 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([[coach], [coachee]])
             .append_query_results([[organization(relationship.organization_id)]])
-            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[session.clone()]])
             .append_query_results([[request.clone()], [declined]])
+            .append_query_results([[id_row(relationship.id)]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_exec_results((0..4).map(|_| exec_ok()))
             .into_connection();
@@ -545,10 +524,7 @@ mod tests {
             .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([[session.clone()]])
             .append_query_results([[request.clone()]])
-            .append_query_results([[BTreeMap::from([(
-                "id".to_string(),
-                Value::from(request.id),
-            )])]])
+            .append_query_results([[id_row(request.id)]])
             .append_query_results([[notified]])
             .append_exec_results((0..4).map(|_| exec_ok()))
             .into_connection();

@@ -2,6 +2,7 @@
 //! test bodies each table runs against its own [`Scene`].
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeDelta, Utc};
+use entity_api::request::Table;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Iterable};
 use service::config::Config;
 
@@ -14,7 +15,9 @@ use crate::requests::{Pending, Request, Status};
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{only_relationship_email, only_row, relationship_emails};
 use crate::test_utils::jobs::pending_reschedule_tick;
-use crate::test_utils::sqlite::fixture::{archive_organization, remove_roles};
+use crate::test_utils::sqlite::fixture::{
+    archive_organization, remove_requester_roles_on_decline, remove_roles, set_request_column,
+};
 use crate::test_utils::sqlite::refusal_reason;
 use crate::Id;
 
@@ -62,13 +65,43 @@ pub(crate) trait Scene {
     async fn withdraw(&self, id: Id);
     /// When request `id`'s coach was recorded emailed.
     async fn coach_notified_at(&self, id: Id) -> Option<DateTime<FixedOffset>>;
+
     /// Records request `id`'s coach emailed at `at`.
-    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>);
+    async fn set_coach_notified_at(&self, id: Id, at: DateTime<FixedOffset>) {
+        set_request_column::<TableOf<Self>>(
+            self.db(),
+            id,
+            TableOf::<Self>::coach_notified_at_column(),
+            Some(at),
+        )
+        .await;
+    }
+
     /// Moves request `id` to `status`, with no checks.
-    async fn set_status(&self, id: Id, status: Status);
+    async fn set_status(&self, id: Id, status: Status) {
+        set_request_column::<TableOf<Self>>(
+            self.db(),
+            id,
+            TableOf::<Self>::status_column(),
+            status,
+        )
+        .await;
+    }
+
     /// Moves request `id`'s requested start to `start`, with no checks.
-    async fn set_requested_start(&self, id: Id, start: NaiveDateTime);
+    async fn set_requested_start(&self, id: Id, start: NaiveDateTime) {
+        set_request_column::<TableOf<Self>>(
+            self.db(),
+            id,
+            TableOf::<Self>::requested_start_column(),
+            start,
+        )
+        .await;
+    }
 }
+
+/// The table `S`'s requests are stored in.
+type TableOf<S> = <<S as Scene>::Request as CoachNotice>::Table;
 
 /// The outbox kind of the email asking `S`'s coach.
 fn requested_kind<S: Scene>() -> &'static str {
@@ -309,6 +342,27 @@ pub(crate) async fn a_requester_who_left_the_organization_is_declined_without_an
 ) {
     let request = s.asked().await;
     remove_roles(s.db(), s.coachee(), s.organization_id()).await;
+
+    let status = s.decline(request, None).await.expect("the coach declines");
+
+    assert_eq!(status, Status::Declined);
+    assert_eq!(emails(s, declined_kind::<S>()).await, Vec::new());
+}
+
+pub(crate) async fn declining_in_an_archived_organization_emails_nobody<S: Scene>(s: &S) {
+    let request = s.asked().await;
+    archive_organization(s.db(), s.organization_id(), s.coach()).await;
+
+    let status = s.decline(request, None).await.expect("the coach declines");
+
+    assert_eq!(status, Status::Declined);
+    assert_eq!(emails(s, declined_kind::<S>()).await, Vec::new());
+}
+
+/// The removal lands after the decline loaded what its email names.
+pub(crate) async fn a_requester_removed_as_the_decline_writes_is_not_emailed<S: Scene>(s: &S) {
+    let request = s.asked().await;
+    remove_requester_roles_on_decline::<TableOf<S>>(s.db()).await;
 
     let status = s.decline(request, None).await.expect("the coach declines");
 

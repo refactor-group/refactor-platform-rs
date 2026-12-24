@@ -17,15 +17,18 @@ use crate::test_utils::email_outbox::{calendar_part, emails};
 use crate::test_utils::jobs::{job_context_with, pending_reschedule_tick};
 use crate::test_utils::request::PAST_THE_SETTLE;
 use crate::test_utils::sqlite::fixture::{
-    age_move_request, age_session_request, move_series_into_the_past, record_move, request_move,
-    request_session, seed_session_starting_in,
+    age_request, move_series_into_the_past, record_move, request_move, request_session,
+    seed_session_starting_in,
 };
 use crate::test_utils::sqlite::read_back::pending_invites;
 use crate::test_utils::sqlite::{
     a_month_ahead, database, mirror_migration_defaults, seed_fixture, seed_membership,
     seed_organization, seed_user, within_time_limit, Caller, Fixture,
 };
-use crate::{coaching_relationships, coaching_session_pending_reschedules, coaching_sessions, Id};
+use crate::{
+    coaching_relationships, coaching_session_move_requests, coaching_session_pending_reschedules,
+    coaching_session_requests, coaching_sessions, Id,
+};
 use entity::{coaching_session_pending_invites, coaching_session_series};
 
 /// The `SEQUENCE` the seeded session's last edit left it at.
@@ -998,7 +1001,7 @@ async fn asked_both_ways(db: &DatabaseConnection) -> Seeded {
     )
     .await
     .expect("the move is requested");
-    age_move_request(db, moved.id, PAST_THE_SETTLE).await;
+    age_request::<coaching_session_move_requests::Entity>(db, moved.id, PAST_THE_SETTLE).await;
     let asked = request_session(
         db,
         seeded.relationship_id,
@@ -1007,7 +1010,7 @@ async fn asked_both_ways(db: &DatabaseConnection) -> Seeded {
     )
     .await
     .expect("the session is requested");
-    age_session_request(db, asked.id, PAST_THE_SETTLE).await;
+    age_request::<coaching_session_requests::Entity>(db, asked.id, PAST_THE_SETTLE).await;
     seeded
 }
 
