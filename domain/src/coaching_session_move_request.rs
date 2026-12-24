@@ -8,10 +8,9 @@
 
 use std::collections::HashMap;
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate};
-use log::error;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
@@ -21,7 +20,10 @@ use crate::coaching_session::{publish_session_changed, update_locked, SessionDat
 use crate::emails::{DeclinedNotice, RequestNotice};
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
-use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
+use crate::request::{
+    ensure_requester, lock_ask, record_coach_notice, unless_missing, verify_pending, Asking,
+    CoachNotice,
+};
 use crate::requested_time;
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
@@ -161,58 +163,6 @@ pub async fn decline(
     Ok(declined)
 }
 
-/// Emails the coach about pending request `request_id` and records that they were emailed, in
-/// one transaction, so each request reaches its coach once. The email shows the session and
-/// request as that transaction locked them and is never sent once the session starts or the
-/// requested start passes. Writes nothing when the coach is no longer owed it, by
-/// [`move_request::is_coach_notice_owed`]'s rule, or when the request or its session has been
-/// deleted.
-///
-/// A database failure is returned, so the request stays owed and is retried. Any other
-/// failure, such as an email that does not render or a row it names that is missing, would
-/// fail every retry alike, so the request is recorded handled unemailed, in a write of its
-/// own, and the failure logged; it then no longer holds back the requests behind it.
-pub(crate) async fn notify_coach(
-    db: &DatabaseConnection,
-    config: &Config,
-    request_id: Id,
-) -> Result<(), Error> {
-    match write_coach_notice(db, config, request_id).await {
-        Err(e) if !e.is_database_failure() => give_up_coach_notice(db, request_id, &e).await,
-        written => written,
-    }
-}
-
-/// The write of [`notify_coach`].
-async fn write_coach_notice(
-    db: &DatabaseConnection,
-    config: &Config,
-    request_id: Id,
-) -> Result<(), Error> {
-    // Loaded outside the transaction, which then only locks, checks, renders and writes.
-    let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
-        return Ok(());
-    };
-    let notice = RequestNotice::load(db, config, &relationship).await?;
-
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
-    let Some((locked, request)) = unless_missing(locked)? else {
-        return Ok(());
-    };
-    let Ok(request) = Pending::verify(request) else {
-        return Ok(());
-    };
-    if !move_request::is_coach_notice_owed(&txn, request.id, Utc::now().naive_utc()).await? {
-        return Ok(());
-    }
-    // The request's write first, so the outbox's conversation lock is taken last.
-    move_request::mark_coach_notified(&txn, request.id).await?;
-    notice.enqueue_requested(&txn, &locked, &request).await?;
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-    Ok(())
-}
-
 /// Request `request_id` and its session's relationship.
 async fn find_asked(
     db: &DatabaseConnection,
@@ -225,31 +175,55 @@ async fn find_asked(
     Ok((asked, relationship))
 }
 
-/// What `found` found, or `None` when the row it looked for is missing.
-fn unless_missing<T>(found: Result<T, Error>) -> Result<Option<T>, Error> {
-    match found {
-        Err(e) if e.is_not_found() => Ok(None),
-        found => found.map(Some),
-    }
-}
+impl CoachNotice for Model {
+    const LABEL: &'static str = "move request";
 
-/// Records request `request_id`'s coach handled after `failure`, which no retry can fix, and
-/// logs it by kind. A request no longer pending or already recorded is left as it is.
-async fn give_up_coach_notice(
-    db: &DatabaseConnection,
-    request_id: Id,
-    failure: &Error,
-) -> Result<(), Error> {
-    unless_missing(
-        move_request::mark_coach_notified(db, request_id)
-            .await
-            .map_err(Error::from),
-    )?;
-    error!(
-        "Giving up on emailing move request {request_id}'s coach: {}",
-        failure.error_kind.label()
-    );
-    Ok(())
+    async fn find_due_coach_notices(
+        db: &impl ConnectionTrait,
+        now: NaiveDateTime,
+        settle: TimeDelta,
+        limit: u64,
+    ) -> Result<Vec<Id>, Error> {
+        Ok(move_request::find_due_coach_notices(db, now, settle, limit).await?)
+    }
+
+    async fn is_coach_notice_owed(
+        db: &impl ConnectionTrait,
+        id: Id,
+        now: NaiveDateTime,
+    ) -> Result<bool, Error> {
+        Ok(move_request::is_coach_notice_owed(db, id, now).await?)
+    }
+
+    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
+        Ok(move_request::mark_coach_notified(db, id).await?)
+    }
+
+    /// The email shows the session and request as the transaction locked them and is never
+    /// sent once the session starts or the requested start passes.
+    async fn write_coach_notice(
+        db: &DatabaseConnection,
+        config: &Config,
+        request_id: Id,
+    ) -> Result<(), Error> {
+        // Loaded outside the transaction, which then only locks, checks, renders and writes.
+        let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
+            return Ok(());
+        };
+        let notice = RequestNotice::of_move(db, config, &relationship).await?;
+
+        let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+        let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
+        let Some((locked, request)) = unless_missing(locked)? else {
+            return Ok(());
+        };
+        let Some(request) = record_coach_notice(&txn, request).await? else {
+            return Ok(());
+        };
+        notice.enqueue_move(&txn, &locked, &request).await?;
+        txn.commit().await.map_err(entity_api::error::Error::from)?;
+        Ok(())
+    }
 }
 
 /// Records that `caller` saw how their request `request_id` on `session` ended, keeping the
@@ -589,7 +563,7 @@ mod tests {
             .append_exec_results((0..4).map(|_| exec_ok()))
             .into_connection();
 
-        notify_coach(&db, &composing(), request.id)
+        crate::request::notify_coach::<Model>(&db, &composing(), request.id)
             .await
             .expect("the coach is emailed");
 

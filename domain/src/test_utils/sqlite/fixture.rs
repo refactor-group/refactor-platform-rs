@@ -21,17 +21,21 @@ use entity::transcript_suggestion_target::Target;
 use entity::transcription::TranscriptionStatus;
 use entity::{
     actions, actions_users, coaching_relationships, coaching_session_images,
-    coaching_session_move_requests, coaching_session_series, coaching_sessions,
-    coaching_sessions_goals, goals, meeting_recording, oauth_connections, organizations,
-    transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
-    transcription, user_role_changes, user_roles, users, Id,
+    coaching_session_move_requests, coaching_session_requests, coaching_session_series,
+    coaching_sessions, coaching_sessions_goals, goals, meeting_recording, oauth_connections,
+    organizations, transcript_analysis, transcript_participant, transcript_segment,
+    transcript_suggestion, transcription, user_role_changes, user_roles, users, Id,
 };
 use entity_api::coaching_session_pending_reschedule::{self, Schedule};
 use entity_api::user::generate_hash;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PrimaryKeyTrait, QueryFilter, Set,
+};
 
 use crate::action::ActionWithAssignees;
 use crate::coaching_session::SessionDate;
+use crate::duration::Duration;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
@@ -447,6 +451,83 @@ pub async fn change_move_request(
     .update(db)
     .await
     .expect("the request changes");
+}
+
+/// Makes move request `request_id` `ago` old.
+pub async fn age_move_request(db: &DatabaseConnection, request_id: Id, ago: TimeDelta) {
+    change_move_request(
+        db,
+        request_id,
+        coaching_session_move_requests::ActiveModel {
+            created_at: Set((Utc::now() - ago).into()),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+/// Records `requester_id`'s pending request for an hour-long session at `requested_start` in
+/// relationship `relationship_id`, with no checks on who asks or when.
+pub async fn request_session(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+    requester_id: Id,
+    requested_start: NaiveDateTime,
+) -> Result<coaching_session_requests::Model, entity_api::error::Error> {
+    entity_api::coaching_session_request::create(
+        db,
+        relationship_id,
+        requester_id,
+        requested_start,
+        Duration::default(),
+        None,
+    )
+    .await
+}
+
+/// Writes `changes` to session request `request_id`, with no checks.
+pub async fn change_session_request(
+    db: &DatabaseConnection,
+    request_id: Id,
+    changes: coaching_session_requests::ActiveModel,
+) {
+    coaching_session_requests::ActiveModel {
+        id: Set(request_id),
+        ..changes
+    }
+    .update(db)
+    .await
+    .expect("the session request changes");
+}
+
+/// Makes session request `request_id` `ago` old.
+pub async fn age_session_request(db: &DatabaseConnection, request_id: Id, ago: TimeDelta) {
+    change_session_request(
+        db,
+        request_id,
+        coaching_session_requests::ActiveModel {
+            created_at: Set((Utc::now() - ago).into()),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+/// Deletes `E`'s row `id` with foreign keys paused, so the rows that name it stay behind.
+pub async fn delete_leaving_orphans<E: EntityTrait>(db: &DatabaseConnection, id: Id)
+where
+    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    db.execute_unprepared("PRAGMA foreign_keys = OFF")
+        .await
+        .expect("foreign keys are paused");
+    E::delete_by_id(id)
+        .exec(db)
+        .await
+        .expect("the row is deleted");
+    db.execute_unprepared("PRAGMA foreign_keys = ON")
+        .await
+        .expect("foreign keys are restored");
 }
 
 /// Makes move request `request_id` ask for `start`, which a request can't be made for once

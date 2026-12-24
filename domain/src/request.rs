@@ -1,15 +1,18 @@
-//! What every request for a session start shares: the locked start of an ask, and the checks
-//! that end one.
+//! What every request for a session start shares: the locked start of an ask, the checks that
+//! end one, and the once-only email to its coach.
 
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::{coaching_relationship, user};
-use sea_orm::DatabaseTransaction;
+use log::error;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
+use service::config::Config;
 
 use crate::coaching_relationship::participant_not_a_member;
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{self, AskPermit};
 use crate::error::Error;
 use crate::requests::{Pending, Request};
-use crate::users;
+use crate::{users, Id};
 
 /// An ask's relationship as locked, its requester, and the coach who answers it.
 pub(crate) struct Asking {
@@ -61,4 +64,90 @@ pub(crate) fn ensure_requester(request: &impl Request, caller: &users::Model) ->
     (request.requester_id() == caller.id)
         .then_some(())
         .ok_or_else(Error::forbidden)
+}
+
+/// A request whose coach is emailed once, after it settles.
+pub(crate) trait CoachNotice: Request + Sized {
+    /// What the request is called in logs.
+    const LABEL: &'static str;
+
+    /// Up to `limit` requests whose coach is owed an email at `now`, oldest first, made at
+    /// least `settle` ago.
+    async fn find_due_coach_notices(
+        db: &impl ConnectionTrait,
+        now: NaiveDateTime,
+        settle: TimeDelta,
+        limit: u64,
+    ) -> Result<Vec<Id>, Error>;
+
+    /// Whether request `id`'s coach is owed an email at `now`.
+    async fn is_coach_notice_owed(
+        db: &impl ConnectionTrait,
+        id: Id,
+        now: NaiveDateTime,
+    ) -> Result<bool, Error>;
+
+    /// Records request `id`'s coach handled now: emailed, or never to be.
+    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error>;
+
+    /// Writes the email to request `id`'s coach and records them emailed, in one transaction
+    /// that locks the request through [`record_coach_notice`]; writes nothing when the coach
+    /// is no longer owed it or a row it names has been deleted.
+    async fn write_coach_notice(
+        db: &DatabaseConnection,
+        config: &Config,
+        id: Id,
+    ) -> Result<(), Error>;
+}
+
+/// Emails the coach about pending request `request_id` and records that they were emailed, as
+/// [`CoachNotice::write_coach_notice`] does, so each request reaches its coach once.
+///
+/// A database failure is returned, so the request stays owed and is retried. Any other
+/// failure, such as an email that does not render or a row it names that is missing, would
+/// fail every retry alike, so the request is recorded handled unemailed, in a write of its
+/// own, and the failure logged at ERROR; it then no longer holds back the requests behind it.
+/// A request no longer pending or already recorded is left as it is.
+pub(crate) async fn notify_coach<R: CoachNotice>(
+    db: &DatabaseConnection,
+    config: &Config,
+    request_id: Id,
+) -> Result<(), Error> {
+    match R::write_coach_notice(db, config, request_id).await {
+        Err(failure) if !failure.is_database_failure() => {
+            unless_missing(R::mark_coach_notified(db, request_id).await)?;
+            error!(
+                "Giving up on emailing {} {request_id}'s coach: {}",
+                R::LABEL,
+                failure.error_kind.label()
+            );
+            Ok(())
+        }
+        written => written,
+    }
+}
+
+/// `request`, as the caller's transaction `txn` locked it, recorded as its coach emailed while
+/// they are still owed the email; `None` once they are not. Write the email after it, so the
+/// outbox's conversation lock is taken last.
+pub(crate) async fn record_coach_notice<R: CoachNotice>(
+    txn: &DatabaseTransaction,
+    request: R,
+) -> Result<Option<Pending<R>>, Error> {
+    let Ok(request) = Pending::verify(request) else {
+        return Ok(None);
+    };
+    if !R::is_coach_notice_owed(txn, request.id(), Utc::now().naive_utc()).await? {
+        return Ok(None);
+    }
+    R::mark_coach_notified(txn, request.id()).await?;
+    Ok(Some(request))
+}
+
+/// What `found` found, or `None` when the row it looked for is missing.
+pub(crate) fn unless_missing<T>(found: Result<T, Error>) -> Result<Option<T>, Error> {
+    match found {
+        Err(e) if e.is_not_found() => Ok(None),
+        found => found.map(Some),
+    }
 }

@@ -6,7 +6,7 @@
 //! commits. Accepting, or scheduling a session that names the request, settles it inside the
 //! session create, through [`Settle`].
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_relationship;
 use entity_api::coaching_session_request::{self as session_request, Pending};
 use futures::future::OptionFuture;
@@ -18,11 +18,14 @@ use crate::coaching_relationships::{self, AskPermit, SchedulingPermit};
 use crate::coaching_session::{
     parse_duration_minutes, publish_sessions_changed, with_permit, SessionDate,
 };
-use crate::emails::DeclinedNotice;
+use crate::emails::{DeclinedNotice, RequestNotice};
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
 use crate::organization::ensure_active;
-use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
+use crate::request::{
+    ensure_requester, lock_ask, record_coach_notice, unless_missing, verify_pending, Asking,
+    CoachNotice,
+};
 use crate::requested_time;
 use crate::search::visibility_for;
 use crate::{coaching_sessions, users, Id};
@@ -290,6 +293,66 @@ pub async fn decline(
     Ok(View::new(declined, relationship.organization_id))
 }
 
+/// The relationship request `request_id` was made in.
+async fn find_relationship_of(
+    db: &DatabaseConnection,
+    request_id: Id,
+) -> Result<coaching_relationships::Model, Error> {
+    let asked = session_request::find_by_id(db, request_id).await?;
+    Ok(coaching_relationship::find_by_id(db, asked.coaching_relationship_id).await?)
+}
+
+impl CoachNotice for Model {
+    const LABEL: &'static str = "session request";
+
+    async fn find_due_coach_notices(
+        db: &impl ConnectionTrait,
+        now: NaiveDateTime,
+        settle: TimeDelta,
+        limit: u64,
+    ) -> Result<Vec<Id>, Error> {
+        Ok(session_request::find_due_coach_notices(db, now, settle, limit).await?)
+    }
+
+    async fn is_coach_notice_owed(
+        db: &impl ConnectionTrait,
+        id: Id,
+        now: NaiveDateTime,
+    ) -> Result<bool, Error> {
+        Ok(session_request::is_coach_notice_owed(db, id, now).await?)
+    }
+
+    async fn mark_coach_notified(db: &impl ConnectionTrait, id: Id) -> Result<(), Error> {
+        Ok(session_request::mark_coach_notified(db, id).await?)
+    }
+
+    /// The email shows the request as the transaction locked it and is never sent once the
+    /// requested start passes.
+    async fn write_coach_notice(
+        db: &DatabaseConnection,
+        config: &Config,
+        request_id: Id,
+    ) -> Result<(), Error> {
+        // Loaded outside the transaction, which then only locks, checks, renders and writes.
+        let Some(relationship) = unless_missing(find_relationship_of(db, request_id).await)? else {
+            return Ok(());
+        };
+        let notice = RequestNotice::of_session_request(db, config, &relationship).await?;
+
+        let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
+        let locked = lock_request(&txn, &relationship, request_id, Error::not_found).await;
+        let Some((_, request)) = unless_missing(locked)? else {
+            return Ok(());
+        };
+        let Some(request) = record_coach_notice(&txn, request).await? else {
+            return Ok(());
+        };
+        notice.enqueue_session_request(&txn, &request).await?;
+        txn.commit().await.map_err(entity_api::error::Error::from)?;
+        Ok(())
+    }
+}
+
 /// Records that `caller` saw how their request `request_id` in `relationship` ended, keeping
 /// the first time; changes nothing unless it was accepted, declined or lapsed. Nobody else's
 /// page changes, so nobody is told.
@@ -386,8 +449,10 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
+    use std::collections::BTreeMap;
+
     use mockito::{Matcher, Server};
-    use sea_orm::{DatabaseBackend, MockDatabase};
+    use sea_orm::{DatabaseBackend, MockDatabase, Value};
 
     use super::*;
     use crate::goals;
@@ -531,6 +596,56 @@ mod tests {
                 "BEGIN",
                 "SELECT pg_advisory_xact_lock",
                 request_lock(&sql),
+                &format!("UPDATE {REQUESTS}"),
+                "SELECT pg_advisory_xact_lock",
+                OUTBOX_WRITE,
+                "COMMIT",
+            ],
+        );
+    }
+
+    /// Emailing the coach takes the pair lock, then locks the request row, rechecks that the
+    /// coach is owed it, records them emailed and writes the email last, taking the outbox's
+    /// conversation lock last before COMMIT.
+    #[tokio::test]
+    async fn notify_coach_locks_the_pair_then_the_request_and_writes_the_email_last() {
+        let relationship = coaching_relationship();
+        let request = pending(&relationship);
+        let notified = Model {
+            coach_notified_at: Some(Utc::now().fixed_offset()),
+            ..request.clone()
+        };
+        let db = MockDatabase::new(DatabaseBackend::Postgres)
+            // the pair lock, the outbox's conversation lock and its write
+            .append_exec_results([exec_ok(), exec_ok(), exec_ok()])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([
+                [participant(relationship.coach_id)],
+                [participant(relationship.coachee_id)],
+            ])
+            .append_query_results([[organization(relationship.organization_id)]])
+            .append_query_results([[relationship.clone()]])
+            .append_query_results([[request.clone()]])
+            .append_query_results([[BTreeMap::from([(
+                "id".to_string(),
+                Value::from(request.id),
+            )])]])
+            .append_query_results([[notified]])
+            .into_connection();
+
+        crate::request::notify_coach::<Model>(&db, &composing(), request.id)
+            .await
+            .expect("the coach is emailed");
+
+        let sql = statements(db);
+        assert_in_order(
+            &sql,
+            &[
+                "BEGIN",
+                "SELECT pg_advisory_xact_lock",
+                request_lock(&sql),
+                &format!(r#"SELECT "coaching_session_requests"."id" FROM {REQUESTS} INNER JOIN"#),
                 &format!("UPDATE {REQUESTS}"),
                 "SELECT pg_advisory_xact_lock",
                 OUTBOX_WRITE,

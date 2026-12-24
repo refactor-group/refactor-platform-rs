@@ -16,7 +16,7 @@ use sea_orm::{
 };
 use service::config::Config;
 
-use super::{accept, ask, decline, mark_seen, notify_coach, withdraw};
+use super::{accept, ask, decline, mark_seen, withdraw};
 use crate::coaching_relationship::get_relationship_with_user_names_for_caller;
 use crate::coaching_relationship_kind::Seat;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
@@ -26,16 +26,17 @@ use crate::coaching_session_series::{
 };
 use crate::error::Error;
 use crate::events::EventPublisher;
+use crate::request::notify_coach;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{only_relationship_email, relationship_emails, rows};
 use crate::test_utils::jobs::pending_reschedule_tick;
 use crate::test_utils::model::weekly;
-use crate::test_utils::request::{ended, pending, SETTLE};
+use crate::test_utils::request::{ended, pending, PAST_THE_SETTLE, SETTLE};
 use crate::test_utils::sqlite::fixture::{
-    archive_organization, change_move_request, make_colleagues, member_relationship, permit,
-    record_move, remove_roles, request_move, seed_content_free_session, seed_relationship,
-    seed_session_starting_in, set_requested_start,
+    age_move_request, archive_organization, change_move_request, delete_leaving_orphans,
+    make_colleagues, member_relationship, permit, record_move, remove_roles, request_move,
+    seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
@@ -1870,10 +1871,6 @@ async fn marking_the_coach_emailed_refuses_a_request_that_ended() {
     .await;
 }
 
-/// Older than [`SETTLE`] and the sweep's default settle period, so a request made this long
-/// ago is owed its email.
-const PAST_THE_SETTLE: TimeDelta = TimeDelta::minutes(11);
-
 impl Scene {
     /// One tick of the pending reschedule sweep under `config`; returns how many it handled of
     /// those it tried.
@@ -1888,7 +1885,7 @@ impl Scene {
 
     /// Emails request `request_id`'s coach as the sweep would, past its owed read.
     async fn notify_coach(&self, request_id: Id) {
-        notify_coach(&self.db, &composing(), request_id)
+        notify_coach::<Model>(&self.db, &composing(), request_id)
             .await
             .expect("the coach notice is handled");
     }
@@ -1909,14 +1906,7 @@ impl Scene {
 
     /// Makes request `request_id` `ago` old.
     async fn age(&self, request_id: Id, ago: TimeDelta) {
-        self.change_request(
-            request_id,
-            coaching_session_move_requests::ActiveModel {
-                created_at: Set((Utc::now() - ago).into()),
-                ..Default::default()
-            },
-        )
-        .await;
+        age_move_request(&self.db, request_id, ago).await;
     }
 }
 
@@ -2130,7 +2120,7 @@ async fn a_request_whose_session_was_deleted_is_handled() {
             .expect("the session is deleted");
 
         s.notify_coach(request.id).await;
-        notify_coach(&s.db, &composing(), Id::new_v4())
+        notify_coach::<Model>(&s.db, &composing(), Id::new_v4())
             .await
             .expect("a request that is gone is handled");
 
@@ -2194,16 +2184,7 @@ async fn a_request_whose_email_can_never_be_built_is_recorded_handled_and_holds_
             .request_on(other_session, Status::Pending, PAST_THE_SETTLE)
             .await;
         // Orphan the first request's coach so its email names a user that is missing.
-        s.db.execute_unprepared("PRAGMA foreign_keys = OFF")
-            .await
-            .expect("foreign keys are paused");
-        users::Entity::delete_by_id(s.coach)
-            .exec(&s.db)
-            .await
-            .expect("the coach is deleted");
-        s.db.execute_unprepared("PRAGMA foreign_keys = ON")
-            .await
-            .expect("foreign keys are restored");
+        delete_leaving_orphans::<users::Entity>(&s.db, s.coach).await;
 
         assert_eq!(s.sweep().await, (2, 2));
 
@@ -2229,7 +2210,7 @@ async fn a_database_failure_leaves_the_request_owed() {
             .await
             .expect("the outbox is dropped");
 
-        notify_coach(&s.db, &composing(), request.id)
+        notify_coach::<Model>(&s.db, &composing(), request.id)
             .await
             .expect_err("the outbox write fails");
 
