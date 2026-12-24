@@ -347,7 +347,9 @@ pub(crate) async fn create(
     let organization = ensure_active(db, coaching_relationship.organization_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &coaching_relationship).await?;
     ensure_required_participants_are_members(&coaching_relationship, &member_ids)?;
-    // Before the meeting link and the document, so a request that can't settle costs neither.
+    // Before the meeting link and the document, so a request that can't settle usually costs
+    // neither. Unlocked: a racing settle can still pass here and fail at `lock_settled`, which
+    // discards the document but not a provider meeting.
     coaching_session_request::ensure_settleable(db, settle, coaching_relationship.id).await?;
     let owner_id = coaching_relationship.schedule_owner_id(acting_user_id);
 

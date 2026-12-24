@@ -57,7 +57,8 @@ impl Settle {
 
 /// Checks, without locking, that `settle`'s request in relationship `relationship_id` can be
 /// settled, so a session create that can't settle it stops before it makes a meeting link or
-/// a document.
+/// a document. Best-effort: two creates settling one request can both pass, and
+/// `lock_settled` refuses the loser.
 ///
 /// Refuses: a request of another relationship or none (422 `invalid_session_request`); a
 /// request no longer pending (409 `session_request_not_pending`, with `status`); when
