@@ -70,6 +70,14 @@ pub fn refusal(err: Error) -> (u16, serde_json::Value) {
     }
 }
 
+/// Fails unless `result` is refused because the coach is busy, with nothing but the reason.
+pub fn assert_coach_busy<T>(result: Result<T, Error>) {
+    assert_eq!(
+        refusal(result.err().expect("refused")),
+        (409, serde_json::json!({ "reason": "coach_busy" }))
+    );
+}
+
 /// The status a refused request answers with, and its `details.reason`.
 pub fn refusal_reason(err: Error) -> (u16, String) {
     let (status, details) = refusal(err);

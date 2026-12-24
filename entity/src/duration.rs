@@ -15,6 +15,8 @@
 
 use std::fmt;
 
+use chrono::TimeDelta;
+
 pub const MIN_DURATION_MINUTES: i16 = 1;
 pub const MAX_DURATION_MINUTES: i16 = 480;
 const DEFAULT_DURATION_MINUTES: i16 = 60;
@@ -64,6 +66,12 @@ impl TryFrom<i16> for Duration {
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
         Self::new(value)
+    }
+}
+
+impl From<Duration> for TimeDelta {
+    fn from(duration: Duration) -> Self {
+        TimeDelta::minutes(duration.0.into())
     }
 }
 
@@ -140,6 +148,14 @@ mod tests {
     #[test]
     fn new_accepts_min() {
         assert_eq!(Duration::new(1).unwrap().minutes(), 1);
+    }
+
+    #[test]
+    fn converts_to_its_minutes_as_a_time_delta() {
+        assert_eq!(
+            TimeDelta::from(Duration::new(45).unwrap()),
+            TimeDelta::minutes(45)
+        );
     }
 
     #[test]
