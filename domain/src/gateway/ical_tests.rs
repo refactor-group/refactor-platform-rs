@@ -1,6 +1,6 @@
 use super::*;
 use crate::coaching_session::{Frequency, Recurrence};
-use crate::test_utils::model::weekly;
+use crate::test_utils::model::{counted, on, weekly};
 use chrono::{NaiveDate, NaiveDateTime, Weekday};
 use chrono_tz::America::New_York;
 
@@ -99,13 +99,7 @@ fn recurring_biweekly_rrule() {
 
 #[test]
 fn recurring_weekly_byday_count() {
-    let rule = Recurrence {
-        frequency: Frequency::Weekly,
-        interval: 1,
-        by_weekdays: Some(vec![Weekday::Mon, Weekday::Wed]),
-        count: Some(8),
-        until: None,
-    };
+    let rule = on(&[Weekday::Mon, Weekday::Wed], Frequency::Weekly, 8);
     let out = build(&invite(
         person(COACH),
         person(COACHEE),
@@ -174,11 +168,8 @@ fn summary_agrees_with_emitted_rrule() {
 
     for (frequency, interval) in cases {
         let rule = Recurrence {
-            frequency,
             interval,
-            by_weekdays: None,
-            count: Some(4),
-            until: None,
+            ..counted(frequency, 4)
         };
         let summary = rule.summary();
         let out = build(&invite(
@@ -258,7 +249,7 @@ fn override_instance_never_carries_an_rrule() {
     assert!(out.contains("RECURRENCE-ID;TZID=America/New_York:20260908T150000"));
 }
 
-/// A six-week weekly series anchored in `tz`, or a one-off when `weekly` is false.
+/// A six-week weekly series anchored in `tz`, or a one-off when `recurring` is false.
 fn invite_in(tz: chrono_tz::Tz, recurring: bool) -> IcsInvite<'static> {
     let recurrence = recurring.then_some(weekly(6));
     invite(person(COACH), person(COACHEE), tz, recurrence)

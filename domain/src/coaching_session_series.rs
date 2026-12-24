@@ -1308,7 +1308,6 @@ mod sqlite_tests;
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
-    use crate::coaching_session::Frequency;
     use crate::coaching_session_images;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::pointing_at_tiptap;
@@ -1787,11 +1786,8 @@ mod tests {
             .append_query_results(vec![vec![coach_row("UTC")]])
             .into_connection();
         let bad_rule = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(3),
             until: Some(start() + chrono::Duration::days(21)),
+            ..weekly(3)
         };
         let result = create_with_sessions(
             &db,

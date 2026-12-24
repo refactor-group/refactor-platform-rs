@@ -449,7 +449,7 @@ mod dst_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::model::{counted, weekly};
+    use crate::test_utils::model::{counted, on, weekly};
     use chrono::{NaiveDate, NaiveTime};
     use chrono_tz::UTC;
 
@@ -629,13 +629,7 @@ mod tests {
     #[test]
     fn expand_daily_with_count() {
         let start = dt(2026, 6, 1, 9, 0);
-        let r = Recurrence {
-            frequency: Frequency::Daily,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(4),
-            until: None,
-        };
+        let r = counted(Frequency::Daily, 4);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -651,13 +645,7 @@ mod tests {
     #[test]
     fn expand_daily_with_interval_3() {
         let start = dt(2026, 6, 1, 9, 0);
-        let r = Recurrence {
-            frequency: Frequency::Daily,
-            interval: 3,
-            by_weekdays: None,
-            count: Some(3),
-            until: None,
-        };
+        let r = cadence(Frequency::Daily, 3);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -704,13 +692,7 @@ mod tests {
     #[test]
     fn expand_weekly_interval_2() {
         let start = dt(2026, 6, 1, 9, 0);
-        let r = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 2,
-            by_weekdays: None,
-            count: Some(3),
-            until: None,
-        };
+        let r = cadence(Frequency::Weekly, 2);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -728,13 +710,7 @@ mod tests {
     fn expand_weekly_mon_wed() {
         // Start Monday 2026-06-01, alternate Mon+Wed for 6 sessions = 3 weeks.
         let start = dt(2026, 6, 1, 10, 0);
-        let r = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: Some(vec![Weekday::Mon, Weekday::Wed]),
-            count: Some(6),
-            until: None,
-        };
+        let r = on(&[Weekday::Mon, Weekday::Wed], Frequency::Weekly, 6);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -753,13 +729,11 @@ mod tests {
     fn expand_weekly_tue_thu_fri_starting_thursday() {
         // Start on Thursday; only Thu+Fri of week 0 emit (not Tue, which is before start).
         let start = dt(2026, 6, 4, 10, 0); // Thursday
-        let r = Recurrence {
-            frequency: Frequency::Weekly,
-            interval: 1,
-            by_weekdays: Some(vec![Weekday::Tue, Weekday::Thu, Weekday::Fri]),
-            count: Some(5),
-            until: None,
-        };
+        let r = on(
+            &[Weekday::Tue, Weekday::Thu, Weekday::Fri],
+            Frequency::Weekly,
+            5,
+        );
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -777,13 +751,7 @@ mod tests {
     fn expand_biweekly_with_by_weekdays() {
         // Biweekly Mon+Wed: pattern is Mon+Wed of week 0, skip week 1, Mon+Wed of week 2…
         let start = dt(2026, 6, 1, 10, 0); // Monday
-        let r = Recurrence {
-            frequency: Frequency::Biweekly,
-            interval: 1,
-            by_weekdays: Some(vec![Weekday::Mon, Weekday::Wed]),
-            count: Some(4),
-            until: None,
-        };
+        let r = on(&[Weekday::Mon, Weekday::Wed], Frequency::Biweekly, 4);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -801,13 +769,7 @@ mod tests {
     #[test]
     fn expand_monthly_simple() {
         let start = dt(2026, 6, 15, 10, 0);
-        let r = Recurrence {
-            frequency: Frequency::Monthly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(3),
-            until: None,
-        };
+        let r = counted(Frequency::Monthly, 3);
         let occ = expand_recurrence(start, &r, UTC).unwrap();
         assert_eq!(
             occ,
@@ -822,13 +784,7 @@ mod tests {
     /// Clients disagree on months without the start day, so such a series cannot exist.
     #[test]
     fn expand_monthly_rejects_start_days_after_28() {
-        let r = Recurrence {
-            frequency: Frequency::Monthly,
-            interval: 1,
-            by_weekdays: None,
-            count: Some(4),
-            until: None,
-        };
+        let r = counted(Frequency::Monthly, 4);
         [29, 30, 31].into_iter().for_each(|day| {
             let err = expand_recurrence(dt(2026, 1, day, 10, 0), &r, UTC).unwrap_err();
             assert_eq!(err, RecurrenceError::MonthlyStartDayTooLate, "day {day}");
@@ -849,13 +805,7 @@ mod tests {
     #[test]
     fn expand_rejects_count_exceeding_max_occurrences() {
         let start = dt(2026, 1, 1, 10, 0);
-        let r = Recurrence {
-            frequency: Frequency::Daily,
-            interval: 1,
-            by_weekdays: None,
-            count: Some((MAX_RECURRING_OCCURRENCES as u32) + 5),
-            until: None,
-        };
+        let r = counted(Frequency::Daily, (MAX_RECURRING_OCCURRENCES as u32) + 5);
         let err = expand_recurrence(start, &r, UTC).unwrap_err();
         assert!(matches!(err, RecurrenceError::TooManyOccurrences { .. }));
     }
