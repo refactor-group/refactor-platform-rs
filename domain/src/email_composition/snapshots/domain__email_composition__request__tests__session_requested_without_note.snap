@@ -1,5 +1,5 @@
 ---
-source: domain/src/email_composition/session_request_tests.rs
+source: domain/src/email_composition/request_tests.rs
 expression: "copy(&SessionRequested { note: None, ..session_requested() })"
 ---
 Subject: Alex Smith asked for a new coaching session on Thu, Mar 5

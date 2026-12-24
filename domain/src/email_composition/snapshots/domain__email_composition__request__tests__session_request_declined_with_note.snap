@@ -1,5 +1,5 @@
 ---
-source: domain/src/email_composition/session_request_tests.rs
+source: domain/src/email_composition/request_tests.rs
 expression: copy(&session_request_declined())
 ---
 Subject: Alex Smith can't make your requested coaching session on Thu, Mar 5

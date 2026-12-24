@@ -1,5 +1,5 @@
 ---
-source: domain/src/email_composition/move_request_tests.rs
+source: domain/src/email_composition/request_tests.rs
 expression: copy(&move_declined())
 ---
 Subject: Alex Smith kept your coaching session on Wed, Mar 4

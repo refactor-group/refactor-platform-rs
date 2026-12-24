@@ -1,5 +1,5 @@
 ---
-source: domain/src/email_composition/move_request_tests.rs
+source: domain/src/email_composition/request_tests.rs
 expression: "copy(&MoveRequested { note: None, ..move_requested() })"
 ---
 Subject: Alex Smith asked to move your coaching session on Wed, Mar 4
