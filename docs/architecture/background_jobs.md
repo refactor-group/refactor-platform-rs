@@ -90,7 +90,7 @@ flowchart LR
     SR -->|"send via Resend"| R["Resend"]
     ADR -->|"page owed (action, assignee) pairs;\nrecord each and write its digest\nin one transaction (upsert ON CONFLICT)"| DB
     PRS -->|"claim due rows and owed invites\n(lease, SKIP LOCKED)"| DB
-    PRS -->|"write reschedules, owed invites and\nmove request coach emails to the email outbox"| DB
+    PRS -->|"write reschedules, owed invites and\nmove and session request coach emails\nto the email outbox"| DB
     S -->|spawn| TAE
     S -->|spawn| TAP
     SCAN -.->|wakes| TAE
@@ -187,10 +187,14 @@ everyone owed, so the sweep does not announce the same move again. The reminder'
 claim does not fit here because the row is the work item itself and must be reclaimable,
 not a record of what was sent.
 
-A move request's coach email takes no claim. The sweep reads the requests owed one, then
-each is written in a transaction that locks the session and then the request, rechecks the
-same rule, stamps `coach_notified_at` only while it is unset and writes the email, so two
-sweeps write it once. A database failure leaves the request owed for the next tick. Any other
+A request's coach email, for a move request or a session request, takes no claim. The sweep
+reads the requests of each kind owed one, then each is written in a transaction that takes
+the lock its kind's writes take first (the session for a move request, the relationship's
+pair for a session request) and then locks the request, rechecks the same rule, stamps
+`coach_notified_at` only while it is unset and writes the email, so two sweeps write it once.
+Neither kind is owed an email once a participant has left the organization or the
+organization is archived. A failed read of one kind is logged and leaves the other kind's
+requests to be emailed. A database failure leaves the request owed for the next tick. Any other
 failure (an email that does not render, a row it names that is missing) would recur on every
 tick and keep the oldest requests in the batch, so the request is stamped in a write of its
 own, unemailed, and logged at ERROR with its id and the error's kind.
@@ -209,7 +213,7 @@ drains over several ticks instead of in one burst of work.
 | `email-outbox-purge` | 1h | After interval | Deletes sent `email_outbox` rows after 7 days and failed rows after 90. |
 | `transcript-analysis-effects` | 60s, and on each wake | Immediately | Runs the effects completed transcript scans owe, in batches of 10 until a batch comes back short; see [Effects](transcript_suggestions.md#effects). Always scheduled, so effects owed while `ASSEMBLY_AI_API_KEY` was set still run. |
 | `transcript-analysis-effects-purge` | 1h | After interval | Deletes failed `transcript_analysis_effects` rows 90 days after they failed. |
-| `coaching-session-pending-reschedule` | 15s | Immediately | Emails a single session's net reschedule once it settles (`SESSION_RESCHEDULE_SETTLE_SECONDS`, default 60, capped by `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS`, default 300). Writes the composed email to the email outbox, restamps each member's notice and settles the row in one transaction. Always scheduled: without `FRONTEND_BASE_URL` it drops due rows unsent, since a pending row suppresses the session's reminder. Also settles invites owed after a kind switch, a session's or a series', writing each to the email outbox with its `SEQUENCE` bump. Last, when `FRONTEND_BASE_URL` is set, emails the coach of each move request pending for the settle period, at most 20 a tick, recording `coach_notified_at` and writing the email in one transaction; see [Move Requests](email_notifications.md#move-requests). |
+| `coaching-session-pending-reschedule` | 15s | Immediately | Emails a single session's net reschedule once it settles (`SESSION_RESCHEDULE_SETTLE_SECONDS`, default 60, capped by `SESSION_RESCHEDULE_SETTLE_MAX_SECONDS`, default 300). Writes the composed email to the email outbox, restamps each member's notice and settles the row in one transaction. Always scheduled: without `FRONTEND_BASE_URL` it drops due rows unsent, since a pending row suppresses the session's reminder. Also settles invites owed after a kind switch, a session's or a series', writing each to the email outbox with its `SEQUENCE` bump. Last, when `FRONTEND_BASE_URL` is set, emails the coach of each move request and each session request pending for the settle period, at most 20 of each kind a tick, recording `coach_notified_at` and writing the email in one transaction; see [Move Requests](email_notifications.md#move-requests) and [Session Requests](email_notifications.md#session-requests). |
 | `meeting-recording-stall` | 15m | Immediately | Claims up to 25 recordings with a bot that have not ended and have not changed for `MEETING_RECORDING_STALL_TIMEOUT_MINUTES` (default 60), stamping each changed so one left unsettled waits a full timeout before its next check. Asks Recall.ai about each, then completes and transcribes one whose bot recorded, fails one whose bot left without recording with the reason, and leaves the rest. A recording older than Recall.ai's 7-day retention is failed as `recording_expired` rather than transcribed late, and a bot Recall.ai no longer knows fails its recording only past that retention. End times come from when Recall.ai says the bot left the call. Every write is conditional on the recording not having ended. Not scheduled when Recall.ai is not configured. |
 | `active-users` | 5m | After interval | Logs `[active-users] active=N inactive=N sse_connections=N` for the observability dashboard: distinct signed-in users (unexpired sessions) with and without an open SSE connection. Lives in `web`, not `domain/src/jobs/`, because it reads the SSE registry. Waits one interval so tabs reconnect after a restart before the first count. The line's format is shared with `refactor-platform-observability`. |
 

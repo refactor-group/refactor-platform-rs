@@ -25,7 +25,8 @@ coach is owed an email, oldest first, at most 20 a tick. A request is owed one w
 - its `requested_start` and its session's start are both still ahead;
 - its session has no `coaching_session_pending_reschedules` row (a change participants
   haven't been told);
-- the coach and the coachee are both still in the relationship's organization.
+- the coach and the coachee are both still in the relationship's organization, and it is not
+  archived.
 
 For each, one transaction locks the session and then the request, rechecks the same rule,
 sets `coach_notified_at` and writes one `email_outbox` row of kind `move_requested` to the

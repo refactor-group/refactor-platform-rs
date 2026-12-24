@@ -24,30 +24,32 @@ domain/templates/email/
   base.html  base.txt        the layout: logo, card with title and greeting, content, footer
   macros.html                the details block and its rows, the notice, Now/Before, the button
   macros.txt                 the note line of a text body
-  <kind>.html  <kind>.txt    one pair per email
+  <kind>.html  <kind>.txt    one pair per email, except requested and declined
+  requested.*  declined.*    the requested and declined emails of both kinds of request
 domain/src/email_composition/
   mod.rs       Email, compose, Brand, Person, When, Parties, Actor, templates!
   session.rs   SessionScheduled, SessionRescheduled, SessionCancelled, SessionReminder
   series.rs    SeriesScheduled, SeriesRescheduled, SeriesCancelled
   action.rs    ActionAssigned, ActionsDue
   suggestion.rs  SuggestedActions
-  move_request.rs  MoveRequested, MoveDeclined
-  session_request.rs  SessionRequested, SessionRequestDeclined
+  request.rs   Requested<K>, Declined<K> over Move and NewSession: MoveRequested,
+               MoveDeclined, SessionRequested, SessionRequestDeclined
   organization.rs  AddedToOrganization
   account.rs   Welcome, PasswordReset
 ```
 
 Each email is a struct of facts already formatted for its recipient: dates in their zone,
 the session label from the relationship's kind, the other participant. Templates only lay
-those facts out. A fact that is sometimes absent is an `Option` (a previous time, a session
+those facts out. An email about a relationship names its `Addressee` from its `Parties`. A fact that is sometimes absent is an `Option` (a previous time, a session
 title); one that changes the copy is an enum (`CancelReason`, `Scope`, `Actor`), matched in
 the template.
 
 ```rust
 pub trait Email: Bodies {
     const KIND: &'static str;          // the outbox `kind`
-    fn recipient(&self) -> &Person;    // the `to:` address and the greeting
-    fn organization_name(&self) -> &str; // the footer's organization
+    fn addressee(&self) -> Addressee<'_>; // who receives it and the organization they get it from
+    fn recipient(&self) -> &Person { /* the addressee's */ }       // the `to:` address and the greeting
+    fn organization_name(&self) -> &str { /* the addressee's */ }  // the footer's organization
     fn reason(&self) -> String { /* "you have sessions with {org} on Refactor Coach" */ } // why the footer says they got it
     fn subject(&self) -> String;
     fn attachments(&self) -> Vec<Attachment> { Vec::new() }
@@ -171,7 +173,8 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   that has stayed pending for the settle period, in a transaction that locks the session and
   then the request, rechecks that the coach is still owed it and records them emailed. A
   `RequestNotice` loads the parties before the transaction (whom it reaches is the sweep's
-  owed rule);
+  owed rule); the request row's `RequestEmails` impl names the page, builds the copy and sets
+  the deadline;
   inside it the copy is rendered from the session and request as locked: the other
   participant's name, the session's start (Now) and the requested start, each in the coach's
   zone, the requester's note, and a "Review request" button to the session page. It goes in
@@ -187,6 +190,19 @@ lists the topics, goals and actions of an `Agenda` given when it is written:
   requester's zone, the coach's note, and an "Open session" button. It goes in the
   relationship's conversation and carries no calendar part. A load or render failure costs
   only the email; the decline still commits.
+- **Session requested**: written by the same sweep step and `RequestNotice` as the
+  move-requested email, in a transaction that takes the relationship's pair lock and then
+  locks the request. The copy is rendered from the request as locked: the other participant's
+  name, the requested start in the coach's zone, the length ("1 hour", in the preheader too),
+  the requester's note, and a "Review request" button to `/dashboard?session_request={id}`.
+  Its deadline is the requested start.
+- **Session request declined**: written by the decline through `DeclinedNotice`, as the
+  move-declined email is: the coach's name, the start they asked for in the requester's zone,
+  the coach's note, and an "Open dashboard" button to `/dashboard`.
+- Both kinds share the `requested` and `declined` templates. `Requested<K>` and `Declined<K>`
+  carry the request kind `K` (`Move`, holding the session's current start, or `NewSession`,
+  holding the length), and each template matches on `kind.ask()` for the lines only one kind
+  shows. The kind also gives each email its outbox `kind`.
 - **Added to organization**: the grant of a role to an existing user writes their email in
   its transaction, after the membership, relationship and audit writes. Everything it names
   is already read on that transaction (the organization, the locked user, and how many
@@ -232,11 +248,11 @@ Production refuses to start without `FRONTEND_BASE_URL`, next to the email provi
 ## Tests
 
 - `email_composition/session_tests.rs`, `series_tests.rs`, `action_tests.rs`,
-  `organization_tests.rs`, `account_tests.rs`, `move_request_tests.rs`: one snapshot
+  `organization_tests.rs`, `account_tests.rs`, `request_tests.rs`: one snapshot
   of the subject, preheader and text per email and per branch that changes its copy, plus a
   test per optional fact shown both ways.
 - `email_composition/tests.rs`: one HTML snapshot (the session-scheduled email) as the
-  layout's contract; escaping of user text, a move request's note and its author included; every HTML link present in the text; what
+  layout's contract; escaping of user text, a request's note and its author included; every HTML link present in the text; what
   `compose` addresses and attaches; the inlined stylesheet keeping its `@media` rules.
 - CI runs with `INSTA_UPDATE=no`, so a changed email fails until its snapshot is reviewed
   and accepted (`cargo insta review`, or rerun with `INSTA_UPDATE=always` and read the diff).
