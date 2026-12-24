@@ -567,6 +567,13 @@ async fn each_refusal_reaches_the_wire_with_its_reason() {
             (StatusCode::CONFLICT, "requested_time_passed".into())
         );
 
+        seed_session_starting_in(app.db(), r1, TimeDelta::days(8)).await;
+        let reply = ask(&mut app, ask_body(8)).await;
+        assert_eq!(
+            refusal(reply.status, &reply.body),
+            (StatusCode::CONFLICT, "coach_busy".into())
+        );
+
         let coach = app.fixture.user(Caller::Coach);
         let notice = json!({ "reschedule_notice_hours": 720 });
         let reply = app

@@ -117,9 +117,14 @@ impl Model {
         self.date <= now
     }
 
+    /// How long this session runs.
+    pub fn length(&self) -> TimeDelta {
+        TimeDelta::minutes(self.duration_minutes.into())
+    }
+
     /// When this session ends, naive UTC like `date`.
     pub fn ends_at(&self) -> DateTime {
-        self.date + TimeDelta::minutes(self.duration_minutes.into())
+        self.date + self.length()
     }
 }
 

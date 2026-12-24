@@ -1,9 +1,11 @@
 //! The time rules every request for a session start checks.
 
 use chrono::{NaiveDateTime, TimeDelta};
+use sea_orm::ConnectionTrait;
 
+use crate::busy_time::{self, Viewer};
 use crate::error::{reason, Error};
-use crate::requests;
+use crate::{requests, Id};
 
 /// Refuses (422) a requested start that has passed by `now`.
 pub(crate) fn ensure_not_in_past(
@@ -46,6 +48,25 @@ pub(crate) fn ensure_outside_notice(
             reason::INSIDE_NOTICE_PERIOD,
             message,
             serde_json::json!({ "notice_hours": notice_hours }),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses (409) `length` from `start` overlapping one of the viewed coach's sessions other
+/// than `except_session_id`.
+pub(crate) async fn ensure_coach_free(
+    db: &impl ConnectionTrait,
+    coach: &Viewer,
+    start: NaiveDateTime,
+    length: TimeDelta,
+    except_session_id: Option<Id>,
+) -> Result<(), Error> {
+    if busy_time::is_busy(db, coach, start..start + length, except_session_id).await? {
+        return Err(Error::conflict_because(
+            reason::COACH_BUSY,
+            "The coach already has a session at that time.",
+            serde_json::json!({}),
         ));
     }
     Ok(())

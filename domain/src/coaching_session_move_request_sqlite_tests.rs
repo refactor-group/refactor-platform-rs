@@ -35,13 +35,14 @@ use crate::test_utils::request::{self as shared, ended, pending, PAST_THE_SETTLE
 use crate::test_utils::sqlite::fixture::{
     age_move_request, change_move_request, delete_leaving_orphans, make_colleagues,
     member_relationship, permit, record_move, remove_roles, request_move,
-    seed_content_free_session, seed_relationship, seed_session_starting_in, set_requested_start,
+    seed_content_free_session, seed_relationship, seed_session, seed_session_starting_in,
+    set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
 };
 use crate::test_utils::sqlite::{
-    a_month_ahead, database, minute, mirrored_database, refusal, refusal_reason,
+    a_month_ahead, assert_coach_busy, database, minute, mirrored_database, refusal, refusal_reason,
     seed_coaching_session, seed_membership, seed_organization, seed_user, set, within_time_limit,
     Params,
 };
@@ -758,6 +759,17 @@ impl Scene {
         .expect("the sessions move");
     }
 
+    /// Another session of the relationship, starting `later` than the scene's session.
+    async fn another_session_later(&self, later: TimeDelta) -> Id {
+        seed_session(
+            &self.db,
+            self.relationship_id,
+            None,
+            self.session().await.date + later,
+        )
+        .await
+    }
+
     /// The coach's notice, in hours.
     async fn set_coach_notice(&self, hours: i16) {
         users::ActiveModel {
@@ -927,6 +939,62 @@ async fn asking_when_the_coach_left_the_organization_is_refused() {
         );
         assert_eq!(details["user_id"], s.coach.to_string());
         assert_eq!(statuses(&s.db).await, BTreeMap::new());
+    })
+    .await;
+}
+
+/// MOVE-26
+#[tokio::test]
+async fn asking_onto_another_of_the_coachs_sessions_is_refused_but_onto_its_own_time_is_not() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        s.another_session_later(TimeDelta::hours(3)).await;
+
+        assert_coach_busy(s.ask_later(TimeDelta::minutes(150)).await);
+        assert_eq!(statuses(&s.db).await, BTreeMap::new());
+        let asked = s
+            .ask_later(TimeDelta::minutes(30))
+            .await
+            .expect("a slot overlapping only the session itself is asked for");
+        assert_eq!(move_request(&s.db, asked.id).await.status, Status::Pending);
+    })
+    .await;
+}
+
+/// MOVE-26
+#[tokio::test]
+async fn the_requested_time_is_as_long_as_the_session_not_the_coachs_default() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        coaching_sessions::ActiveModel {
+            id: Set(s.session_id),
+            duration_minutes: Set(30),
+            ..Default::default()
+        }
+        .update(&s.db)
+        .await
+        .expect("the session is shortened");
+        s.another_session_later(TimeDelta::hours(2)).await;
+
+        s.ask_later(TimeDelta::minutes(90))
+            .await
+            .expect("a 30-minute slot ending as the other session starts is asked for");
+    })
+    .await;
+}
+
+/// MOVE-27
+#[tokio::test]
+async fn accepting_a_request_the_coachs_calendar_now_clashes_with_still_moves_the_session() {
+    within_time_limit(async {
+        let s = upcoming().await;
+        let request = s.ask_later(TimeDelta::hours(2)).await.expect("asked");
+        s.another_session_later(TimeDelta::hours(2)).await;
+
+        let accepted = s.accept(request.id).await.expect("the request is accepted");
+
+        assert_eq!(accepted.status, Status::Accepted);
+        assert_eq!(s.session().await.date, request.requested_start);
     })
     .await;
 }

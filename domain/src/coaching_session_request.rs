@@ -154,6 +154,7 @@ pub async fn find_shown_to_caller(
 /// longer in the organization (409 `participant_not_a_member`); an archived organization (409
 /// `organization_archived`); a start that has passed (422 `requested_start_in_past`); a
 /// start closer than the coach's notice (409 `inside_notice_period`, with `notice_hours`); a
+/// requested time overlapping one of the coach's sessions (409 `coach_busy`); a
 /// `replaces_request_id` naming one of the relationship's ended requests (409
 /// `session_request_not_pending`, with `status`) or any other request (422
 /// `invalid_session_request`); a note over [`MAX_NOTE_LEN`] characters (422).
@@ -171,6 +172,7 @@ pub async fn ask(
         relationship,
         requester,
         coach,
+        coach_viewer,
     } = lock_ask(&txn, permit).await?;
     ensure_active(&txn, relationship.organization_id).await?;
     let now = Utc::now().naive_utc();
@@ -182,6 +184,9 @@ pub async fn ask(
         now,
         format!("Sessions can't be requested within {notice_hours} hours of their start."),
     )?;
+    let duration = coach.default_session_duration();
+    requested_time::ensure_coach_free(&txn, &coach_viewer, requested_start, duration.into(), None)
+        .await?;
     let replaced = session_request::find_pending_for_update(&txn, relationship.id).await?;
     ensure_replaces(&txn, relationship.id, replaces_request_id).await?;
     if let Some(replaced) = replaced {
@@ -192,7 +197,7 @@ pub async fn ask(
         relationship.id,
         requester.id,
         requested_start,
-        coach.default_session_duration(),
+        duration,
         note,
     )
     .await?;
@@ -494,13 +499,19 @@ mod tests {
             ..replaced.clone()
         };
         let created = pending(&relationship);
+        let coach = member(&relationship, relationship.coach_id);
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_exec_results([exec_ok()])
             .append_query_results([[relationship.clone()]])
             .append_query_results([[(coachee.clone(), coachee.roles[0].clone())]])
             .append_query_results([both_participants_are_members(&relationship)])
-            .append_query_results([[member(&relationship, relationship.coach_id)]])
+            .append_query_results([[coach.clone()]])
+            // The pair the requester may view the coach's busy times through.
+            .append_query_results([[relationship.clone()]])
             .append_query_results([[organization(relationship.organization_id)]])
+            // The coach, then none of their sessions in the requested slot.
+            .append_query_results([[(coach.clone(), coach.roles[0].clone())]])
+            .append_query_results([Vec::<coaching_sessions::Model>::new()])
             .append_query_results([[replaced.clone()], [withdrawn], [created.clone()]])
             // The coach has left by the time the members are told.
             .append_query_results([members(&[relationship.coachee_id])])
