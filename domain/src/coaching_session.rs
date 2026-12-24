@@ -24,7 +24,7 @@ use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
 use crate::meeting_provider::{MeetingProperties, Provider};
 use crate::oauth_connections;
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 use crate::search::visibility_for;
 use crate::{users, Actor, Id};
 use chrono::{DurationRound, NaiveDateTime, TimeDelta, Utc};
@@ -344,8 +344,7 @@ pub(crate) async fn create(
     let coaching_relationship =
         coaching_relationship::find_by_id(db, coaching_session_model.coaching_relationship_id)
             .await?;
-    let organization = organization::find_by_id(db, coaching_relationship.organization_id).await?;
-    ensure_not_archived(&organization)?;
+    let organization = ensure_active(db, coaching_relationship.organization_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &coaching_relationship).await?;
     ensure_required_participants_are_members(&coaching_relationship, &member_ids)?;
     // Before the meeting link and the document, so a request that can't settle costs neither.

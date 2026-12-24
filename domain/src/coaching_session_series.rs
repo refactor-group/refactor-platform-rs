@@ -29,6 +29,7 @@ use crate::error::{EntityErrorKind, InternalErrorKind};
 use crate::gateway::ical;
 use crate::gateway::mailer;
 use crate::gateway::tiptap::TiptapDocument;
+use crate::organization::ensure_active;
 use crate::{Actor, Id};
 use chrono::{NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
@@ -92,7 +93,7 @@ impl SeriesRule {
 
 /// Create a series and materialize its sessions in a single transaction.
 ///
-/// 1. Refuses when the coachee is no longer a member of the relationship's organization.
+/// 1. Refuses an archived organization, or a coachee no longer a member of it.
 /// 2. Expands and validates the recurrence rule.
 /// 3. Resolves the schedule owner's effective duration via the defaulting cascade.
 /// 4. Inserts the series row with the resolved rule (including the resolved
@@ -120,6 +121,7 @@ pub(crate) async fn create_with_sessions(
     } = timing;
     let relationship =
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
+    ensure_active(db, relationship.organization_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
     let owner_id = relationship.schedule_owner_id(acting_user_id);
@@ -1312,7 +1314,8 @@ mod tests {
     use crate::test_utils::config::pointing_at_tiptap;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
-        membership_statements, no_pending_move_requests, statements, user_with_email, Mailbox,
+        membership_statements, no_pending_move_requests, organization, statements, user_with_email,
+        Mailbox,
     };
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
@@ -1376,19 +1379,9 @@ mod tests {
         coach: &entity::users::Model,
         coachee: &entity::users::Model,
     ) -> MockDatabase {
-        let now = chrono::Utc::now();
         db.append_query_results(vec![vec![coach.clone()]])
             .append_query_results(vec![vec![coachee.clone()]])
-            .append_query_results(vec![vec![entity::organizations::Model {
-                id: organization_id,
-                name: "Acme".into(),
-                logo: None,
-                slug: "acme".into(),
-                created_at: now.into(),
-                updated_at: now.into(),
-                archived_at: None,
-                archived_by: None,
-            }]])
+            .append_query_results(vec![vec![organization(organization_id)]])
     }
 
     /// A relationship whose coach left its organization while the coachee stayed.
@@ -1706,6 +1699,8 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             // 1. coaching_relationship::find_by_id
             .append_query_results(vec![vec![relationship.clone()]])
+            // 1a. the organization is not archived
+            .append_query_results(vec![vec![organization(relationship.organization_id)]])
             // 1b. the coachee is still a member
             .append_query_results(vec![both_participants_are_members(&relationship)])
             // 2. publication zone → the coach
@@ -1795,7 +1790,9 @@ mod tests {
             updated_at: now.into(),
         };
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            .append_query_results(vec![vec![relationship]])
+            .append_query_results(vec![vec![relationship.clone()]])
+            .append_query_results(vec![vec![organization(relationship.organization_id)]])
+            .append_query_results(vec![both_participants_are_members(&relationship)])
             .append_query_results(vec![vec![coach_row("UTC")]])
             .into_connection();
         let bad_rule = Recurrence {
@@ -1839,6 +1836,7 @@ mod tests {
         };
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([[relationship.clone()]])
+            .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[coach_row("UTC")]])
             // the pair lock and any notice stamp

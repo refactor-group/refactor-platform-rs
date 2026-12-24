@@ -24,7 +24,7 @@ use crate::test_utils::sqlite::fixture::{
     seed_relationship,
 };
 use crate::test_utils::sqlite::read_back::{
-    relationship_series, relationship_sessions, session_request,
+    relationship_series, relationship_sessions, session_request, take_outbox_addressees,
 };
 use crate::test_utils::sqlite::{
     a_month_ahead, member_of, minute, mirrored_database, refusal, refusal_reason, seed_membership,
@@ -1499,6 +1499,43 @@ async fn a_series_naming_another_relationships_request_is_not_created() {
         assert_eq!(
             relationship_series(&db, p.relationship_id).await,
             BTreeSet::new()
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_series_in_an_archived_organization_is_refused_writes_nothing_and_leaves_the_request_pending(
+) {
+    within_time_limit(async {
+        let db = mirrored_database().await;
+        let p = pair(&db).await;
+        let request = p.ask(&db).await.expect("the ask succeeds");
+        take_outbox_addressees(&db).await;
+        archive_organization(&db, p.organization_id, p.coach).await;
+
+        let err = p
+            .schedule_series(&db, request.requested_start, request.id)
+            .await;
+
+        assert!(
+            matches!(
+                refused(err).error_kind,
+                DomainErrorKind::Internal(InternalErrorKind::Entity(
+                    EntityErrorKind::OrganizationArchived
+                ))
+            ),
+            "an archived organization is refused"
+        );
+        assert_eq!(p.sessions(&db).await, BTreeSet::new());
+        assert_eq!(
+            relationship_series(&db, p.relationship_id).await,
+            BTreeSet::new()
+        );
+        assert_eq!(take_outbox_addressees(&db).await, Vec::<String>::new());
+        assert_eq!(
+            session_request(&db, request.id).await.status,
+            Status::Pending
         );
     })
     .await

@@ -20,7 +20,7 @@ use crate::coaching_session::{
 };
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
-use crate::organization::{self, ensure_not_archived};
+use crate::organization::ensure_active;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
 use crate::requested_time;
 use crate::search::visibility_for;
@@ -173,7 +173,7 @@ pub async fn ask(
         requester,
         coach,
     } = lock_ask(&txn, permit).await?;
-    ensure_not_archived(&organization::find_by_id(&txn, relationship.organization_id).await?)?;
+    ensure_active(&txn, relationship.organization_id).await?;
     let now = Utc::now().naive_utc();
     requested_time::ensure_not_in_past(requested_start, now)?;
     let notice_hours = coach.reschedule_notice_hours;

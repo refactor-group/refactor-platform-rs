@@ -3,17 +3,25 @@ pub use entity_api::organization::{
     StatusFilter,
 };
 
+use sea_orm::ConnectionTrait;
+
 use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
 use crate::organizations;
+use crate::Id;
 
-/// Refuses an archived organization with `OrganizationArchived` (409 at the edge).
-pub(crate) fn ensure_not_archived(organization: &organizations::Model) -> Result<(), Error> {
-    organization.archived_at.map_or(Ok(()), |_| {
-        Err(Error {
+/// Loads organization `id`, refusing it with `OrganizationArchived` (409 at the edge) when archived.
+pub(crate) async fn ensure_active(
+    db: &impl ConnectionTrait,
+    id: Id,
+) -> Result<organizations::Model, Error> {
+    let organization = find_by_id(db, id).await?;
+    match organization.archived_at {
+        None => Ok(organization),
+        Some(_) => Err(Error {
             source: None,
             error_kind: DomainErrorKind::Internal(InternalErrorKind::Entity(
                 EntityErrorKind::OrganizationArchived,
             )),
-        })
-    })
+        }),
+    }
 }

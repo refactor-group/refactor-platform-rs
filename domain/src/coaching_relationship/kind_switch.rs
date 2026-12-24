@@ -7,7 +7,7 @@ use chrono::{TimeDelta, Utc};
 use entity_api::coaching_session_pending_invite::{self, Target};
 use entity_api::{
     coaching_relationship, coaching_session, coaching_session_move_request,
-    coaching_session_request, organization,
+    coaching_session_request,
 };
 use log::error;
 use sea_orm::{DatabaseConnection, TransactionTrait};
@@ -26,7 +26,7 @@ use crate::coaching_relationships::Model;
 use crate::coaching_session::publish_sessions_changed;
 use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
 use crate::events::{DomainEvent, EventPublisher};
-use crate::organization::ensure_not_archived;
+use crate::organization::ensure_active;
 use crate::{coaching_sessions, users, Actor, Id};
 
 /// What an administrator asks a relationship to become.
@@ -113,7 +113,7 @@ pub async fn switch_for_caller(
     let target = target_of(&relationship, request)?;
 
     if target != draft_of(&relationship) {
-        ensure_not_archived(&organization::find_by_id(db, organization_id).await?)?;
+        ensure_active(db, organization_id).await?;
         let switched = Model {
             coach_id: target.coach_id,
             coachee_id: target.coachee_id,

@@ -193,7 +193,7 @@ pub async fn index(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching relationship not found"),
         (status = 405, description = "Method not allowed"),
-        (status = 409, description = "`details.reason` is `participant_not_a_member` (a participant is no longer a member of the organization, with `details.user_id` and `details.organization_id`) or `session_request_not_pending` (the request `session_request_id` names was already answered, withdrawn or lapsed, with `details.status`). Nothing is created"),
+        (status = 409, description = "The organization is archived (`error` is `organization_archived`, no `details`), or `details.reason` is `participant_not_a_member` (a participant is no longer a member of the organization, with `details.user_id` and `details.organization_id`) or `session_request_not_pending` (the request `session_request_id` names was already answered, withdrawn or lapsed, with `details.status`). Nothing is created"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
