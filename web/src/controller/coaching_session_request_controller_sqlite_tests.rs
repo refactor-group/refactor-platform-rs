@@ -292,7 +292,7 @@ async fn a_session_create_settles_the_request_it_names() {
         let unknown = json!({
             "coaching_relationship_id": r1,
             "date": start_in(5),
-            "session_request_id": Id::new_v4(),
+            "coaching_session_request_id": Id::new_v4(),
         });
         let reply = app
             .send(
@@ -317,7 +317,7 @@ async fn a_session_create_settles_the_request_it_names() {
         let body = json!({
             "coaching_relationship_id": r1,
             "date": requested_start,
-            "session_request_id": request,
+            "coaching_session_request_id": request,
         });
         let reply = app
             .send(
@@ -350,7 +350,7 @@ async fn a_series_create_settles_the_request_it_names() {
                 "start_at": start_in(10),
                 "recurrence": { "frequency": "weekly", "interval": 1, "count": 2 },
                 "duration_minutes": 60,
-                "session_request_id": request,
+                "coaching_session_request_id": request,
             })
         };
 

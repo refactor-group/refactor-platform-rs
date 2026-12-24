@@ -44,8 +44,8 @@ pub struct SeriesWithSessions {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden — not permitted to schedule the target relationship's sessions"),
         (status = 404, description = "Coaching relationship not found"),
-        (status = 409, description = "The organization is archived (`error` is `organization_archived`, no `details`), or `details.reason` is `participant_not_a_member` (a participant is no longer a member of the organization, with `details.user_id` and `details.organization_id`) or `session_request_not_pending` (the request `session_request_id` names was already answered, withdrawn or lapsed, with `details.status`). Nothing is created"),
-        (status = 422, description = "Invalid recurrence rule; or `details.reason` is `invalid_session_request` (`session_request_id` names no request of this relationship), and nothing is created"),
+        (status = 409, description = "The organization is archived (`error` is `organization_archived`, no `details`), or `details.reason` is `participant_not_a_member` (a participant is no longer a member of the organization, with `details.user_id` and `details.organization_id`) or `session_request_not_pending` (the request `coaching_session_request_id` names was already answered, withdrawn or lapsed, with `details.status`). Nothing is created"),
+        (status = 422, description = "Invalid recurrence rule; or `details.reason` is `invalid_session_request` (`coaching_session_request_id` names no request of this relationship), and nothing is created"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
@@ -76,7 +76,7 @@ pub async fn create(
             recurrence: params.recurrence,
             requested_duration,
         },
-        params.session_request_id.map(Settle::Schedule),
+        params.coaching_session_request_id.map(Settle::Schedule),
     )
     .await?;
 
