@@ -35,7 +35,8 @@ use crate::coaching_session::SessionDate;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
-    coach_of, seed_action, seed_agreement, seed_organization, seed_role, seed_topic, seed_user_as,
+    coach_of, seed_action, seed_agreement, seed_membership, seed_organization, seed_role,
+    seed_topic, seed_user_as,
 };
 
 /// The password every fixture person logs in with.
@@ -631,6 +632,19 @@ pub async fn seed_relationship(
     .await
     .expect("the relationship is seeded")
     .id
+}
+
+/// A relationship in `organization_id` whose two people both hold a role there.
+pub async fn member_relationship(
+    db: &DatabaseConnection,
+    organization_id: Id,
+    coach_id: Id,
+    coachee_id: Id,
+) -> Id {
+    for user_id in [coach_id, coachee_id] {
+        seed_membership(db, user_id, organization_id).await;
+    }
+    seed_relationship(db, organization_id, coach_id, coachee_id).await
 }
 
 /// A titled session of `relationship_id` at `date`, in `series_id` when given.

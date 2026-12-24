@@ -388,8 +388,9 @@ mod tests {
     use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok,
-        organization, session_in, statements, user_with_email,
+        organization, statements, user_with_email,
     };
+    use crate::test_utils::model::session_in;
     use crate::test_utils::proof::coach_permit;
 
     /// Accepting locks the session row before the request row, in the transaction that moves

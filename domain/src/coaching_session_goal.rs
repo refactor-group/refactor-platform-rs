@@ -229,7 +229,8 @@ mod integration_tests {
     use super::*;
     use crate::error::{DomainErrorKind, EntityErrorKind, InternalErrorKind};
     use crate::test_utils::events::recording_publisher;
-    use crate::test_utils::mock::{both_participants_are_members, session_in};
+    use crate::test_utils::mock::both_participants_are_members;
+    use crate::test_utils::model::session_in;
     use entity_api::coaching_relationships;
     use entity_api::status::Status;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult};

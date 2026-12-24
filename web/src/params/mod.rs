@@ -24,12 +24,17 @@ pub(crate) mod status;
 pub(crate) mod timezone;
 pub(crate) mod transcript_suggestion;
 pub(crate) mod user;
+pub(crate) mod utc_instant;
 pub(crate) mod validation;
 
+use chrono::NaiveDateTime;
 use domain::Id;
 use serde::{Deserialize, Deserializer};
 
 use self::sort::SortOrder;
+use self::utc_instant::UtcInstant;
+use crate::error::WebErrorKind;
+use crate::Error;
 
 /// Distinguish an omitted field (`None`) from an explicit JSON null (`Some(None)`).
 pub(crate) fn deserialize_clearable<'de, D>(
@@ -49,6 +54,54 @@ pub(crate) fn split_ids(raw: &str) -> Option<Vec<Id>> {
         .filter(|entry| !entry.is_empty())
         .map(|entry| Id::parse_str(entry).ok())
         .collect()
+}
+
+/// The structured 400 named `error`, saying `message`.
+pub(crate) fn invalid_param(error: &'static str, message: impl Into<String>) -> Error {
+    Error::Web(WebErrorKind::InvalidParam {
+        error,
+        message: message.into(),
+    })
+}
+
+/// The structured 400s of one query, all named `error`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Refusal(pub(crate) &'static str);
+
+impl Refusal {
+    /// This query's 400, saying `message`.
+    pub(crate) fn invalid(self, message: impl Into<String>) -> Error {
+        invalid_param(self.0, message)
+    }
+
+    /// The query param `name`, or the 400 saying it is required.
+    pub(crate) fn required<'a>(
+        self,
+        name: &str,
+        value: &'a Option<String>,
+    ) -> Result<&'a str, Error> {
+        value
+            .as_deref()
+            .ok_or_else(|| self.invalid(format!("`{name}` is required.")))
+    }
+
+    /// `raw` as the UUID the param `name` must be, or the 400 saying so.
+    pub(crate) fn uuid(self, name: &str, raw: &str) -> Result<Id, Error> {
+        raw.parse()
+            .map_err(|_| self.invalid(format!("`{name}` must be a UUID.")))
+    }
+
+    /// The query param `name` as naive UTC, or the 400 saying it is missing or malformed.
+    pub(crate) fn instant(
+        self,
+        name: &str,
+        value: &Option<String>,
+    ) -> Result<NaiveDateTime, Error> {
+        self.required(name, value)?
+            .parse::<UtcInstant>()
+            .map(NaiveDateTime::from)
+            .map_err(|invalid| self.invalid(format!("`{name}` {invalid}.")))
+    }
 }
 
 /// A trait for applying default sorting parameters when at least one sort parameter is provided.

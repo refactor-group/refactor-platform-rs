@@ -89,6 +89,7 @@ pub async fn index(
             tz: tz_name,
             sort_column,
             sort_order,
+            ..Default::default()
         },
         includes,
     )

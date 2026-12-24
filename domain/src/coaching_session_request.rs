@@ -394,8 +394,9 @@ mod tests {
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, members,
-        organization, session_in, statements, user_with_email,
+        organization, statements, user_with_email,
     };
+    use crate::test_utils::model::session_in;
     use crate::test_utils::proof::{coach_permit, coachee_permit, member};
     use crate::test_utils::sqlite::refusal_reason;
 

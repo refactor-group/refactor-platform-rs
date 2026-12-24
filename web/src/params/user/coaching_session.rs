@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 use sea_orm::Order;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
-use crate::error::WebErrorKind;
 use crate::params::coaching_session::SortField;
 use crate::params::sort::SortOrder;
-use crate::params::{split_ids, WithSortDefaults};
+use crate::params::{split_ids, Refusal, WithSortDefaults};
 use crate::Error;
 use domain::coaching_session::{IncludeOptions, NearestWindow};
 use domain::{coaching_sessions, Id, QuerySort};
+
+/// Every `/nearest` rejection.
+const INVALID_WINDOW: Refusal = Refusal("invalid_nearest_window");
 
 /// Most sessions `/nearest` returns on either side of `around`, per relationship.
 pub(crate) const MAX_NEAREST_PER_SIDE: u64 = 10;
@@ -122,25 +124,20 @@ impl NearestParams {
             self.coaching_relationship_id.as_deref(),
         ) {
             (Some(list), None) => relationship_ids(list)?,
-            (None, Some(one)) => vec![one
-                .parse::<Id>()
-                .map_err(|_| invalid_window("`coaching_relationship_id` must be a UUID."))?],
+            (None, Some(one)) => vec![INVALID_WINDOW.uuid("coaching_relationship_id", one)?],
             (Some(_), Some(_)) => {
-                return Err(invalid_window(
+                return Err(INVALID_WINDOW.invalid(
                     "Send `coaching_relationship_ids` or `coaching_relationship_id`, not both.",
                 ))
             }
-            (None, None) => return Err(invalid_window("`coaching_relationship_ids` is required.")),
+            (None, None) => {
+                return Err(INVALID_WINDOW.invalid("`coaching_relationship_ids` is required."))
+            }
         };
-        let around = parse_around(required("around", &self.around)?).ok_or_else(|| {
-            invalid_window(
-                "`around` must be a datetime such as 2026-10-30T14:00:00 (UTC) or 2026-10-30T09:00:00-05:00.",
-            )
-        })?;
 
         Ok(NearestWindow {
             coaching_relationship_ids,
-            around,
+            around: INVALID_WINDOW.instant("around", &self.around)?,
             before: per_side_count("before", &self.before)?,
             after: per_side_count("after", &self.after)?,
         })
@@ -152,46 +149,26 @@ impl NearestParams {
 fn relationship_ids(raw: &str) -> Result<Vec<Id>, Error> {
     let distinct: BTreeSet<Id> = split_ids(raw)
         .ok_or_else(|| {
-            invalid_window("`coaching_relationship_ids` must be comma-separated UUIDs.")
+            INVALID_WINDOW.invalid("`coaching_relationship_ids` must be comma-separated UUIDs.")
         })?
         .into_iter()
         .collect();
     match distinct.len() {
         1..=MAX_NEAREST_RELATIONSHIPS => Ok(distinct.into_iter().collect()),
-        _ => Err(invalid_window(&format!(
+        _ => Err(INVALID_WINDOW.invalid(format!(
             "`coaching_relationship_ids` must list 1 to {MAX_NEAREST_RELATIONSHIPS} relationships."
         ))),
     }
 }
 
-fn invalid_window(message: &str) -> Error {
-    Error::Web(WebErrorKind::InvalidParam {
-        error: "invalid_nearest_window",
-        message: message.to_string(),
-    })
-}
-
-fn required<'a>(name: &str, value: &'a Option<String>) -> Result<&'a str, Error> {
-    value
-        .as_deref()
-        .ok_or_else(|| invalid_window(&format!("`{name}` is required.")))
-}
-
-/// An offset is converted to UTC; a bare datetime is already UTC.
-fn parse_around(raw: &str) -> Option<NaiveDateTime> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|at| at.naive_utc())
-        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f"))
-        .ok()
-}
-
 fn per_side_count(name: &str, value: &Option<String>) -> Result<u64, Error> {
-    required(name, value)?
+    INVALID_WINDOW
+        .required(name, value)?
         .parse::<u64>()
         .ok()
         .filter(|count| *count <= MAX_NEAREST_PER_SIDE)
         .ok_or_else(|| {
-            invalid_window(&format!(
+            INVALID_WINDOW.invalid(format!(
                 "`{name}` must be a whole number from 0 to {MAX_NEAREST_PER_SIDE}."
             ))
         })
@@ -301,7 +278,10 @@ impl CountsByMonthParams {
 
 #[cfg(test)]
 mod tests {
+    use chrono::NaiveDateTime;
+
     use super::*;
+    use crate::test_utils::params::{query, refusal_message};
 
     // The v1 contract accepts only `group_by=month`. Anything else must fail
     // deserialization so axum rejects the request with 400 before the handler
@@ -319,19 +299,14 @@ mod tests {
 
     #[test]
     fn include_param_parses_series() {
-        let uri: axum::http::Uri = "/?include=series".parse().unwrap();
-        let axum::extract::Query(params) =
-            axum::extract::Query::<IndexParams>::try_from_uri(&uri).expect("include=series parses");
+        let params: IndexParams = query("include=series");
         assert_eq!(params.include, vec![IncludeParam::Series]);
     }
 
     const RELATIONSHIP_ID: &str = "7b16a3b2-a709-4068-95d2-c1600db57cae";
 
-    fn nearest(query: &str) -> NearestParams {
-        let uri: axum::http::Uri = format!("/?{query}").parse().unwrap();
-        axum::extract::Query::<NearestParams>::try_from_uri(&uri)
-            .expect("the query deserializes")
-            .0
+    fn nearest(raw: &str) -> NearestParams {
+        query(raw)
     }
 
     /// A full query with `field` replaced by `value`, or left out when `value` is `None`.
@@ -355,22 +330,8 @@ mod tests {
         query_with("around", Some(around))
     }
 
-    fn utc(hour: u32, minute: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 10, 30)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
-    }
-
-    /// The `invalid_nearest_window` message, or a panic for any other outcome.
     fn rejection(params: &NearestParams) -> String {
-        match params.compile() {
-            Err(Error::Web(WebErrorKind::InvalidParam {
-                error: "invalid_nearest_window",
-                message,
-            })) => message,
-            other => panic!("expected invalid_nearest_window, got {other:?}"),
-        }
+        refusal_message(INVALID_WINDOW, params.compile())
     }
 
     #[test]
@@ -382,57 +343,27 @@ mod tests {
             window,
             NearestWindow {
                 coaching_relationship_ids: vec![RELATIONSHIP_ID.parse().unwrap()],
-                around: utc(14, 0),
+                around: "2026-10-30T14:00:00"
+                    .parse::<NaiveDateTime>()
+                    .expect("a datetime"),
                 before: 2,
                 after: 3,
             }
         );
     }
 
-    #[test]
-    fn around_without_an_offset_is_read_as_utc_like_a_session_date() {
-        let session_date = utc(14, 0).format("%Y-%m-%dT%H:%M:%S").to_string();
-        let window = nearest(&valid(&session_date)).compile().expect("compiles");
-        assert_eq!(window.around, utc(14, 0));
-    }
-
-    #[test]
-    fn around_with_an_offset_is_converted_to_utc() {
-        for around in [
-            "2026-10-30T14:00:00Z",
-            "2026-10-30T09:00:00-05:00",
-            "2026-10-30T19:30:00%2B05:30",
-        ] {
-            let window = nearest(&valid(around)).compile().expect("compiles");
-            assert_eq!(window.around, utc(14, 0), "{around}");
-        }
-    }
-
-    #[test]
-    fn around_keeps_fractional_seconds() {
-        let window = nearest(&valid("2026-10-30T14:00:00.250"))
-            .compile()
-            .expect("compiles");
-        assert_eq!(
-            window.around,
-            utc(14, 0) + chrono::TimeDelta::milliseconds(250)
-        );
-    }
-
     /// An unencoded `+` decodes to a space, so a `+hh:mm` offset must be sent as `%2B`.
     #[test]
     fn around_with_an_unencoded_plus_is_rejected() {
+        assert!(nearest(&valid("2026-10-30T19:30:00%2B05:30"))
+            .compile()
+            .is_ok());
         assert!(rejection(&nearest(&valid("2026-10-30T19:30:00+05:30"))).contains("`around`"));
     }
 
     #[test]
     fn around_that_is_not_a_datetime_is_rejected() {
-        for around in ["2026-10-30", "14:00", "yesterday", ""] {
-            assert!(
-                rejection(&nearest(&valid(around))).contains("`around`"),
-                "{around}"
-            );
-        }
+        assert!(rejection(&nearest(&valid("yesterday"))).starts_with("`around` must be a datetime"));
     }
 
     #[test]

@@ -13,7 +13,8 @@ Phase 1 adds the `SCHED` rows (4.15): what each schedule change records, with no
 may make it. Phase 2 adds the `KIND` rows (4.16): each relationship's kind and the one participant
 role type. Phase 4 adds colleague rows, starting with creating one (KIND-04, KIND-11 to KIND-18);
 coach and coachee rows answer as before. Phase 5 adds switching a relationship's kind in place
-(KIND-28 to KIND-44).
+(KIND-28 to KIND-44). The `BUSY` rows (4.18) cover who may read another person's busy times and
+what the reply holds.
 
 Rows marked `[cancelled]` cover cancelled sessions and series answering 410 to their
 participants; see `docs/architecture/cancelled_sessions.md`. Run them on a disposable session or
@@ -889,6 +890,61 @@ inbox is yours. Each row starts from S1 with no pending request: withdraw a left
 | MOVE-24 | MOVE-01 with START on the minute, then PUT /coaching_sessions/S1 with `date` START plus 30 seconds | COACHEE, then COACH | 200; GET /coaching_sessions/S1 `date` START, seconds `00`; psql: the request `accepted` | `domain::coaching_session::update_locked` (`SessionDate::truncate_in_update_map`) | An edit stores its start on the minute, as a create does |
 | MOVE-25 | Before migrating, with the backend on the previous commit: let the reminder sweep remind COACHEE of S1 (JOB-01); as COACH PUT `{date}` moving another session of R1, S1B, then before its settle runs psql `UPDATE coaching_session_pending_reschedules SET announced_date = announced_date + interval '39 seconds' WHERE coaching_session_id = S1B`; psql `UPDATE coaching_sessions SET date = date + interval '39 seconds' WHERE id = S1` and `UPDATE coaching_session_reminders SET sent_for_start = sent_for_start + interval '39 seconds' WHERE coaching_session_id = S1`. Migrate up; run the reminder sweep again; MOVE-01; then PUT /coaching_sessions/S1 changing only `title`, echoing the `date` GET returns | psql, COACH, then COACHEE, then COACH | psql after migrating: S1's `date`, its reminder's `sent_for_start` and S1B's `announced_date` each end `:00`; the second sweep sends COACHEE no reminder for S1; 200 each; psql: the request still `pending`, no `coaching_session_pending_reschedules` row for S1; no reschedule email for S1 | `m20261221_000000_store_session_starts_on_the_minute` (`up`) | Session starts are stored on the minute, and so is every copy compared to one, so an echoed start is not a move and a reminder already sent is not sent again |
 
+### 4.18 Busy times (`BUSY`)
+
+`GET /users/{user_id}/busy_times?from=&to=&except_session_id=` tells someone when another person
+is busy, so they can pick a time to move or schedule a session. The caller must share a
+relationship of either kind with the user, in either seat, while both are still members of its
+organization. The user themselves, everyone else and an unknown id get 403; a SuperAdmin gets no
+exception. The route's extractor is `UserBusyTimesAccess`
+(`web/src/extractors/user_busy_times_access.rs`), which asks `domain::busy_time::may_view`.
+
+Every session of the user counts, in each organization they still belong to (every organization
+for a SuperAdmin user), including sessions in relationships the caller is not in. Only each
+session's start and end leave. The reply is `{from, to, busy: [{start, end}]}`, all naive UTC like
+a session's `date`: `from` clamped up to now, `to` clamped down to now plus 90 days, and each
+session trimmed to that window, with overlapping or touching blocks merged, earliest first.
+`except_session_id` leaves that session out only when it belongs to a relationship the caller and
+the user share; any other id is ignored. Every refused window is a 400 with `error`
+`invalid_busy_times_window` and a `message`.
+
+S1, S2 and S3 must start within the next 30 days for the default window below. Two of a person's
+sessions that overlap or touch read as one block (BUSY-18).
+
+```sh
+NOW=$(date -u '+%Y-%m-%dT%H:%M:%S')
+IN30=$(date -u -v+30d '+%Y-%m-%dT%H:%M:%S')   # GNU date: date -u -d '+30 days' ...
+# $1 = jar, $2 = user id, $3 = from, $4 = to, $5 = optional except_session_id.
+busy() { call "$1" GET "/users/$2/busy_times?from=${3:-$NOW}&to=${4:-$IN30}${5:+&except_session_id=$5}"; }
+
+busy coachee "$COACH_ID"
+```
+
+| ID | Action | Caller | Expected | Enforced at | Notes |
+|---|---|---|---|---|---|
+| BUSY-01 | `busy coachee $COACH_ID` | COACHEE | 200; `data` has exactly `from`, `to` and `busy`, each block exactly `start` and `end`; a block at S1's time | `UserBusyTimesAccess`; `domain::busy_time::may_view`; `domain::busy_time::Report` | No title, relationship or other person in the reply |
+| BUSY-02 | `busy coach $COACHEE_ID` | COACH | 200; blocks at S1's and S2's times | `domain::busy_time::may_view` (`entity_api::coaching_relationship::exists_between_members`) | S2 is in R2, which COACH is not in |
+| BUSY-03 | `busy coach $MEMBER_ID`; `busy member $COACH_ID` | COACH; MEMBER | 200 each | `domain::busy_time::may_view` | RC the KIND-04 colleague relationship. Run before KIND-04's relationship is deleted |
+| BUSY-04 | `busy other_coach $COACHEE_ID` | OTHER_COACH | 200; blocks at S1's and S2's times, start and end only | `domain::busy_time::find` (`entity_api::coaching_session::find_by_user_starting_in`) | S1 is in R1, which OTHER_COACH is not in |
+| BUSY-05 | `busy coach $COACH_ID` | COACH | 403 | `domain::busy_time::may_view` (`caller_id != user_id`) | Nobody reads their own |
+| BUSY-06 | `busy <caller> $COACH_ID` | MEMBER, ADMIN, OUTSIDER, SUPER | 403 each | `domain::busy_time::may_view` | Sharing an organization, administering it or being a SuperAdmin is not enough |
+| BUSY-07 | `busy coachee $(uuidgen)` | COACHEE | 403 | `domain::busy_time::may_view` | An unknown id answers as a stranger does, never 404 |
+| BUSY-08 | `busy coach $REMOVED_ID`; `busy removed $COACH_ID` | COACH; REMOVED | 403 each | `entity_api::coaching_relationship::exists_between_members` | R3 still exists, but REMOVED holds no O1 role |
+| BUSY-09 | BUSY-01 with no session cookie | signed out | 401 | `web/src/middleware/auth.rs:12` (`require_auth`) | |
+| BUSY-10 | `busy coachee $COACH_ID` | COACHEE | 200; a block at S3's time | `domain::busy_time::find` (`domain::search::visibility_for`) | S3 is in R3, whose coachee left O1; COACH is still a member, so it counts |
+| BUSY-11 | As SUPER: add COACHEE to O2 (ORG-03 on O2) and create R4, OUTSIDER coaching COACHEE in O2 (REL-15); as OUTSIDER create S6 in R4 tomorrow (SES-09). `busy coach $COACHEE_ID`; then remove COACHEE from O2 (ORG-04 on O2) and read again | COACH | 200 each; the first has a block at S6's time, the second does not | `domain::busy_time::find` (`domain::search::visibility_for`) | Sessions in an organization the user left do not count. Delete S6 and R4 afterwards |
+| BUSY-12 | `busy coachee $COACH_ID "$(date -u -v-1d '+%Y-%m-%dT%H:%M:%S')"` | COACHEE | 200; `from` is the time of the request in whole seconds, not yesterday | `domain::busy_time::Window::new` | |
+| BUSY-13 | `busy coachee $COACH_ID "$(date -u -v+80d '+%Y-%m-%dT00:00:00')" "$(date -u -v+100d '+%Y-%m-%dT00:00:00')"` | COACHEE | 200; `to` is the time of the request plus 90 days | `domain::busy_time::Window::new` (`MAX_AHEAD`) | |
+| BUSY-14 | `F=$(date -u -v+1d '+%Y-%m-%dT00:00:00')`; `busy coachee $COACH_ID $F <F plus 42 days and one minute>`; then with `to` F plus 42 days | COACHEE | 400, `message` "`from` to `to` must span no more than 42 days."; then 200 | `domain::busy_time::Window::new` (`MAX_SPAN`); `web/src/params/user/busy_time.rs` (`IndexParams::compile`) | The span is measured after clamping |
+| BUSY-15 | `call coachee GET "/users/$COACH_ID/busy_times?from=$NOW"`; then with `to=tomorrow` | COACHEE | 400 each, `message` "`to` is required."; "`to` must be a datetime such as 2026-10-30T14:00:00 (UTC) or 2026-10-30T09:00:00-05:00." | `web/src/params/mod.rs` (`Refusal::required`, `Refusal::instant`) | A missing or bad `from` reads the same with `from` |
+| BUSY-16 | `busy coachee $COACH_ID "$(date -u -v+2d '+%Y-%m-%dT00:00:00')" "$(date -u -v+1d '+%Y-%m-%dT00:00:00')"` | COACHEE | 400, `message` "`to` must be later than both `from` and now, and `from` no more than 90 days from now." | `domain::busy_time::Window::new` | A window wholly in the past, or starting past 90 days, reads the same |
+| BUSY-17 | `busy coachee $COACH_ID "" "" nope` | COACHEE | 400, `message` "`except_session_id` must be a UUID." | `web/src/params/user/busy_time.rs` (`IndexParams::compile`) | |
+| BUSY-18 | As COACH create two sessions in R1 (SES-09), S6 at T and S7 at T plus 60 minutes, each 60 minutes, T tomorrow; `busy coachee $COACH_ID` | COACHEE | 200; one block from T to T plus 120 minutes | `domain::busy_time::blocks` | Overlapping sessions merge too; a gap keeps them apart. Delete S6 and S7 afterwards |
+| BUSY-19 | With S1 at T and 60 minutes long: `busy coachee $COACH_ID <T plus 30 minutes> <T plus 1 day>`; then `busy coachee $COACH_ID <T minus 1 day> <T plus 30 minutes>` | COACHEE | 200 each; the first block runs from T plus 30 minutes to T plus 60; the last block runs from T to T plus 30 | `domain::busy_time::Window::trim` | A session ending as the window starts is left out |
+| BUSY-20 | `busy coachee $COACH_ID "" "" $S1` | COACHEE | 200; no block at S1's time | `domain::busy_time::find` (`shared_session`, `entity_api::coaching_session::is_between_members`) | The session being moved does not block its own new time |
+| BUSY-21 | `busy coachee $COACH_ID "" "" $S2`; `busy other_coach $COACHEE_ID "" "" $S1` | COACHEE; OTHER_COACH | 200 each, the same blocks as without `except_session_id` | `domain::busy_time::find` (`shared_session`) | S2 is not a session of R1; S1 is not a session of R2 |
+| BUSY-22 | `busy coachee $COACH_ID "" "" $(uuidgen)` | COACHEE | 200; the same blocks as BUSY-01 | `domain::busy_time::find` (`shared_session`) | An unknown id is ignored, not an error |
+
 ### 4.19 New-session requests (`REQ`)
 
 The coachee of a coaching relationship asks the coach for a new session at a start; the coach
@@ -1522,6 +1578,28 @@ a frozen `domain` test, or by hand with the reason.
 | MOVE-23 | `domain/src/coaching_relationship/kind_switch_sqlite_tests.rs::a_switch_lapses_its_relationships_pending_move_requests_only`, `domain/src/coaching_session_move_request_sqlite_tests.rs::moving_a_started_session_lapses_its_request_without_telling_the_requester` |
 | MOVE-24 | `domain/src/coaching_session_move_request_sqlite_tests.rs::starts_are_stored_on_the_minute_so_a_direct_move_to_the_asked_minute_accepts_it` |
 | MOVE-25 | by hand: the migration's `date_trunc` is Postgres-only SQL |
+| BUSY-01 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_coachee_reads_their_coachs_busy_times_as_start_and_end_only`, `domain/src/busy_time_sqlite_tests.rs::a_coachee_may_view_their_coach`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_a_relationship_is_admitted` |
+| BUSY-02 | `domain/src/busy_time_sqlite_tests.rs::a_coach_may_view_their_coachee` |
+| BUSY-03 | `domain/src/busy_time_sqlite_tests.rs::a_colleague_may_view_a_colleague` |
+| BUSY-04 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
+| BUSY-05 | `domain/src/busy_time_sqlite_tests.rs::no_one_views_themselves` |
+| BUSY-06 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_caller_sharing_no_relationship_is_forbidden`, `domain/src/busy_time_sqlite_tests.rs::a_stranger_may_not_view`, `web/src/extractors/user_busy_times_access.rs::tests::a_caller_sharing_no_relationship_is_forbidden` |
+| BUSY-07 | by hand: an unknown id takes the stranger's query (BUSY-06), and no test names one |
+| BUSY-08 | `domain/src/busy_time_sqlite_tests.rs::no_one_views_a_person_removed_from_the_organization`; by hand for REMOVED reading COACH: the tests remove only the person read |
+| BUSY-09 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_signed_out_request_is_refused` |
+| BUSY-10 | by hand: no test removes the other participant of one of the user's relationships |
+| BUSY-11 | `domain/src/busy_time_sqlite_tests.rs::busy_times_span_organizations_and_kinds_but_skip_an_organization_the_user_left` |
+| BUSY-12 | `domain/src/busy_time.rs::tests::a_past_from_becomes_now`, `domain/src/busy_time.rs::tests::a_from_clamped_to_now_drops_its_sub_seconds` |
+| BUSY-13 | `domain/src/busy_time.rs::tests::a_to_past_the_horizon_becomes_the_horizon` |
+| BUSY-14 | `domain/src/busy_time.rs::tests::a_window_a_minute_longer_than_the_longest_span_is_refused`, `domain/src/busy_time.rs::tests::a_window_of_exactly_the_longest_span_is_accepted`, `web/src/params/user/busy_time.rs::tests::a_window_longer_than_the_longest_span_is_refused` |
+| BUSY-15 | `web/src/controller/user/busy_time_controller_sqlite_tests.rs::a_bad_window_is_the_structured_400`, `web/src/params/user/busy_time.rs::tests::a_missing_from_is_named`, `web/src/params/user/busy_time.rs::tests::an_unparseable_to_is_named` |
+| BUSY-16 | `domain/src/busy_time.rs::tests::a_to_not_after_the_clamped_from_is_refused`, `web/src/params/user/busy_time.rs::tests::an_empty_window_is_refused` |
+| BUSY-17 | `web/src/params/user/busy_time.rs::tests::an_except_session_id_that_is_no_uuid_is_named` |
+| BUSY-18 | `domain/src/busy_time.rs::tests::touching_sessions_merge`, `domain/src/busy_time.rs::tests::overlapping_sessions_merge`, `domain/src/busy_time.rs::tests::sessions_with_a_gap_stay_apart`, `domain/src/busy_time.rs::tests::blocks_are_sorted_though_sessions_are_not` |
+| BUSY-19 | `domain/src/busy_time.rs::tests::a_session_that_started_before_the_window_is_trimmed_to_its_start`, `domain/src/busy_time.rs::tests::a_session_running_past_the_window_is_trimmed_to_its_end`, `domain/src/busy_time.rs::tests::a_session_ending_as_the_window_starts_is_left_out`, `domain/src/busy_time_sqlite_tests.rs::a_session_that_started_before_the_window_shows_trimmed_to_it`, `domain/src/busy_time_sqlite_tests.rs::the_longest_session_shows_its_last_minute_in_the_window` |
+| BUSY-20 | `domain/src/busy_time_sqlite_tests.rs::a_session_the_two_share_can_be_left_out`, `domain/src/busy_time.rs::tests::the_excluded_session_is_dropped_but_one_overlapping_it_stays`, `web/src/params/user/busy_time.rs::tests::a_full_query_compiles_into_the_window_and_session` |
+| BUSY-21 | `domain/src/busy_time_sqlite_tests.rs::a_session_with_someone_else_is_not_left_out` |
+| BUSY-22 | `domain/src/busy_time_sqlite_tests.rs::an_unknown_session_changes_nothing` |
 | REQ-01 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::the_coachee_asks_for_a_session`, `domain/src/coaching_session_request_sqlite_tests.rs::the_coachee_asks_for_a_session_as_long_as_the_coachs_default_on_the_minute` |
 | REQ-02 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::only_a_participant_who_cannot_schedule_may_ask` |
 | REQ-03 | `domain/src/coaching_session_request_sqlite_tests.rs::whoever_may_schedule_gets_no_permit_to_ask_and_a_permit_a_switch_overtook_is_refused` |

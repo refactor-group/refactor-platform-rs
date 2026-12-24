@@ -1,4 +1,5 @@
 pub(crate) mod action_controller;
+pub(crate) mod busy_time_controller;
 pub(crate) mod coaching_relationships_controller;
 pub(crate) mod coaching_session_controller;
 pub(crate) mod coaching_session_request_controller;

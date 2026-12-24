@@ -232,7 +232,8 @@ pub(crate) async fn ensure_in_relationship(
 #[cfg(feature = "mock")]
 mod integration_tests {
     use super::*;
-    use crate::test_utils::mock::{both_participants_are_members, session_in};
+    use crate::test_utils::mock::both_participants_are_members;
+    use crate::test_utils::model::session_in;
     use entity_api::coaching_sessions_goals;
     use entity_api::status::Status;
     use events::EventPublisher;
