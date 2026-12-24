@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use domain::audit_event::DatabaseRecorder;
 use domain::coaching_session_move_request as MoveRequestApi;
+use domain::coaching_session_request::Settle;
 use domain::{
     coaching_relationships::SchedulingPermit, coaching_session as CoachingSessionApi,
     coaching_session_move_requests, coaching_sessions, Id,
@@ -187,12 +188,12 @@ pub async fn index(
     request_body = CreateParams,
     responses(
         (status = 201, description = "Successfully Created a new Coaching Session", body = domain::coaching_sessions::Model),
-        (status = 422, description = "`error` is `validation_error`: `duration_minutes` is out of range, `title` is longer than 500 characters, or `meeting_url` is not an https link with no spaces or control characters"),
+        (status = 422, description = "`error` is `validation_error`: `duration_minutes` is out of range, `title` is longer than 500 characters, or `meeting_url` is not an https link with no spaces or control characters; or `details.reason` is `invalid_session_request` (`session_request_id` names no request of this relationship). Nothing is created"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Coaching relationship not found"),
         (status = 405, description = "Method not allowed"),
-        (status = 409, description = "A participant is no longer a member of the organization; `details.reason` is `participant_not_a_member` (with `details.user_id` and `details.organization_id`)"),
+        (status = 409, description = "`details.reason` is `participant_not_a_member` (a participant is no longer a member of the organization, with `details.user_id` and `details.organization_id`) or `session_request_not_pending` (the request `session_request_id` names was already answered, withdrawn or lapsed, with `details.status`). Nothing is created"),
         (status = 500, description = "Internal Server Error"),
         (status = 503, description = "Service temporarily unavailable")
     ),
@@ -217,6 +218,7 @@ pub async fn create(
     // Validate wire `Option<i16>` → `Option<Duration>` so lower layers see
     // only already-validated values. Out-of-range propagates as 422.
     let requested_duration = CoachingSessionApi::parse_duration_minutes(params.duration_minutes)?;
+    let settle = params.session_request_id.map(Settle::Schedule);
     let coaching_session_model = params.into_model();
 
     let (coaching_session, _) = CoachingSessionApi::with_permit::create(
@@ -226,7 +228,7 @@ pub async fn create(
         &permit,
         coaching_session_model,
         requested_duration,
-        None,
+        settle,
     )
     .await?;
 

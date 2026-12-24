@@ -13,6 +13,7 @@ items, which `domain/tests/` could not.
 |---|---|---|---|
 | `audit_event` | `domain`'s tests, or `test-sqlite` | `MemoryRecorder` (an audit `Recorder` that keeps events in memory) | tests of code that records audit events |
 | `coaching_session_move_request` | `domain`'s tests | `pending` (a pending move request of a session, with no notes) | tests that build a move request without a database |
+| `coaching_session_request` | `domain`'s tests, or `test-sqlite` | `pending` (a relationship's coachee's pending session request a month ahead, with no notes) | tests that build a session request without a database |
 | `config` | `domain`'s tests | `composing` (a config that composes emails and has no provider), `composing_with` (that config plus extra flags), `tiptap` (a Tiptap stand-in accepting every document call, and that config pointed at it) | tests that compose or enqueue an email, or create a session |
 | `email_composition` | `domain`'s tests | `brand`, `parties`, a sample of each composed email, `every_email`, `copy` (an email's subject, preheader and text, for a snapshot), `bodies` | composed-email snapshots and layout tests, previews |
 | `email_outbox` | `domain`'s tests | `outgoing_email` (a rendered email told apart by its subject) | email outbox tests |

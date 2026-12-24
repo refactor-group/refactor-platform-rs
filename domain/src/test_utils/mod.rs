@@ -3,6 +3,7 @@
 pub mod audit_event;
 #[cfg(test)]
 pub(crate) mod coaching_session_move_request;
+pub mod coaching_session_request;
 #[cfg(test)]
 pub(crate) mod config;
 #[cfg(test)]

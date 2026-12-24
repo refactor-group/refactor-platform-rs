@@ -122,7 +122,6 @@ pub(crate) async fn create_with_sessions(
         entity_api::coaching_relationship::find_by_id(db, coaching_relationship_id).await?;
     let member_ids = coaching_relationship::notify_member_ids(db, &relationship).await?;
     ensure_required_participants_are_members(&relationship, &member_ids)?;
-    coaching_session_request::ensure_settleable(db, settle, relationship.id).await?;
     let owner_id = relationship.schedule_owner_id(acting_user_id);
     let zone = publication_zone(db, owner_id).await?;
 

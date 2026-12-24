@@ -5,6 +5,7 @@ pub(crate) mod coaching_relationship_access;
 pub(crate) mod coaching_session_access;
 pub(crate) mod coaching_session_goal_access;
 pub(crate) mod coaching_session_image_access;
+pub(crate) mod coaching_session_request_access;
 pub(crate) mod coaching_session_series_access;
 pub(crate) mod coaching_session_topic_access;
 pub(crate) mod compare_api_version;

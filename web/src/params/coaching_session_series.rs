@@ -19,6 +19,10 @@ pub(crate) struct CreateParams {
     /// `default_coaching_session_duration_minutes` of the coach, or of the caller in a
     /// colleague relationship.
     pub(crate) duration_minutes: Option<i16>,
+    /// A pending session request of this relationship that the series' first session settles:
+    /// it becomes `accepted` when that session starts at the requested minute, and `lapsed`
+    /// otherwise, naming the session either way.
+    pub(crate) session_request_id: Option<Id>,
 }
 
 /// Request body for `POST /coaching_session_series/{id}/reschedule`. Moves one session and

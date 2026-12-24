@@ -152,6 +152,10 @@ pub(crate) struct CreateParams {
     pub(crate) provider: Option<Provider>,
     /// Optional human-authored title. Omit or null to leave unset.
     pub(crate) title: Option<String>,
+    /// A pending session request of this relationship that the new session settles: it
+    /// becomes `accepted` when the session starts at the requested minute, and `lapsed`
+    /// otherwise, naming the session either way.
+    pub(crate) session_request_id: Option<Id>,
 }
 
 impl CreateParams {
@@ -162,25 +166,15 @@ impl CreateParams {
     /// by the domain layer (id on insert, hydrated_at via the hydration
     /// machinery, timestamps on save).
     pub(crate) fn into_model(self) -> coaching_sessions::Model {
-        let now = chrono::Utc::now();
         coaching_sessions::Model {
-            id: Id::nil(),
-            coaching_relationship_id: self.coaching_relationship_id,
-            coaching_session_series_id: None,
-            ical_sequence: 0,
-            ical_recurrence_id: None,
-            collab_document_name: None,
-            date: self.date,
-            duration_minutes: domain::duration::Duration::default_minutes(),
             title: self.title,
             meeting_url: self.meeting_url,
             provider: self.provider,
-            created_at: now.into(),
-            updated_at: now.into(),
-            hydrated_at: None,
-            // Domain create records the acting user as scheduler.
-            scheduled_by_user_id: Id::nil(),
-            meeting_url_created_by_user_id: None,
+            ..coaching_sessions::Model::draft(
+                self.coaching_relationship_id,
+                self.date,
+                domain::duration::Duration::default_minutes(),
+            )
         }
     }
 }

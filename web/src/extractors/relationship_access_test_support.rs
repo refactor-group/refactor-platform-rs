@@ -123,7 +123,8 @@ pub(crate) enum Caller {
 }
 
 impl Fixture {
-    fn caller(&self, caller: Caller) -> &users::Model {
+    /// The user `caller` signs in as.
+    pub(crate) fn caller(&self, caller: Caller) -> &users::Model {
         match caller {
             Caller::Coach => &self.coach,
             Caller::Coachee => &self.coachee,

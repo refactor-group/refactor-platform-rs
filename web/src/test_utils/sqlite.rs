@@ -310,6 +310,12 @@ pub(crate) fn time(entry: &Value, field: &str) -> Option<DateTime<FixedOffset>> 
     (!value.is_null()).then(|| instant(value))
 }
 
+/// The status of a refusal with the `details.reason` its `body` carries, empty when none.
+pub(crate) fn refusal(status: StatusCode, body: &Value) -> (StatusCode, String) {
+    let reason = body["details"]["reason"].as_str().unwrap_or_default();
+    (status, reason.to_string())
+}
+
 /// The field names of a JSON object.
 pub(crate) fn field_names(value: &Value) -> BTreeSet<&str> {
     value

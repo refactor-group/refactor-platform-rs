@@ -22,11 +22,10 @@ use crate::error::{reason, DomainErrorKind, Error, InternalErrorKind};
 use crate::events::EventPublisher;
 use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
 use crate::requested_time;
+use crate::search::visibility_for;
 use crate::{coaching_sessions, users, Id};
 
-pub use entity_api::coaching_session_request::{
-    find_by_id, find_shown_to, Model, SessionRequest, MAX_NOTE_LEN,
-};
+pub use entity_api::coaching_session_request::{find_by_id, Model, SessionRequest, MAX_NOTE_LEN};
 
 /// The pending request a new session settles, and the rule it is settled under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +55,8 @@ impl Settle {
 }
 
 /// Checks, without locking, that `settle`'s request in relationship `relationship_id` can be
-/// settled, so a create that can't settle it stops before any work outside the database.
+/// settled, so a session create that can't settle it stops before it makes a meeting link or
+/// a document.
 ///
 /// Refuses: a request of another relationship or none (422 `invalid_session_request`); a
 /// request no longer pending (409 `session_request_not_pending`, with `status`); when
@@ -121,6 +121,24 @@ pub(crate) async fn settle(
     .await
     .transpose()
     .map_err(Error::from)
+}
+
+/// The requests `caller` is shown now, in `organization_id` when given, oldest first: pending
+/// requests still ahead in the caller's relationships, and the caller's own accepted,
+/// declined or lapsed requests not yet marked seen. Leaves out organizations the caller has
+/// left, unless a SuperAdmin.
+pub async fn find_shown_to_caller(
+    db: &impl ConnectionTrait,
+    caller: &users::Model,
+    organization_id: Option<Id>,
+) -> Result<Vec<SessionRequest>, Error> {
+    Ok(session_request::find_shown_to(
+        db,
+        &visibility_for(caller),
+        organization_id,
+        Utc::now().naive_utc(),
+    )
+    .await?)
 }
 
 /// Records `permit`'s user asking for a session at `requested_start` in relationship
@@ -366,14 +384,13 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
-    use chrono::TimeDelta;
     use mockito::{Matcher, Server};
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
-    use crate::coaching_session_requests;
     use crate::goals;
     use crate::requests::Status;
+    use crate::test_utils::coaching_session_request::pending;
     use crate::test_utils::config::{composing_with, tiptap};
     use crate::test_utils::events::{recording_publisher, sessions_changed};
     use crate::test_utils::mock::{
@@ -382,27 +399,6 @@ mod tests {
     };
     use crate::test_utils::proof::{coach_permit, coachee_permit, member};
     use crate::test_utils::sqlite::refusal_reason;
-
-    /// `relationship`'s coachee's pending request for a session a month ahead.
-    fn pending(relationship: &coaching_relationships::Model) -> Model {
-        let now = Utc::now();
-        coaching_session_requests::Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: relationship.id,
-            requester_id: relationship.coachee_id,
-            requested_start: (now + TimeDelta::days(30)).naive_utc(),
-            duration_minutes: 60,
-            note: None,
-            status: Status::Pending,
-            coaching_session_id: None,
-            answered_by_user_id: None,
-            answered_at: None,
-            answer_note: None,
-            requester_seen_at: None,
-            created_at: now.into(),
-            updated_at: now.into(),
-        }
-    }
 
     const REQUESTS: &str = r#""refactor_platform"."coaching_session_requests""#;
 
