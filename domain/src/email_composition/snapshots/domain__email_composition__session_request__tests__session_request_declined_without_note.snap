@@ -1,0 +1,28 @@
+---
+source: domain/src/email_composition/session_request_tests.rs
+expression: "copy(&SessionRequestDeclined\n{ answer_note: None, ..session_request_declined() })"
+---
+Subject: Alex Smith can't make your requested coaching session on Thu, Mar 5
+Preheader: Alex can't make Thursday, March 5 at 2:00 PM.
+
+Your requested coaching session was declined
+
+Hi Jane,
+
+Alex Smith can't make the time you requested.
+
+You requested: Thursday, March 5, 2026 at 2:00 PM
+
+Open dashboard:
+https://app.example.com/dashboard
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

@@ -1,0 +1,31 @@
+---
+source: domain/src/email_composition/session_request_tests.rs
+expression: "copy(&SessionRequested { note: None, ..session_requested() })"
+---
+Subject: Alex Smith asked for a new coaching session on Thu, Mar 5
+Preheader: Alex asked for Thursday, March 5 at 2:00 PM (1 hour). Nothing is scheduled until you accept.
+
+Alex Smith requested a new coaching session
+
+Hi Jane,
+
+Alex Smith asked for a new coaching session with you.
+
+Requested: Thursday, March 5, 2026 at 2:00 PM
+Length: 1 hour
+
+Review request:
+https://app.example.com/dashboard?session_request=1
+
+You can accept or decline from your dashboard. Nothing is scheduled with Alex until you accept their request.
+
+---
+
+You're receiving this because you have sessions with Acme Corp on Refactor Coach.
+Questions? Reply to this email or write to hello@refactorcoach.com.
+
+Refactor Coach is a product of Refactor Group:
+https://www.refactorgroup.com
+
+Privacy:
+https://app.example.com/privacy

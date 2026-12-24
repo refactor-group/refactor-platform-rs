@@ -1,0 +1,18 @@
+{% extends "email/base.txt" %}
+{% import "email/macros.txt" as m -%}
+
+{% block title %}{{ email.parties.other.full_name }} requested a new {{ email.parties.session_label }}{% endblock %}
+
+{% block content -%}
+{{ email.parties.other.full_name }} asked for a new {{ email.parties.session_label }} with you.
+
+Requested: {{ email.requested.date }} at {{ email.requested.time }}
+Length: {{ email.duration }}
+{% if let Some(note) = email.note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{% endif %}
+Review request:
+{{ email.url }}
+
+You can accept or decline from your dashboard. Nothing is scheduled with {{ email.parties.other.first_name }} until you accept their request.
+{%- endblock %}

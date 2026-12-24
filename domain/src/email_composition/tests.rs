@@ -7,7 +7,7 @@ use super::*;
 use crate::error::DomainErrorKind;
 use crate::test_utils::email_composition::{
     brand, calendar, every_email, move_declined, move_requested, parties, session_cancelled,
-    session_reminder, session_scheduled,
+    session_reminder, session_request_declined, session_requested, session_scheduled,
 };
 
 /// The layout's contract, through one email: structure, inlined styles and links.
@@ -165,9 +165,25 @@ fn a_note_and_its_author_are_escaped_in_html_and_verbatim_in_text() {
         ),
         compose(
             &MoveDeclined {
+                parties: author.clone(),
+                answer_note: note.clone(),
+                ..move_declined()
+            },
+            &brand(),
+        ),
+        compose(
+            &SessionRequested {
+                parties: author.clone(),
+                note: note.clone(),
+                ..session_requested()
+            },
+            &brand(),
+        ),
+        compose(
+            &SessionRequestDeclined {
                 parties: author,
                 answer_note: note,
-                ..move_declined()
+                ..session_request_declined()
             },
             &brand(),
         ),

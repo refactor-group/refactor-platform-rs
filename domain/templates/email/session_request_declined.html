@@ -1,0 +1,17 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}{{ email.parties.other.first_name }} can't make {{ email.requested.date_near(*email.this_year) }} at {{ email.requested.time }}.{% endblock %}
+
+{% block title %}Your requested {{ email.parties.session_label }} was declined{% endblock %}
+
+{% block content -%}
+<p><strong>{{ email.parties.other.full_name }}</strong> can't make the time you requested.</p>
+{% call m::details() -%}
+{% call m::row("You requested") %}{{ email.requested.date }} at {{ email.requested.time }}{% endcall %}
+{% if let Some(note) = email.answer_note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{%- endif %}
+{%- endcall %}
+{% call m::button(email.url, "Open dashboard") %}{% endcall %}
+{% endblock %}

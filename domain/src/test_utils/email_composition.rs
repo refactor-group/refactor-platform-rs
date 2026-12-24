@@ -8,8 +8,8 @@ use crate::email_composition::suggestion::{For, Item};
 use crate::email_composition::{
     calendar_attachments, compose, ActionAssigned, ActionsDue, Actor, AddedToOrganization, Bodies,
     Brand, Email, MoveDeclined, MoveRequested, Parties, PasswordReset, Person, SeriesCancelled,
-    SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder, SessionRescheduled,
-    SessionScheduled, SuggestedActions, Welcome, When,
+    SeriesRescheduled, SeriesScheduled, SessionCancelled, SessionReminder, SessionRequestDeclined,
+    SessionRequested, SessionRescheduled, SessionScheduled, SuggestedActions, Welcome, When,
 };
 use crate::email_outbox::{Attachment, OutgoingEmail};
 use crate::gateway::ical::Method;
@@ -101,9 +101,9 @@ pub(crate) fn session_reminder() -> SessionReminder {
 }
 
 /// A note over two lines, with markup that must reach the HTML as text.
-const MOVE_NOTE: &str = "I have a <b>conflict</b> that morning.\nCould we try the afternoon?";
+const NOTE: &str = "I have a <b>conflict</b> that morning.\nCould we try the afternoon?";
 
-/// A start the sample move requests ask for.
+/// A start the sample requests ask for.
 fn march_5() -> When {
     when("Thursday, March 5, 2026", "Thu, Mar 5", "2:00 PM")
 }
@@ -115,7 +115,7 @@ pub(crate) fn move_requested() -> MoveRequested {
         when: march_4(),
         requested: march_5(),
         this_year: 2026,
-        note: Some(MOVE_NOTE.into()),
+        note: Some(NOTE.into()),
         url: SESSION_URL.into(),
     }
 }
@@ -127,8 +127,34 @@ pub(crate) fn move_declined() -> MoveDeclined {
         when: march_4(),
         requested: march_5(),
         this_year: 2026,
-        answer_note: Some(MOVE_NOTE.into()),
+        answer_note: Some(NOTE.into()),
         url: SESSION_URL.into(),
+    }
+}
+
+/// The sample dashboard link.
+pub(crate) const DASHBOARD_URL: &str = "https://app.example.com/dashboard";
+
+/// Alex asked Jane, his coach, for a new hour-long session, with a note.
+pub(crate) fn session_requested() -> SessionRequested {
+    SessionRequested {
+        parties: parties(),
+        requested: march_5(),
+        this_year: 2026,
+        duration: "1 hour".into(),
+        note: Some(NOTE.into()),
+        url: format!("{DASHBOARD_URL}?session_request=1"),
+    }
+}
+
+/// Alex, Jane's coach, declined her request for a new session, with a note.
+pub(crate) fn session_request_declined() -> SessionRequestDeclined {
+    SessionRequestDeclined {
+        parties: parties(),
+        requested: march_5(),
+        this_year: 2026,
+        answer_note: Some(NOTE.into()),
+        url: DASHBOARD_URL.into(),
     }
 }
 
@@ -354,7 +380,7 @@ pub(crate) fn added_to_organization() -> AddedToOrganization {
         organization_name,
         membership: Membership::Member,
         several_organizations: false,
-        url: "https://app.example.com/dashboard".into(),
+        url: DASHBOARD_URL.into(),
     }
 }
 
@@ -400,6 +426,8 @@ pub(crate) fn every_email(brand: &Brand) -> Vec<(&'static str, OutgoingEmail)> {
         composed(&session_reminder(), brand),
         composed(&move_requested(), brand),
         composed(&move_declined(), brand),
+        composed(&session_requested(), brand),
+        composed(&session_request_declined(), brand),
         composed(&series_scheduled(), brand),
         composed(&series_rescheduled(), brand),
         (
@@ -422,6 +450,15 @@ pub(crate) fn bodies(email: &impl Bodies) -> (String, String) {
     (
         email.html(&brand).expect("the HTML renders"),
         email.text(&brand).expect("the text renders"),
+    )
+}
+
+/// Whether `email`'s HTML and text each show a note from Alex.
+pub(crate) fn shows_a_note(email: &impl Bodies) -> (bool, bool) {
+    let (html, text) = bodies(email);
+    (
+        html.contains(">Note from Alex</p>"),
+        text.contains("\nNote from Alex: "),
     )
 }
 

@@ -1,0 +1,15 @@
+{% extends "email/base.txt" %}
+{% import "email/macros.txt" as m -%}
+
+{% block title %}Your requested {{ email.parties.session_label }} was declined{% endblock %}
+
+{% block content -%}
+{{ email.parties.other.full_name }} can't make the time you requested.
+
+You requested: {{ email.requested.date }} at {{ email.requested.time }}
+{% if let Some(note) = email.answer_note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{% endif %}
+Open dashboard:
+{{ email.url }}
+{%- endblock %}

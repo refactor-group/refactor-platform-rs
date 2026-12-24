@@ -2,6 +2,8 @@ use super::*;
 #[cfg(feature = "mock")]
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::coaching_session_move_request::pending;
+use crate::test_utils::coaching_session_request;
+use crate::test_utils::config::composing;
 #[cfg(feature = "mock")]
 use crate::test_utils::config::composing_with;
 use crate::test_utils::email_composition::brand;
@@ -2767,6 +2769,129 @@ fn a_move_request_email_shows_both_starts_in_the_recipients_zone() {
     }
     assert_eq!(requested.note, request.note);
     assert_eq!(declined.answer_note, request.answer_note);
+}
+
+// ── Session Request Email Tests ────────────────────────────────────
+
+/// A pending request by `coachee`, `coach`'s coachee, for a session at `start`, with notes on
+/// both sides.
+fn session_request(
+    coach: &users::Model,
+    coachee: &users::Model,
+    start: NaiveDateTime,
+) -> coaching_session_requests::Model {
+    coaching_session_requests::Model {
+        requested_start: start,
+        note: Some("Could we talk about the offsite?".into()),
+        answer_note: Some("That week is full.".into()),
+        ..coaching_session_request::pending(&entity::coaching_relationships::Model {
+            coach_id: coach.id,
+            coachee_id: coachee.id,
+            ..test_relationship()
+        })
+    }
+}
+
+/// Both session request emails name the requested start on its day in the recipient's zone:
+/// 23:00 UTC on a Saturday is Sunday morning in Tokyo.
+#[test]
+fn a_session_request_email_shows_the_requested_start_in_the_recipients_zone() {
+    let coach = create_test_user_with("Jane", "Doe", "jane@example.com", "Asia/Tokyo");
+    let coachee = create_test_user_with("Alex", "Smith", "alex@example.com", "Asia/Tokyo");
+    let request = session_request(&coach, &coachee, at(2026, 3, 7, 23));
+
+    let requested = action_copy(&coach, &coachee).session_requested(&request, String::new());
+    let declined = action_copy(&coachee, &coach).session_request_declined(&request, String::new());
+
+    assert_eq!(
+        requested.subject(),
+        "Alex Smith asked for a new coaching session on Sun, Mar 8"
+    );
+    assert_eq!(
+        declined.subject(),
+        "Jane Doe can't make your requested coaching session on Sun, Mar 8"
+    );
+    for when in [&requested.requested, &declined.requested] {
+        assert_eq!(
+            (when.date.as_str(), when.time.as_str()),
+            ("Sunday, March 8, 2026", "8:00 AM")
+        );
+    }
+    assert_eq!(requested.duration, "1 hour");
+    assert_eq!(requested.note, request.note);
+    assert_eq!(declined.answer_note, request.answer_note);
+}
+
+/// The requested start keeps the offset the coach's zone has on that day: New York moves to
+/// EDT on 2026-03-08, so 15:00 UTC before it and 14:00 UTC after it are both 10:00 AM there.
+#[test]
+fn a_session_requested_email_shows_the_start_in_the_coachs_zone_across_a_dst_change() {
+    let coach = create_test_user_with("Jane", "Doe", "jane@example.com", "America/New_York");
+    let coachee = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
+    let requested_at = |day: u32, hour: u32| {
+        let when = action_copy(&coach, &coachee)
+            .session_requested(
+                &session_request(&coach, &coachee, at(2026, 3, day, hour)),
+                String::new(),
+            )
+            .requested;
+        (when.date, when.time)
+    };
+
+    assert_eq!(
+        requested_at(7, 15),
+        (
+            "Saturday, March 7, 2026".to_string(),
+            "10:00 AM".to_string()
+        )
+    );
+    assert_eq!(
+        requested_at(9, 14),
+        ("Monday, March 9, 2026".to_string(), "10:00 AM".to_string())
+    );
+}
+
+/// The request email goes to the coach and names the coachee; the decline goes to the
+/// requester and names the coach.
+#[test]
+fn the_request_email_goes_to_the_coach_and_the_decline_to_the_requester() {
+    let coach = create_test_user_with("Jane", "Doe", "jane@example.com", "UTC");
+    let coachee = create_test_user_with("Alex", "Smith", "alex@example.com", "UTC");
+    let request = session_request(&coach, &coachee, at(2026, 3, 9, 14));
+    let addressed = |email: email_outbox::OutgoingEmail, other: &str| {
+        let to = email.to.into_iter().map(|to| to.email).collect::<Vec<_>>();
+        (to, email.text.contains(other))
+    };
+
+    let requested = action_copy(&coach, &coachee).session_requested(&request, String::new());
+    let declined = action_copy(&coachee, &coach).session_request_declined(&request, String::new());
+
+    assert_eq!(
+        addressed(
+            compose(&requested, &brand()).expect("it composes"),
+            "Alex Smith asked"
+        ),
+        (vec![coach.email], true)
+    );
+    assert_eq!(
+        addressed(
+            compose(&declined, &brand()).expect("it composes"),
+            "Jane Doe can't"
+        ),
+        (vec![coachee.email], true)
+    );
+}
+
+/// The coach reviews a request on their dashboard, opened on that request.
+#[test]
+fn a_session_request_is_reviewed_on_the_dashboard() {
+    let id = Id::new_v4();
+    let composing = Composing::at(&composing(), DASHBOARD_PATH).expect("the config composes");
+
+    assert_eq!(
+        composing.page.session_request(id),
+        format!("https://app.example.com/dashboard?session_request={id}")
+    );
 }
 
 // ───── colleague wording ─────

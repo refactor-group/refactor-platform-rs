@@ -26,6 +26,7 @@ pub mod move_request;
 pub mod organization;
 pub mod series;
 pub mod session;
+pub mod session_request;
 pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
@@ -34,6 +35,7 @@ pub use move_request::{MoveDeclined, MoveRequested};
 pub use organization::AddedToOrganization;
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
+pub use session_request::{SessionRequestDeclined, SessionRequested};
 pub use suggestion::SuggestedActions;
 
 /// The `From:` address of every email. Kept on the `mail.` subdomain so the apex domain's

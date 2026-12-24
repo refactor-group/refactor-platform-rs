@@ -1,4 +1,5 @@
 {% extends "email/base.txt" %}
+{% import "email/macros.txt" as m -%}
 
 {% block title %}Your requested {{ email.parties.session_label }} reschedule was declined{% endblock %}
 
@@ -8,7 +9,7 @@
 When: {{ email.when.date }} at {{ email.when.time }}
 You requested: {{ email.requested.date }} at {{ email.requested.time }}
 {% if let Some(note) = email.answer_note -%}
-Note from {{ email.parties.other.first_name }}: {{ note }}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
 {% endif %}
 Open session:
 {{ email.url }}

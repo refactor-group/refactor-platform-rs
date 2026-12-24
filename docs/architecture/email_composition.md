@@ -23,6 +23,7 @@ output is not clean enough to send).
 domain/templates/email/
   base.html  base.txt        the layout: logo, card with title and greeting, content, footer
   macros.html                the details block and its rows, the notice, Now/Before, the button
+  macros.txt                 the note line of a text body
   <kind>.html  <kind>.txt    one pair per email
 domain/src/email_composition/
   mod.rs       Email, compose, Brand, Person, When, Parties, Actor, templates!
@@ -31,6 +32,7 @@ domain/src/email_composition/
   action.rs    ActionAssigned, ActionsDue
   suggestion.rs  SuggestedActions
   move_request.rs  MoveRequested, MoveDeclined
+  session_request.rs  SessionRequested, SessionRequestDeclined
   organization.rs  AddedToOrganization
   account.rs   Welcome, PasswordReset
 ```

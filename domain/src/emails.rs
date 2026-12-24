@@ -18,7 +18,7 @@ use crate::{
     coaching_relationship_kind::{self, Kind, Seat},
     coaching_relationships,
     coaching_session_hydration::Hydrated,
-    coaching_session_move_requests, coaching_session_series,
+    coaching_session_move_requests, coaching_session_requests, coaching_session_series,
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
@@ -31,6 +31,7 @@ use crate::{
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
         },
+        session_request::{SessionRequestDeclined, SessionRequested},
         suggestion::{For, Item, SuggestedActions},
         Actor, Brand, Email, Parties, Person, When, FROM_ADDRESS, FROM_DISPLAY_NAME,
     },
@@ -83,6 +84,11 @@ fn session_when(date: NaiveDateTime, timezone: &str) -> When {
 /// The year it is at `now` (UTC) in `timezone`, which dates near now leave out.
 fn this_year(timezone: &str, now: NaiveDateTime) -> i32 {
     session_when(now, timezone).year
+}
+
+/// A length of `minutes`, as emails show it: `1 hour`, `30 minutes`.
+fn length(minutes: i16) -> String {
+    crate::duration::Duration::from_minutes_unchecked(minutes).to_string()
 }
 
 /// `local` formatted for an email, with `zone_suffix` after the time.
@@ -269,6 +275,15 @@ impl SessionUrlBuilder {
     /// The page itself, for a path with no placeholder.
     fn url(&self) -> String {
         format!("{}{}", self.base_url, self.path_template)
+    }
+
+    /// The page, for [`DASHBOARD_PATH`], opened on session request `id`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the session request coach email calls it")
+    )]
+    fn session_request(&self, id: Id) -> String {
+        format!("{}?session_request={id}", self.url())
     }
 }
 
@@ -734,6 +749,47 @@ impl RecipientCopy {
         }
     }
 
+    /// The session-requested email about `request`, reviewed at `url`, with the requested
+    /// start in the recipient's zone.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the session request coach email calls it")
+    )]
+    pub(crate) fn session_requested(
+        self,
+        request: &coaching_session_requests::Model,
+        url: String,
+    ) -> SessionRequested {
+        SessionRequested {
+            requested: self.when(request.requested_start),
+            this_year: self.this_year(),
+            duration: length(request.duration_minutes),
+            note: request.note.clone(),
+            parties: self.parties,
+            url,
+        }
+    }
+
+    /// The session-request-declined email about `request`, opened at `url`, with the requested
+    /// start in the recipient's zone.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the session request decline email calls it")
+    )]
+    pub(crate) fn session_request_declined(
+        self,
+        request: &coaching_session_requests::Model,
+        url: String,
+    ) -> SessionRequestDeclined {
+        SessionRequestDeclined {
+            requested: self.when(request.requested_start),
+            this_year: self.this_year(),
+            answer_note: request.answer_note.clone(),
+            parties: self.parties,
+            url,
+        }
+    }
+
     /// `action` as the recipient reads it.
     fn item(&self, action: &SuggestedAction) -> Item {
         let mine = action.assignee_ids.contains(&self.recipient_id);
@@ -1084,7 +1140,7 @@ const SUGGESTIONS_PAGE_PATH: &str =
 /// Where an actions-due email's button opens: the recipient's actions.
 const ACTIONS_PATH: &str = "/actions";
 
-/// Where an added-to-organization email opens.
+/// Where an added-to-organization or session request email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
 
 /// Whether `config` composes emails, the check every composed email's sender makes first.
@@ -1131,7 +1187,7 @@ impl Composing {
     /// How long `session` lasts and where it opens, as its emails show them.
     fn length_and_link(&self, session: &coaching_sessions::Model) -> (String, String) {
         (
-            crate::duration::Duration::from_minutes_unchecked(session.duration_minutes).to_string(),
+            length(session.duration_minutes),
             self.page.session(session.id),
         )
     }
@@ -2228,10 +2284,7 @@ impl SeriesCopy {
             by: Actor::of(scheduler_id, copy.recipient_id),
             first: copy.when(upcoming.first.date),
             last_date: copy.when(upcoming.last.date).date,
-            duration: crate::duration::Duration::from_minutes_unchecked(
-                upcoming.first.duration_minutes,
-            )
-            .to_string(),
+            duration: length(upcoming.first.duration_minutes),
             cadence: cadence.to_owned(),
             count: upcoming.all.len(),
             url: url.to_owned(),
@@ -2288,10 +2341,7 @@ impl SeriesCopy {
             },
             starts,
             cadence: cadence.to_owned(),
-            duration: crate::duration::Duration::from_minutes_unchecked(
-                moved.first.duration_minutes,
-            )
-            .to_string(),
+            duration: length(moved.first.duration_minutes),
             last_date: copy.when(moved.last.date).date,
             count: moved.all.len(),
             url: url.to_owned(),

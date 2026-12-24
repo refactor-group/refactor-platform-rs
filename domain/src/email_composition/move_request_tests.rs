@@ -1,8 +1,7 @@
 //! What each move request email says, with a note and without one.
 
 use super::*;
-use crate::email_composition::Bodies;
-use crate::test_utils::email_composition::{bodies, copy, move_declined, move_requested};
+use crate::test_utils::email_composition::{copy, move_declined, move_requested, shows_a_note};
 
 #[test]
 fn move_requested_copy() {
@@ -26,15 +25,6 @@ fn move_declined_copy() {
             ..move_declined()
         })
     );
-}
-
-/// Whether `email`'s HTML and text each show a note from Alex.
-fn shows_a_note(email: &impl Bodies) -> (bool, bool) {
-    let (html, text) = bodies(email);
-    (
-        html.contains(">Note from Alex</p>"),
-        text.contains("\nNote from Alex: "),
-    )
 }
 
 #[test]

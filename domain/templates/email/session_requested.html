@@ -1,0 +1,19 @@
+{% extends "email/base.html" -%}
+{% import "email/macros.html" as m -%}
+
+{% block preheader %}{{ email.parties.other.first_name }} asked for {{ email.requested.date_near(*email.this_year) }} at {{ email.requested.time }} ({{ email.duration }}). Nothing is scheduled until you accept.{% endblock %}
+
+{% block title %}{{ email.parties.other.full_name }} requested a new {{ email.parties.session_label }}{% endblock %}
+
+{% block content -%}
+<p><strong>{{ email.parties.other.full_name }}</strong> asked for a new {{ email.parties.session_label }} with you.</p>
+{% call m::details() -%}
+{% call m::row("Requested") %}{{ email.requested.date }} at {{ email.requested.time }}{% endcall %}
+{% call m::row("Length") %}{{ email.duration }}{% endcall %}
+{% if let Some(note) = email.note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{%- endif %}
+{%- endcall %}
+{% call m::button(email.url, "Review request") %}{% endcall %}
+<p class="secondary">You can accept or decline from your dashboard. Nothing is scheduled with {{ email.parties.other.first_name }} until you accept their request.</p>
+{% endblock %}
