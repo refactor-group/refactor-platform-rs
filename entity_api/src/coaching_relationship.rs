@@ -845,6 +845,12 @@ pub fn accessible_to(viewer: &Visibility) -> Condition {
         .add_option(in_member_organization(viewer))
 }
 
+/// [`accessible_to`] narrowed to `organization_id` when one is given; it never widens.
+pub fn accessible_to_within(viewer: &Visibility, organization_id: Option<Id>) -> Condition {
+    accessible_to(viewer)
+        .add_option(organization_id.map(|id| coaching_relationships::Column::OrganizationId.eq(id)))
+}
+
 /// Relationships where `coach` coaches `coachee_id` and is still a member of the
 /// relationship's organization, unless `coach` is a SuperAdmin.
 pub fn coached_by(coach: &Visibility, coachee_id: Id) -> Condition {

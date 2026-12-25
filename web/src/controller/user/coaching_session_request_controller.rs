@@ -1,6 +1,6 @@
 use crate::controller::ApiResponse;
 use crate::extractors::{compare_api_version::CompareApiVersion, user_self_access::UserSelfAccess};
-use crate::params::user::coaching_session_request::IndexParams;
+use crate::params::user::OrganizationScope;
 use crate::{AppState, Error};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -22,7 +22,7 @@ use service::config::ApiVersion;
     params(
         ApiVersion,
         ("user_id" = Uuid, Path, description = "The signed-in user's id"),
-        IndexParams,
+        OrganizationScope,
     ),
     responses(
         (status = 200, description = "The requests, oldest first", body = [domain::coaching_session_request::View]),
@@ -38,7 +38,7 @@ pub async fn index(
     UserSelfAccess(user): UserSelfAccess,
     CompareApiVersion(_v): CompareApiVersion,
     State(app_state): State<AppState>,
-    Query(params): Query<IndexParams>,
+    Query(params): Query<OrganizationScope>,
 ) -> Result<impl IntoResponse, Error> {
     debug!("GET session requests for user {}", user.id);
 

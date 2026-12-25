@@ -7,12 +7,12 @@
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
     entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, JoinType, Order, QueryOrder,
-    QuerySelect, QueryTrait, SelectTwo,
+    QuerySelect, SelectTwo,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::coaching_relationship::{accessible_to, both_members_and_not_archived};
+use crate::coaching_relationship::{accessible_to_within, both_members_and_not_archived};
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
@@ -161,10 +161,7 @@ pub async fn find_shown_to(
     now: NaiveDateTime,
 ) -> Result<Vec<View>, Error> {
     Ok(with_organization()
-        .filter(accessible_to(viewer))
-        .apply_if(organization_id, |query, organization_id| {
-            query.filter(coaching_relationships::Column::OrganizationId.eq(organization_id))
-        })
+        .filter(accessible_to_within(viewer, organization_id))
         .filter(
             Condition::any()
                 .add(answerable::<Entity>(now))
