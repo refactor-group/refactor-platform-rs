@@ -21,8 +21,8 @@ use domain::Id;
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
-    assert_signed_out_refused, created_id, field_names, refusal, start_in, Reply, TestApp,
-    NON_PARTICIPANTS,
+    assert_signed_out_refused, created_id, field_names, own_list_path, refusal, start_in, Reply,
+    TestApp, NON_PARTICIPANTS,
 };
 
 const REQUESTS: &str = "/coaching_session_requests";
@@ -34,10 +34,7 @@ fn request_path(request: Id, action: &str) -> String {
 
 /// `caller`'s requests read.
 fn read_path(app: &TestApp, caller: Caller) -> String {
-    format!(
-        "/users/{}/coaching_session_requests",
-        app.fixture.user(caller)
-    )
+    own_list_path(app, caller, "coaching_session_requests")
 }
 
 /// An ask body in R1 for a start `days` from now.

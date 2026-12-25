@@ -86,6 +86,7 @@ mod tests {
     use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
+    use crate::test_utils::coaching_session_cancellation::coach_cancelled;
     use crate::test_utils::mock::{coaching_relationship, exec_ok, organization, statements};
     use crate::test_utils::proof::member;
 
@@ -93,17 +94,7 @@ mod tests {
     #[tokio::test]
     async fn mark_seen_is_one_update_outside_a_transaction() {
         let relationship = coaching_relationship();
-        let now = Utc::now();
-        let notice = Model {
-            id: Id::new_v4(),
-            coaching_relationship_id: relationship.id,
-            cancelled_by_user_id: relationship.coach_id,
-            coaching_session_id: Some(Id::new_v4()),
-            coaching_session_series_id: None,
-            session_start: now.naive_utc(),
-            cancelled_at: now.into(),
-            seen_at: None,
-        };
+        let notice = coach_cancelled(&relationship);
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([[organization(relationship.organization_id)]])
             .append_exec_results([exec_ok()])

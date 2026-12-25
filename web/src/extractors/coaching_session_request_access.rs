@@ -9,9 +9,9 @@ use domain::{
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser,
+        caller_and_found,
         coaching_relationship_access::{authorize_permit, authorize_relationship},
-        lookup_rejection, parse_path_id_from_parts, RejectionType,
+        RejectionType,
     },
     AppState,
 };
@@ -64,18 +64,15 @@ where
     }
 }
 
-/// The authenticated caller and the session request named by `{id}` in the path; a failed
-/// lookup is refused with the status that error gets anywhere else.
+/// The authenticated caller and the session request named by `{id}` in the path.
 async fn caller_and_request(
     parts: &mut Parts,
     state: &AppState,
 ) -> Result<(users::Model, coaching_session_requests::Model), RejectionType> {
-    let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state).await?;
-    let request_id = parse_path_id_from_parts(parts, "id").await?;
-    let request = SessionRequestApi::find_by_id(state.db_conn_ref(), request_id)
-        .await
-        .map_err(|e| lookup_rejection(e.into()))?;
-    Ok((user, request))
+    caller_and_found(parts, state, async |db, id| {
+        SessionRequestApi::find_by_id(db, id).await
+    })
+    .await
 }
 
 #[cfg(test)]

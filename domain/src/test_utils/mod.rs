@@ -1,6 +1,7 @@
 //! Support code shared by `domain`'s tests. See `README.md` in this directory.
 
 pub mod audit_event;
+pub mod coaching_session_cancellation;
 #[cfg(test)]
 pub(crate) mod coaching_session_move_request;
 pub mod coaching_session_request;

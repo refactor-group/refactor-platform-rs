@@ -2,6 +2,7 @@ use serde::Serialize;
 pub(crate) mod action_controller;
 pub(crate) mod agreement_controller;
 pub(crate) mod coaching_session;
+pub(crate) mod coaching_session_cancellation_controller;
 pub(crate) mod coaching_session_controller;
 pub(crate) mod coaching_session_request_controller;
 pub(crate) mod coaching_session_series_controller;
