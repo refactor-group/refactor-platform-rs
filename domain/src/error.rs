@@ -206,6 +206,11 @@ impl Error {
         }
     }
 
+    /// Nothing when `allowed`, otherwise [`Self::forbidden`].
+    pub(crate) fn forbidden_unless(allowed: bool) -> Result<(), Self> {
+        allowed.then_some(()).ok_or_else(Self::forbidden)
+    }
+
     /// A request the caller may not make, answered with a 403.
     pub(crate) fn forbidden() -> Self {
         Self {

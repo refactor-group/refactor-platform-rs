@@ -15,6 +15,7 @@ pub mod coachees;
 pub mod coaches;
 pub mod coaching_relationship_kind;
 pub mod coaching_relationships;
+pub mod coaching_session_cancellations;
 pub mod coaching_session_images;
 pub mod coaching_session_move_requests;
 pub mod coaching_session_notices;

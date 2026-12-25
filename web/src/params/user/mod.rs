@@ -2,12 +2,11 @@ pub(crate) mod action;
 pub(crate) mod busy_time;
 pub(crate) mod coaching_relationship;
 pub(crate) mod coaching_session;
-pub(crate) mod coaching_session_request;
 pub(crate) mod goal;
 pub(crate) mod notification_settings;
 
 use domain::user::{self as UserApi, WorkingHoursPatch};
-use domain::{users, users::Role, IntoUpdateMap, UpdateMap};
+use domain::{users, users::Role, Id, IntoUpdateMap, UpdateMap};
 use sea_orm::Value;
 use serde::de::{Error as _, IgnoredAny};
 use serde::{Deserialize, Deserializer};
@@ -17,6 +16,15 @@ use super::coaching_relationship::InviteeRelationshipParams;
 use super::deserialize_clearable;
 use super::timezone::Timezone;
 use crate::Error;
+
+/// Query parameters narrowing a user's own list to one organization.
+#[derive(Debug, Deserialize, IntoParams)]
+pub(crate) struct OrganizationScope {
+    /// Only rows in relationships of this organization. Omitted, every organization the user
+    /// is still a member of.
+    #[serde(default)]
+    pub(crate) organization_id: Option<Id>,
+}
 
 /// Query parameters for an exact-match user lookup by email.
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]

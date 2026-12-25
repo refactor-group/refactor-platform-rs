@@ -18,8 +18,7 @@ use log::debug;
 use sea_orm::{
     entity::prelude::*,
     sea_query::{
-        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, SimpleExpr,
-        UnionType,
+        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, UnionType,
     },
     ActiveValue::Unchanged,
     ConnectionTrait, DatabaseBackend, DatabaseConnection, ExprTrait, FromQueryResult, Iterable,
@@ -32,7 +31,7 @@ use utoipa::ToSchema;
 use super::error::{check_text_length, only_updated, EntityApiErrorKind, Error};
 use crate::cancelled_coaching_session;
 use crate::coaching_relationship::{
-    self, accessible_to, select_membership, Participant, WithMembership,
+    self, accessible_to, accessible_to_within, select_membership, Participant, WithMembership,
 };
 use crate::duration::Duration;
 use crate::mutate::UpdateMap;
@@ -311,26 +310,6 @@ pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<()
     .all(db)
     .await?;
     Ok(())
-}
-
-/// Returns sessions for the given series whose `date` is greater than or
-/// equal to `boundary`, ordered ascending. Used by reschedule and delete
-/// flows to identify the rows that still represent future work.
-pub async fn find_future_sessions_by_series_id(
-    db: &impl ConnectionTrait,
-    series_id: Id,
-    boundary: chrono::NaiveDateTime,
-) -> Result<Vec<Model>, Error> {
-    Ok(in_series_by_start(series_id)
-        .filter(Column::Date.gte(boundary))
-        .all(db)
-        .await?)
-}
-
-/// Sessions that haven't started by `now`, naive UTC: the query form of
-/// [`Model::has_started`].
-pub(crate) fn not_started(now: NaiveDateTime) -> SimpleExpr {
-    Column::Date.gt(now)
 }
 
 /// The sessions of series `series_id`.
@@ -1234,12 +1213,9 @@ pub async fn find_counts_by_month_for_user(
         .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
         .filter(Column::Date.gte(from_date))
         .filter(Column::Date.lt(to_exclusive))
-        .filter(accessible_to(viewer))
+        .filter(accessible_to_within(viewer, organization_id))
         .apply_if(coaching_relationship_id, |q: Select<Entity>, rel_id| {
             q.filter(Column::CoachingRelationshipId.eq(rel_id))
-        })
-        .apply_if(organization_id, |q: Select<Entity>, org_id| {
-            q.filter(coaching_relationships::Column::OrganizationId.eq(org_id))
         })
         .group_by(Expr::cust(r#""month""#))
         .order_by(Expr::cust(r#""month""#), Order::Asc)
@@ -1511,16 +1487,13 @@ async fn find_by_user_filtered(
     // function body.
     let query = Entity::find()
         .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
-        .filter(accessible_to(viewer))
+        .filter(accessible_to_within(viewer, options.organization_id))
         .apply_if(
             options.coaching_relationship_id,
             |q: Select<Entity>, rel_id| {
                 q.filter(coaching_sessions::Column::CoachingRelationshipId.eq(rel_id))
             },
         )
-        .apply_if(options.organization_id, |q: Select<Entity>, org_id| {
-            q.filter(coaching_relationships::Column::OrganizationId.eq(org_id))
-        })
         .apply_if(lower_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
         .apply_if(upper_bound_filter, |q: Select<Entity>, expr| q.filter(expr))
         .apply_if(starts_at_or_after, |q: Select<Entity>, start| {

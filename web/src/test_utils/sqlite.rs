@@ -326,6 +326,11 @@ pub(crate) fn field_names(value: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// `caller`'s own `list`, such as `coaching_session_requests`.
+pub(crate) fn own_list_path(app: &TestApp, caller: Caller, list: &str) -> String {
+    format!("/users/{}/{list}", app.fixture.user(caller))
+}
+
 /// Cancels a content-free session of R1 as its coach; returns its id.
 pub(crate) async fn cancelled_session(app: &mut TestApp) -> Id {
     let id = seed_content_free_session(app.db(), app.fixture.r1).await;

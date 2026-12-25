@@ -6,9 +6,7 @@ use domain::{goal as GoalApi, goals};
 
 use crate::{
     extractors::{
-        authenticated_user::AuthenticatedUser,
-        coaching_relationship_access::authorize_relationship, lookup_rejection,
-        parse_path_id_from_parts, RejectionType,
+        caller_and_found, coaching_relationship_access::authorize_relationship, RejectionType,
     },
     AppState,
 };
@@ -30,17 +28,9 @@ where
     type Rejection = RejectionType;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let app_state = AppState::from_ref(state);
-
-        let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state).await?;
-
-        let goal_id = parse_path_id_from_parts(parts, "id").await?;
-
-        let goal = GoalApi::find_by_id(app_state.db_conn_ref(), goal_id)
-            .await
-            .map_err(|e| lookup_rejection(e.into()))?;
-
-        authorize_relationship(&app_state, &user, goal.coaching_relationship_id).await?;
+        let state = AppState::from_ref(state);
+        let (user, goal) = caller_and_found(parts, &state, GoalApi::find_by_id).await?;
+        authorize_relationship(&state, &user, goal.coaching_relationship_id).await?;
 
         Ok(GoalAccess { goal })
     }

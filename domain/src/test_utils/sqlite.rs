@@ -15,12 +15,12 @@ use entity::transcription::TranscriptionStatus;
 use entity::{
     action_due_reminders, action_reviews, actions, actions_users, agreements, audit_events,
     cancelled_coaching_session_series, cancelled_coaching_sessions, coaching_relationships,
-    coaching_session_images, coaching_session_move_requests, coaching_session_notices,
-    coaching_session_pending_invites, coaching_session_pending_reschedules,
-    coaching_session_reminders, coaching_session_requests, coaching_session_series,
-    coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
-    coaching_sessions, coaching_sessions_goals, cost_pricing_config, email_outbox, goals,
-    magic_link_tokens, meeting_recording, oauth_connections, organizations,
+    coaching_session_cancellations, coaching_session_images, coaching_session_move_requests,
+    coaching_session_notices, coaching_session_pending_invites,
+    coaching_session_pending_reschedules, coaching_session_reminders, coaching_session_requests,
+    coaching_session_series, coaching_session_suggested_actions_emails, coaching_session_topics,
+    coaching_session_views, coaching_sessions, coaching_sessions_goals, cost_pricing_config,
+    email_outbox, goals, magic_link_tokens, meeting_recording, oauth_connections, organizations,
     password_reset_attempts, platform_cost_metrics, transcript_analysis,
     transcript_analysis_effects, transcript_participant, transcript_segment, transcript_suggestion,
     transcription, user_activity, user_lookup_attempts, user_notification_settings,
@@ -75,6 +75,20 @@ pub fn assert_coach_busy<T>(result: Result<T, Error>) {
     assert_eq!(
         refusal(result.err().expect("refused")),
         (409, serde_json::json!({ "reason": "coach_busy" }))
+    );
+}
+
+/// Fails unless `result` is refused because its organization is archived.
+pub fn assert_organization_archived<T>(result: Result<T, Error>) {
+    let err = result.err().expect("refused");
+    assert!(
+        matches!(
+            err.error_kind,
+            DomainErrorKind::Internal(InternalErrorKind::Entity(
+                EntityErrorKind::OrganizationArchived
+            ))
+        ),
+        "expected an archived-organization refusal, got {err:?}"
     );
 }
 
@@ -153,6 +167,7 @@ pub async fn database() -> DatabaseConnection {
         .register(cancelled_coaching_session_series::Entity)
         .register(cancelled_coaching_sessions::Entity)
         .register(coaching_relationships::Entity)
+        .register(coaching_session_cancellations::Entity)
         .register(coaching_session_images::Entity)
         .register(coaching_session_move_requests::Entity)
         .register(coaching_session_notices::Entity)
@@ -461,8 +476,11 @@ pub async fn coach_of(db: &DatabaseConnection, relationship_id: Id) -> Id {
         .coach_id
 }
 
-/// The organization a session's relationship belongs to.
-pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
+/// The relationship a session belongs to.
+pub async fn relationship_of(
+    db: &DatabaseConnection,
+    session_id: Id,
+) -> coaching_relationships::Model {
     let session = coaching_sessions::Entity::find_by_id(session_id)
         .one(db)
         .await
@@ -473,7 +491,11 @@ pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
         .await
         .expect("the relationship reads")
         .expect("the relationship exists")
-        .organization_id
+}
+
+/// The organization a session's relationship belongs to.
+pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
+    relationship_of(db, session_id).await.organization_id
 }
 
 /// Inserts a coaching session and its parents; returns the session and its one user.

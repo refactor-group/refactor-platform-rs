@@ -212,7 +212,8 @@ pub enum DomainEvent {
     /// Emitted when sessions or series are scheduled, moved, changed or cancelled, and when a
     /// session request is made, withdrawn, declined or lapses. Coarse: participants refetch,
     /// and a session that no longer loads was cancelled. A session request change alone
-    /// carries empty session and series lists.
+    /// carries empty session and series lists. A cancel may also leave the other participant
+    /// a cancellation notice: refetch `/users/{user_id}/coaching_session_cancellations`.
     CoachingSessionsChanged {
         /// The relationship the sessions belong to.
         coaching_relationship_id: Id,

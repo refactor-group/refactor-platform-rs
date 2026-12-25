@@ -14,9 +14,9 @@ use sea_orm::{
 };
 
 use crate::coaching_relationship::both_members_and_not_archived;
-use crate::coaching_session::not_started;
 use crate::coaching_session_move_requests::{ActiveModel, Column, Entity, Relation};
 use crate::coaching_session_pending_reschedule::is_unannounced;
+use crate::coaching_sessions::not_started;
 use crate::error::Error;
 use crate::request::{self, answered, checked_note, end_each, lapsed, update_pending, Table};
 use crate::requests::Status;

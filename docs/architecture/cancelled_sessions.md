@@ -62,6 +62,18 @@ The 410 body:
 `coaching_session_series_cancelled`); `reason` names why. `coaching_session_series_id` is always
 present, null for a one-off session.
 
+## Cancellation notices
+
+Separate from these records, a cancel leaves the other participant a notice in
+`coaching_session_cancellations` (`domain::coaching_session_cancellation`), written in the
+delete's transaction from the rows the delete removed: one per cancel, only when the session
+(for a series, its earliest removed session) was still ahead, the same rule the cancellation
+email uses, and only when that participant is still in the organization. A reschedule that
+drops sessions writes none. They read their unseen notices at
+`GET /users/{user_id}/coaching_session_cancellations` until they mark one seen or its session
+start passes; notices in an archived organization are hidden. The 410's `reason` for a cancelled
+series' session is `cancelled`, while the notice for the same act says `series_cancelled`.
+
 ## The notes document
 
 A cancel deletes the session's collab document. The collab server keeps the row, emptied, as a

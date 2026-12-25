@@ -5,7 +5,7 @@ use std::future::Future;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
-use entity_api::coaching_relationship::{may_email, notify_member_ids};
+use entity_api::coaching_relationship::{is_notified, may_email, notify_member_ids};
 use entity_api::coaching_session::find_next_dates;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -1259,11 +1259,6 @@ async fn write(txn: &DatabaseTransaction, envelopes: Vec<Envelope>) -> Result<Ve
     Ok(recipients)
 }
 
-/// Whether removing `session` at `now` announces a cancellation: only an upcoming one does.
-fn owes_cancellation(session: &coaching_sessions::Model, now: NaiveDateTime) -> bool {
-    session.date >= now
-}
-
 impl SessionNotice {
     /// Loads what `session`'s cancellation names, or `None` when a load failed, which is
     /// logged and costs only the email. Both participants are told, members or not: a removed
@@ -1449,18 +1444,14 @@ impl SessionNotice {
         write(txn, self.envelopes_for_all(session, calendar, email_for)?).await
     }
 
-    /// Writes both participants' cancellations of `cancelled`, the row the removing
-    /// transaction locked, carrying the outranking `SEQUENCE`. A session already past owes
-    /// nothing: removing it is housekeeping, not a cancellation.
+    /// Writes both participants' cancellations of `cancelled`, an upcoming session as the
+    /// removing transaction locked it, carrying the outranking `SEQUENCE`.
     pub(crate) async fn enqueue_cancellation(
         &self,
         txn: &DatabaseTransaction,
         cancelled: &coaching_sessions::Model,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        if !owes_cancellation(cancelled, Utc::now().naive_utc()) {
-            return Ok(());
-        }
         self.enqueue(txn, cancelled, &Calendar::Cancel, |copy| {
             copy.cancelled(cancellation)
         })
@@ -2298,15 +2289,11 @@ impl Reminder {
         let Some(seat) = reminded_seat(&relationship, recipient_id) else {
             return Ok(Self::NotReminded);
         };
-        Ok(
-            match notify_member_ids(db, &relationship)
-                .await?
-                .contains(&recipient_id)
-            {
-                true => Self::Owed(seat),
-                false => Self::NotAMember,
-            },
-        )
+        Ok(if is_notified(db, &relationship, recipient_id).await? {
+            Self::Owed(seat)
+        } else {
+            Self::NotAMember
+        })
     }
 }
 
@@ -3446,7 +3433,7 @@ fn upcoming_orphans(
     let now = Utc::now().naive_utc();
     sessions
         .iter()
-        .filter(move |session| is_orphaned_standalone(session) && session.date >= now)
+        .filter(move |session| is_orphaned_standalone(session) && session.is_still_ahead(now))
 }
 
 /// A copy of `session` whose `SEQUENCE` outranks the standalone invite that placed its event.

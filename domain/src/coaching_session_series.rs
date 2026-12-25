@@ -15,6 +15,7 @@ use crate::coaching_relationship::{self, ensure_required_participants_are_member
 use crate::coaching_relationships;
 use crate::coaching_session;
 use crate::coaching_session::{live_or_cancelled, Found, Gone};
+use crate::coaching_session_cancellation::{self, Draft};
 use crate::coaching_session_image;
 use crate::coaching_session_move_request::{self, Moved};
 use crate::coaching_session_request::{self, Settle};
@@ -365,7 +366,7 @@ impl FollowingPlan {
         let affected = self.affected_ids();
         let earlier_remain = sessions
             .iter()
-            .any(|session| session.date >= now && !affected.contains(&session.id));
+            .any(|session| session.is_still_ahead(now) && !affected.contains(&session.id));
         match self.split_from.is_some() || earlier_remain {
             true => emails::PreviousSchedule::FromSession { start, cadence },
             false => emails::PreviousSchedule::WholeSeries { start, cadence },
@@ -430,7 +431,7 @@ fn plan_following(
         })?;
     let (earlier, affected) = sessions.split_at(anchor_index);
     let anchor = &affected[0];
-    if anchor.date < now {
+    if !anchor.is_still_ahead(now) {
         return Err(Error::validation(
             "`coaching_session_id` has already happened; only upcoming sessions can be rescheduled.",
         ));
@@ -738,6 +739,7 @@ pub(crate) async fn reschedule_following(
     )
     .await?;
     coaching_session::stamp_inserted_notice(&txn, &relationship, &created).await?;
+    // A reschedule leaves no cancellation notice: its email is the rescheduled one.
     let removed = entity_api::coaching_session::bulk_delete_by_ids(
         &txn,
         &leftover_ids,
@@ -879,16 +881,17 @@ async fn settle_told(
     .await
 }
 
-/// Delete the series row and its future sessions, which `actor_id` cancelled, and tell both
-/// participants in the same transaction. Past sessions survive as orphan one-offs: the FK's
-/// `ON DELETE SET NULL` clears `coaching_session_series_id` for every row that the explicit
-/// future delete didn't touch, so their notes / meeting URLs / collab docs stay intact.
-/// Returns the ids of every session it deleted or detached.
+/// Delete the series row of `relationship` and its future sessions, which `actor_id`
+/// cancelled, and tell both participants in the same transaction; when it removed an upcoming
+/// session, the other participant is also left a notice. Past sessions survive as orphan
+/// one-offs: the FK's `ON DELETE SET NULL` clears `coaching_session_series_id` for every row
+/// that the explicit future delete didn't touch, so their notes / meeting URLs / collab docs
+/// stay intact. Returns the ids of every session it deleted or detached.
 pub(crate) async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
     recorder: &dyn Recorder,
-    organization_id: Id,
+    relationship: &coaching_relationships::Model,
     series: &Model,
     actor_id: Id,
 ) -> Result<Vec<Id>, Error> {
@@ -899,7 +902,7 @@ pub(crate) async fn delete_with_future_sessions(
     let session_ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
     let future_sessions: Vec<_> = sessions
         .into_iter()
-        .filter(|session| session.date >= now_naive)
+        .filter(|session| session.is_still_ahead(now_naive))
         .collect();
 
     let doc_names_to_cleanup: Vec<String> = future_sessions
@@ -923,20 +926,24 @@ pub(crate) async fn delete_with_future_sessions(
 
     entity_api::coaching_session::acquire_advisory_locks(&txn, future_ids.iter().copied()).await?;
 
-    // Re-read under the locks, for the same reason the series SEQUENCE is bumped inside
-    // this transaction rather than in memory beforehand: the snapshot above predates the
-    // locks, and a per-session cancellation built off a stale `ical_sequence` reuses a
-    // number the client already applied, which it drops as a duplicate.
-    // Only the sessions this delete removes: one added after the snapshot survives it.
-    let cancelled_sessions: Vec<_> =
-        entity_api::coaching_session::find_future_sessions_by_series_id(&txn, series_id, now_naive)
-            .await?
-            .into_iter()
-            .filter(|session| future_ids.contains(&session.id))
-            .collect();
-
-    entity_api::coaching_session::bulk_delete_by_ids(&txn, &future_ids, Reason::SeriesCancelled)
-        .await?;
+    // The rows as the delete removed them, not the snapshot above: it predates the locks, and
+    // a per-session cancellation built off a stale `ical_sequence` reuses a number the client
+    // already applied, which it drops as a duplicate. One a concurrent cancel already removed,
+    // or one added after the snapshot, is not among them. The emails and the notice both name
+    // this one list.
+    let upcoming: Vec<_> = entity_api::coaching_session::by_start(
+        entity_api::coaching_session::bulk_delete_by_ids(
+            &txn,
+            &future_ids,
+            Reason::SeriesCancelled,
+        )
+        .await?,
+    )
+    .into_iter()
+    .filter(|session| {
+        session.coaching_session_series_id == Some(series_id) && session.is_still_ahead(now_naive)
+    })
+    .collect();
 
     // Bump the SEQUENCE inside the delete transaction so the cancellation outranks any
     // reschedule that commits alongside it. Reading the series before the transaction and
@@ -944,16 +951,31 @@ pub(crate) async fn delete_with_future_sessions(
     // calendar client that already applied that reschedule drops the equal-SEQUENCE
     // cancellation as a duplicate. Best-effort: deleting a nonexistent series still
     // succeeds silently, it just cannot announce a cancellation.
-    let cancelled = coaching_session_series::increment_ical_sequence(&txn, series_id)
+    let bumped = coaching_session_series::increment_ical_sequence(&txn, series_id)
         .await
         .ok();
+    // A concurrent cancel that already removed the series is not this actor's: it tells
+    // nobody, so this one binding gates the notice, the audit and the emails.
+    let won = coaching_session_series::delete(&txn, series_id).await?;
+    let cancelled = bumped.filter(|_| won);
 
-    // A concurrent cancel that already removed the series is not this actor's.
-    if coaching_session_series::delete(&txn, series_id).await? {
+    if cancelled.is_some() {
+        if let Some(earliest) = upcoming.first() {
+            coaching_session_cancellation::record(
+                &txn,
+                relationship,
+                Draft::series(series_id, earliest, actor_id),
+            )
+            .await?;
+        }
         recorder
             .record(
                 &txn,
-                audit_event::series_cancelled(Actor::new(actor_id), organization_id, series),
+                audit_event::series_cancelled(
+                    Actor::new(actor_id),
+                    relationship.organization_id,
+                    series,
+                ),
             )
             .await?;
     }
@@ -962,7 +984,7 @@ pub(crate) async fn delete_with_future_sessions(
     // comes last.
     if let (Some(notice), Some(bumped)) = (&notice, &cancelled) {
         notice
-            .enqueue_cancellation(&txn, bumped, &cancelled_sessions, actor_id)
+            .enqueue_cancellation(&txn, bumped, &upcoming, actor_id)
             .await?;
     }
 
@@ -1314,16 +1336,17 @@ mod tests {
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
         membership_statements, no_pending_move_requests, organization, statements, user_with_email,
-        Mailbox, OUTBOX_WRITE,
+        values_of, Mailbox, NOTICE_WRITE, OUTBOX_WRITE,
     };
     use crate::test_utils::model::weekly;
     use chrono::NaiveDate;
     use sea_orm::{DatabaseBackend, MockDatabase, MockExecResult, Statement};
 
-    /// Deletes `series` as `actor_id`, of a new organization.
+    /// Deletes `series` of `relationship` as `actor_id`.
     async fn delete_as(
         db: &DatabaseConnection,
         config: &Config,
+        relationship: &entity::coaching_relationships::Model,
         series: &Model,
         actor_id: Id,
     ) -> Result<Vec<Id>, Error> {
@@ -1331,7 +1354,7 @@ mod tests {
             db,
             config,
             &MemoryRecorder::default(),
-            Id::new_v4(),
+            relationship,
             series,
             actor_id,
         )
@@ -1897,7 +1920,7 @@ mod tests {
         ];
 
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            // find_future_sessions_by_series_id → 2 future rows
+            // find_by_series_id → 2 future rows
             .append_query_results(vec![future_sessions.clone()])
             // storage_keys_for_sessions → no images to strand
             .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
@@ -1915,8 +1938,6 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // re-read of the future sessions, now under the locks
-            .append_query_results(vec![future_sessions.clone()])
             // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
             .append_query_results(vec![future_sessions.clone()])
             // increment_ical_sequence → UPDATE ... RETURNING the series
@@ -1943,6 +1964,7 @@ mod tests {
         delete_as(
             &db,
             &test_config(),
+            &member_relationship(relationship_id),
             &series_row(series_id, relationship_id),
             Id::new_v4(),
         )
@@ -1977,7 +1999,7 @@ mod tests {
         };
 
         let db = MockDatabase::new(DatabaseBackend::Postgres)
-            // find_future_sessions_by_series_id → 1 future row (with a doc)
+            // find_by_series_id → 1 future row (with a doc)
             .append_query_results(vec![vec![future_session.clone()]])
             // storage_keys_for_sessions → no images to strand
             .append_query_results(vec![Vec::<coaching_session_images::Model>::new()])
@@ -1991,8 +2013,6 @@ mod tests {
                 last_insert_id: 0,
                 rows_affected: 1,
             }])
-            // re-read of the future sessions, now under the locks
-            .append_query_results(vec![vec![future_session.clone()]])
             // bulk_delete_by_ids → DELETE ... RETURNING the deleted sessions
             .append_query_results(vec![vec![future_session.clone()]])
             // increment_ical_sequence → UPDATE ... RETURNING the series
@@ -2021,6 +2041,7 @@ mod tests {
         delete_as(
             &db,
             &test_config(),
+            &member_relationship(relationship_id),
             &series_row(series_id, relationship_id),
             Id::new_v4(),
         )
@@ -2072,12 +2093,23 @@ mod tests {
     }
 
     /// Deletes `series` as its coach, where `snapshot` is what the delete reads before its
-    /// locks and `locked` what it re-reads under them. Returns the statements it ran and the
-    /// provider sends it made.
+    /// locks and `removed` what its session DELETE returns. Returns the statements it ran and
+    /// the provider sends it made.
     async fn delete_series(
         series: &Model,
         snapshot: Vec<coaching_sessions::Model>,
-        locked: Vec<coaching_sessions::Model>,
+        removed: Vec<coaching_sessions::Model>,
+    ) -> (Vec<Statement>, Vec<String>) {
+        delete_series_returning(series, snapshot, removed, vec![series.clone()]).await
+    }
+
+    /// [`delete_series`], with `series_removed` what its series DELETE returns: empty when a
+    /// concurrent cancel already removed the series.
+    async fn delete_series_returning(
+        series: &Model,
+        snapshot: Vec<coaching_sessions::Model>,
+        removed: Vec<coaching_sessions::Model>,
+        series_removed: Vec<Model>,
     ) -> (Vec<Statement>, Vec<String>) {
         let bumped = Model {
             ical_sequence: series.ical_sequence + 1,
@@ -2092,51 +2124,39 @@ mod tests {
             coachee_id: coachee.id,
             ..member_relationship(series.coaching_relationship_id)
         };
-        let now = chrono::Utc::now();
-        let organization = entity::organizations::Model {
-            id: relationship.organization_id,
-            name: "Acme".into(),
-            logo: None,
-            slug: "acme".into(),
-            created_at: now.into(),
-            updated_at: now.into(),
-            archived_at: None,
-            archived_by: None,
-        };
         // With nothing upcoming the delete loads no email, reads no images and deletes no
-        // session, so only the snapshot, the re-read and the series statements run.
+        // session, so only the snapshot and the series statements run.
         let upcoming = !snapshot.is_empty();
         let db =
             MockDatabase::new(DatabaseBackend::Postgres).append_query_results([snapshot.clone()]);
         let db = if upcoming {
             db.append_query_results([Vec::<coaching_session_images::Model>::new()])
-                .append_query_results([[relationship]])
-                .append_query_results([[coach.clone()], [coachee]])
-                .append_query_results([[organization]])
+                .append_query_results([[relationship.clone()]])
+                .append_query_results([[coach.clone()], [coachee.clone()]])
+                .append_query_results([[organization(relationship.organization_id)]])
+                .append_query_results([removed])
         } else {
             db
         }
-        .append_query_results([locked]);
-        // the deleted sessions, then the SEQUENCE bump and the series delete, each RETURNING
-        let db = if upcoming {
-            db.append_query_results([snapshot])
-        } else {
-            db
-        }
-        .append_query_results([[bumped.clone()], [bumped]])
+        // the SEQUENCE bump and the series delete, each RETURNING, then the notice's
+        // membership read
+        .append_query_results([vec![bumped]])
+        .append_query_results([series_removed])
+        .append_query_results([members(&[coachee.id])])
         .append_exec_results((0..10).map(|_| exec_ok()))
         .into_connection();
         let mailbox = Mailbox::new().await;
 
-        delete_as(&db, &mailbox.config(), series, coach.id)
+        delete_as(&db, &mailbox.config(), &relationship, series, coach.id)
             .await
             .expect("the delete succeeds");
 
         (full_statements(db), mailbox.recipients())
     }
 
-    /// A series delete writes its cancellations after the session locks and the series row,
-    /// taking the outbox's conversation lock last before COMMIT, and calls no provider.
+    /// A series delete writes its notice after the series row and its cancellations after the
+    /// session locks and the series row, taking the outbox's conversation lock last before
+    /// COMMIT, and calls no provider.
     #[tokio::test]
     async fn delete_with_future_sessions_writes_the_cancellations_last_in_its_transaction() {
         let (series, _, sessions) = following_fixture(2);
@@ -2154,6 +2174,7 @@ mod tests {
             .collect::<Vec<_>>();
         let series_row = at(r#"UPDATE "refactor_platform"."coaching_session_series""#);
         let series_delete = at(r#"DELETE FROM "refactor_platform"."coaching_session_series""#);
+        let notice = at(NOTICE_WRITE);
         let outbox_lock = at("pg_advisory_xact_lock($1, $2)");
         let write = at(OUTBOX_WRITE);
         let commit = at("COMMIT");
@@ -2161,27 +2182,49 @@ mod tests {
         assert!(
             session_locks.iter().all(|lock| *lock < series_row)
                 && series_row < series_delete
-                && series_delete < outbox_lock
+                && series_delete < notice
+                && notice < outbox_lock
                 && outbox_lock < write
                 && write < commit,
             "{sql:?}"
         );
     }
 
-    /// A session added to the series after the delete's snapshot survives the delete, so its
-    /// cancellation does not name it.
+    /// A concurrent single cancel that won the earliest session leaves it out of the rows the
+    /// series DELETE returns, so the notice starts at the next one and the emails count only
+    /// what this delete removed.
     #[tokio::test]
-    async fn a_series_cancellation_names_only_the_sessions_its_delete_removes() {
+    async fn a_series_cancel_and_its_notice_name_only_the_sessions_its_delete_returned() {
         let (series, _, sessions) = following_fixture(3);
 
-        let (statements, _) = delete_series(&series, sessions[..2].to_vec(), sessions).await;
+        let (statements, _) =
+            delete_series(&series, sessions.clone(), sessions[1..].to_vec()).await;
 
-        let write = statements
-            .iter()
-            .find(|stmt| stmt.sql.contains(OUTBOX_WRITE))
-            .map(|stmt| format!("{:?}", stmt.values))
-            .expect("the cancellations are written");
-        assert!(write.contains("Cancelled: 2 upcoming sessions"), "{write}");
+        let notice = values_of(&statements, NOTICE_WRITE).expect("the notice is written");
+        assert!(
+            notice.contains(&format!("{:?}", sessions[1].date))
+                && !notice.contains(&format!("{:?}", sessions[0].date)),
+            "{notice}"
+        );
+        let email = values_of(&statements, OUTBOX_WRITE).expect("the emails are written");
+        assert!(email.contains("Cancelled: 2 upcoming sessions"), "{email}");
+    }
+
+    /// A series cancel that a concurrent one beat to the series row is not this actor's, so it
+    /// leaves no notice.
+    #[tokio::test]
+    async fn a_series_cancel_that_lost_the_race_writes_no_notice() {
+        let (series, _, sessions) = following_fixture(2);
+
+        let (statements, _) =
+            delete_series_returning(&series, sessions.clone(), sessions, vec![]).await;
+
+        assert!(
+            !statements
+                .iter()
+                .any(|stmt| stmt.sql.starts_with(NOTICE_WRITE)),
+            "{statements:?}"
+        );
     }
 
     /// A delete with nothing upcoming owes no email, so it reads nothing for one.

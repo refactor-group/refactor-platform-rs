@@ -10,6 +10,7 @@ use axum_login::{
     AuthManagerLayerBuilder,
 };
 use chrono::Utc;
+use domain::test_utils::audit_event::stored_event;
 use domain::user::Backend;
 use domain::{audit_events, organizations, user_role_changes, user_roles, users, Id};
 use password_auth::generate_hash;
@@ -335,16 +336,14 @@ async fn attach_forwards_the_requested_relationship_to_the_domain_call() {
 /// A stored `member_role_changed` event, as the audit append's insert returns it.
 fn audit_event_row(organization_id: Id, actor_id: Id, target_id: Id) -> audit_events::Model {
     audit_events::Model {
-        id: Id::new_v4(),
-        organization_id,
-        actor_user_id: Some(actor_id),
-        action: "member_role_changed".to_string(),
-        subject_type: "user".to_string(),
-        subject_id: target_id,
         details: serde_json::json!({ "from": "user", "to": "admin" }),
-        occurred_at: Utc::now().into(),
-        prev_hash: None,
-        hash: String::new(),
+        ..stored_event(
+            organization_id,
+            actor_id,
+            "member_role_changed",
+            "user",
+            target_id,
+        )
     }
 }
 

@@ -3,6 +3,7 @@ pub(crate) mod agreement_access;
 pub(crate) mod authenticated_user;
 pub(crate) mod coaching_relationship_access;
 pub(crate) mod coaching_session_access;
+pub(crate) mod coaching_session_cancellation_access;
 pub(crate) mod coaching_session_goal_access;
 pub(crate) mod coaching_session_image_access;
 pub(crate) mod coaching_session_request_access;
@@ -38,9 +39,11 @@ use axum::{
 use domain::coaching_session::{Found, Gone};
 use domain::error::Error as DomainError;
 use domain::{coaching_relationships, users, Id};
+use sea_orm::DatabaseConnection;
 use std::collections::HashMap;
 
-use crate::Error;
+use crate::extractors::authenticated_user::AuthenticatedUser;
+use crate::{AppState, Error};
 
 type RejectionType = Rejection;
 
@@ -146,4 +149,19 @@ pub(crate) fn lookup_rejection(err: DomainError) -> RejectionType {
         status.canonical_reason().unwrap_or_default().to_uppercase(),
     )
         .into()
+}
+
+/// The authenticated caller and the row `find` loads for the `{id}` path segment; a failed
+/// lookup is refused with the status that error gets anywhere else.
+pub(crate) async fn caller_and_found<M, E: Into<DomainError>>(
+    parts: &mut Parts,
+    state: &AppState,
+    find: impl AsyncFnOnce(&DatabaseConnection, Id) -> Result<M, E>,
+) -> Result<(users::Model, M), RejectionType> {
+    let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state).await?;
+    let id = parse_path_id_from_parts(parts, "id").await?;
+    let found = find(state.db_conn_ref(), id)
+        .await
+        .map_err(|e| lookup_rejection(e.into()))?;
+    Ok((user, found))
 }

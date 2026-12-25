@@ -1,7 +1,7 @@
 use super::*;
 use crate::audit_event::DatabaseRecorder;
 use crate::error::DomainErrorKind;
-use crate::test_utils::audit_event::MemoryRecorder;
+use crate::test_utils::audit_event::{stored_event, MemoryRecorder};
 use crate::test_utils::mock::{full_statements, organization, statements, Mailbox, OUTBOX_WRITE};
 use crate::working_hours::{Field, Invalid};
 use crate::{coaching_relationships, user_roles, IntoUpdateMap, UpdateMap};
@@ -220,18 +220,13 @@ async fn create_in_organization_writes_the_email_then_its_setup_link_after_the_a
         created_at: chrono::Utc::now().into(),
         purpose: crate::token_purpose::TokenPurpose::Setup,
     };
-    let event = entity::audit_events::Model {
-        id: Id::new_v4(),
+    let event = stored_event(
         organization_id,
-        actor_user_id: Some(actor_user_id),
-        action: "member_added".to_owned(),
-        subject_type: "user".to_owned(),
-        subject_id: new_user.id,
-        details: serde_json::json!({}),
-        occurred_at: chrono::Utc::now().into(),
-        prev_hash: None,
-        hash: String::new(),
-    };
+        actor_user_id,
+        "member_added",
+        "user",
+        new_user.id,
+    );
 
     // the audit event's lock, chain read and insert; the outbox's lock, supersede and insert;
     // then the old link's delete and the new link's insert

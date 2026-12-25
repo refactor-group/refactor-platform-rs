@@ -12,7 +12,8 @@ use axum::{
 };
 
 use crate::controller::{
-    action_controller, agreement_controller, coaching_session, coaching_session_controller,
+    action_controller, agreement_controller, coaching_session,
+    coaching_session_cancellation_controller, coaching_session_controller,
     coaching_session_request_controller, coaching_session_series_controller, goal_controller,
     jwt_controller, magic_link_controller, oauth_controller, organization, organization_controller,
     password_reset_controller, search_controller, tiptap_metrics_controller, user, user_controller,
@@ -77,6 +78,7 @@ use utoipa_rapidoc::RapiDoc;
             coaching_session_request_controller::accept,
             coaching_session_request_controller::decline,
             coaching_session_request_controller::seen,
+            coaching_session_cancellation_controller::seen,
             coaching_session::image_controller::create,
             coaching_session::image_controller::read,
             coaching_session::image_controller::delete,
@@ -161,6 +163,7 @@ use utoipa_rapidoc::RapiDoc;
             user::coaching_session_controller::counts,
             user::coaching_session_controller::nearest,
             user::coaching_session_request_controller::index,
+            user::coaching_session_cancellation_controller::index,
             user::goal_controller::index,
             search_controller::index,
             jwt_controller::generate_collab_token,
@@ -232,6 +235,8 @@ use utoipa_rapidoc::RapiDoc;
                 domain::coaching_session_images::Model,
                 domain::coaching_session_move_requests::Model,
                 domain::coaching_session_request::View,
+                domain::coaching_session_cancellation::Cancellation,
+                domain::coaching_session_cancellations::Reason,
                 domain::requests::Status,
                 domain::coaching_session_topics::Model,
                 domain::coaching_session_view::MarkViewed,
@@ -344,6 +349,7 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(coaching_session_image_routes(app_state.clone()))
         .merge(coaching_session_move_request_routes(app_state.clone()))
         .merge(coaching_session_request_routes(app_state.clone()))
+        .merge(coaching_session_cancellation_routes(app_state.clone()))
         .merge(coaching_session_topic_routes(app_state.clone()))
         .merge(coaching_session_transcript_suggestion_routes(
             app_state.clone(),
@@ -360,6 +366,9 @@ fn activity_routes(app_state: AppState) -> Router {
         .merge(user_actions_routes(app_state.clone()))
         .merge(user_coaching_sessions_routes(app_state.clone()))
         .merge(user_coaching_session_requests_routes(app_state.clone()))
+        .merge(user_coaching_session_cancellations_routes(
+            app_state.clone(),
+        ))
         .merge(user_busy_times_routes(app_state.clone()))
         .merge(user_goals_routes(app_state.clone()))
         .merge(user_coaching_relationships_routes(app_state.clone()))
@@ -815,6 +824,16 @@ fn user_coaching_session_requests_routes(app_state: AppState) -> Router {
         .with_state(app_state)
 }
 
+fn user_coaching_session_cancellations_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/users/{user_id}/coaching_session_cancellations",
+            get(user::coaching_session_cancellation_controller::index),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
 fn user_busy_times_routes(app_state: AppState) -> Router {
     Router::new()
         .route(
@@ -931,6 +950,16 @@ fn coaching_session_request_routes(app_state: AppState) -> Router {
         .route(
             "/coaching_session_requests/{id}/seen",
             post(coaching_session_request_controller::seen),
+        )
+        .route_layer(from_fn(require_auth))
+        .with_state(app_state)
+}
+
+fn coaching_session_cancellation_routes(app_state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/coaching_session_cancellations/{id}/seen",
+            post(coaching_session_cancellation_controller::seen),
         )
         .route_layer(from_fn(require_auth))
         .with_state(app_state)

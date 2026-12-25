@@ -10,10 +10,11 @@ use entity::status::Status;
 use entity::topic_status::Status as TopicStatus;
 use entity::{coaching_relationships, organizations, user_roles, users, Id};
 use entity_api::search::resolve_visible_relationship_ids;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
 use super::{search, visibility_for, Cursor, Filters, GoalFilter, Hit, HitType, Results, Spec};
 use crate::coaching_relationships::Visibility;
+use crate::test_utils::sqlite::read_back::user;
 use crate::test_utils::sqlite::{
     self, seed_organization, seed_user, seed_user_as, within_time_limit,
 };
@@ -55,21 +56,6 @@ async fn seed_role(db: &DatabaseConnection, user_id: Id, role: Role, organizatio
     .insert(db)
     .await
     .expect("the role is seeded");
-}
-
-/// The user with `roles` populated, as `AuthenticatedUser` hands it over.
-async fn load_user(db: &DatabaseConnection, id: Id) -> users::Model {
-    let mut user = users::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .expect("the user loads")
-        .expect("the user exists");
-    user.roles = user_roles::Entity::find()
-        .filter(user_roles::Column::UserId.eq(id))
-        .all(db)
-        .await
-        .expect("the roles load");
-    user
 }
 
 #[tokio::test]
@@ -115,7 +101,7 @@ async fn search_visibility_matches_direct_access_for_every_user_and_relationship
             wrong_org_coachee,
             two_org_coach,
         ] {
-            let user = load_user(&db, user_id).await;
+            let user = user(&db, user_id).await;
             let visible = resolve_visible_relationship_ids(&db, &visibility_for(&user), None, None)
                 .await
                 .expect("visibility resolves")
@@ -154,7 +140,7 @@ async fn a_super_admin_searches_every_relationship_unrestricted() {
         let db = sqlite::database().await;
         let super_admin = seed_user(&db).await;
         seed_role(&db, super_admin, Role::SuperAdmin, None).await;
-        let user = load_user(&db, super_admin).await;
+        let user = user(&db, super_admin).await;
 
         let visible = resolve_visible_relationship_ids(&db, &visibility_for(&user), None, None)
             .await
@@ -172,7 +158,7 @@ async fn visible_under(
     organization_id: Option<Id>,
     relationship_id: Option<Id>,
 ) -> Option<Vec<Id>> {
-    let user = load_user(db, user_id).await;
+    let user = user(db, user_id).await;
     let visibility = visibility_for(&user);
     resolve_visible_relationship_ids(db, &visibility, organization_id, relationship_id)
         .await
@@ -279,7 +265,7 @@ async fn search_as(db: &DatabaseConnection, viewer: &Visibility, spec: Spec) -> 
 async fn super_admin(db: &DatabaseConnection) -> Visibility {
     let id = seed_user(db).await;
     seed_role(db, id, Role::SuperAdmin, None).await;
-    visibility_for(&load_user(db, id).await)
+    visibility_for(&user(db, id).await)
 }
 
 async fn person(db: &DatabaseConnection, first: &str, last: &str, email: &str) -> Id {
@@ -539,7 +525,7 @@ async fn a_hit_lists_only_the_memberships_the_caller_administers() {
             [Hit::User(hit)] => hit.organization_ids.clone(),
             hits => panic!("expected one person, got {hits:?}"),
         };
-        let as_admin = visibility_for(&load_user(&db, admin).await);
+        let as_admin = visibility_for(&user(&db, admin).await);
         let as_super = super_admin(&db).await;
         let query = || spec("morgan", vec![HitType::User], 25, None);
 
@@ -567,7 +553,7 @@ async fn members_of_an_archived_organization_are_still_found() {
         seed_role(&db, admin, Role::Admin, Some(archived)).await;
         let member = person(&db, "Dana", "Former", "dana@closed.zzz").await;
         seed_role(&db, member, Role::User, Some(archived)).await;
-        let as_admin = visibility_for(&load_user(&db, admin).await);
+        let as_admin = visibility_for(&user(&db, admin).await);
 
         let results = search_as(&db, &as_admin, spec("dana", vec![HitType::User], 25, None)).await;
 
@@ -595,7 +581,7 @@ async fn an_organization_filter_narrows_to_one_administered_organization() {
         let only_b = person(&db, "Morgan", "Elsewhere", "elsewhere@orgs.test").await;
         seed_role(&db, only_b, Role::User, Some(org_b)).await;
 
-        let as_admin = visibility_for(&load_user(&db, admin).await);
+        let as_admin = visibility_for(&user(&db, admin).await);
         let as_super = super_admin(&db).await;
         let within = |org| Spec {
             filters: Filters {

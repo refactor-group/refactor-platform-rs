@@ -5,8 +5,7 @@ use chrono::{NaiveDateTime, TimeDelta, Utc};
 use entity_api::coaching_session_pending_reschedule;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, Value};
 
-use crate::test_utils::audit_event::MemoryRecorder;
-use crate::test_utils::sqlite::fixture::on_the_minute;
+use crate::test_utils::sqlite::fixture::{cancel_session, on_the_minute};
 use crate::test_utils::sqlite::{
     database, organization_of, refusal, seed_coaching_session, seed_membership, seed_user, set,
     within_time_limit, Params,
@@ -325,16 +324,13 @@ async fn deleting_a_session_whose_coachee_left_the_organization_is_allowed() {
         let db = database().await;
         let (session_id, _, _) = upcoming_session_without_members(&db).await;
 
-        crate::coaching_session::delete(
+        cancel_session(
             &db,
             &service::config::Config::default(),
-            &MemoryRecorder::default(),
-            Id::new_v4(),
             session_id,
             Id::new_v4(),
         )
-        .await
-        .expect("the delete succeeds");
+        .await;
 
         assert_eq!(
             coaching_sessions::Entity::find_by_id(session_id)

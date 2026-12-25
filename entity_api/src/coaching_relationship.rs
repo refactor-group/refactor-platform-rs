@@ -20,7 +20,7 @@ use log::*;
 use sea_orm::{
     entity::prelude::*, sea_query::Alias, sea_query::Expr, sea_query::OnConflict,
     sea_query::SimpleExpr, ActiveValue::Unchanged, Condition, DatabaseConnection, DbErr, ExprTrait,
-    FromQueryResult, Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, Set,
+    FromQueryResult, Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, SelectTwo, Set,
     TransactionSession, TransactionTrait,
 };
 use serde::ser::{SerializeStruct, Serializer};
@@ -394,6 +394,18 @@ pub async fn notify_member_ids(
     .await
 }
 
+/// Whether `user_id` is among `relationship`'s [`notify_member_ids`]: a participant still a
+/// member of its organization.
+pub async fn is_notified(
+    db: &impl ConnectionTrait,
+    relationship: &Model,
+    user_id: Id,
+) -> Result<bool, Error> {
+    Ok(notify_member_ids(db, relationship)
+        .await?
+        .contains(&user_id))
+}
+
 /// Whether an automated email about relationship `id` may still reach `user_id`: they still
 /// hold a role in its organization, and that organization is not archived. Read it on the
 /// transaction that writes the email, so a removal or archive that lands first is seen.
@@ -591,8 +603,18 @@ pub(crate) fn both_members_and_not_archived() -> Condition {
     both_seats_are_members().add(organization_archived().not())
 }
 
+/// Rows of `E` read with their relationship, joined so the query can filter on it.
+pub(crate) fn with_relationship<E>() -> SelectTwo<E, coaching_relationships::Entity>
+where
+    E: EntityTrait + Related<coaching_relationships::Entity>,
+{
+    E::find()
+        .select_also(coaching_relationships::Entity)
+        .join(JoinType::InnerJoin, E::to())
+}
+
 /// Whether the organization of the relationship in the query is archived.
-fn organization_archived() -> SimpleExpr {
+pub(crate) fn organization_archived() -> SimpleExpr {
     coaching_relationships::Column::OrganizationId.in_subquery(
         organizations::Entity::find()
             .select_only()
@@ -843,6 +865,12 @@ pub fn accessible_to(viewer: &Visibility) -> Condition {
                 .add(coaching_relationships::Column::CoacheeId.eq(viewer.user_id)),
         )
         .add_option(in_member_organization(viewer))
+}
+
+/// [`accessible_to`] narrowed to `organization_id` when one is given; it never widens.
+pub fn accessible_to_within(viewer: &Visibility, organization_id: Option<Id>) -> Condition {
+    accessible_to(viewer)
+        .add_option(organization_id.map(|id| coaching_relationships::Column::OrganizationId.eq(id)))
 }
 
 /// Relationships where `coach` coaches `coachee_id` and is still a member of the

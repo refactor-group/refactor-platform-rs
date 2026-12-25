@@ -209,6 +209,10 @@ pub async fn reschedule_following(
 
 /// `DELETE /coaching_session_series/{id}`: delete series + future sessions.
 /// Past sessions survive as orphan one-offs (FK SET NULL).
+///
+/// When any session it removed was still ahead and the other participant is still a member of
+/// the relationship's organization, they are shown a cancellation notice until they mark it
+/// seen.
 #[utoipa::path(
     delete,
     path = "/coaching_session_series/{id}",

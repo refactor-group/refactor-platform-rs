@@ -367,6 +367,22 @@ pub struct RelationshipAsCoach;
 #[derive(DeriveIden, Clone, Copy)]
 pub struct RelationshipAsCoachee;
 
+/// A relationship of `kind` between `coach_id` and `coachee_id` in a new organization, for tests.
+#[cfg(test)]
+pub(crate) fn relationship_of(kind: Kind, coach_id: Id, coachee_id: Id) -> Model {
+    let now = chrono::Utc::now().fixed_offset();
+    Model {
+        id: Id::new_v4(),
+        organization_id: Id::new_v4(),
+        coach_id,
+        coachee_id,
+        kind,
+        slug: "test-slug".to_string(),
+        created_at: now,
+        updated_at: now,
+    }
+}
+
 #[cfg(test)]
 #[path = "coaching_relationships_access_tests.rs"]
 mod access_tests;
@@ -377,20 +393,6 @@ mod tests {
 
     fn create_test_relationship(coach_id: Id, coachee_id: Id) -> Model {
         relationship_of(Kind::Coaching, coach_id, coachee_id)
-    }
-
-    fn relationship_of(kind: Kind, coach_id: Id, coachee_id: Id) -> Model {
-        let now = chrono::Utc::now().fixed_offset();
-        Model {
-            id: Id::new_v4(),
-            organization_id: Id::new_v4(),
-            coach_id,
-            coachee_id,
-            kind,
-            slug: "test-slug".to_string(),
-            created_at: now,
-            updated_at: now,
-        }
     }
 
     #[test]

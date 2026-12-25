@@ -10,11 +10,12 @@ use entity::topic_status::Status as TopicStatus;
 use entity::transcript_suggestion::Status as SuggestionStatus;
 use entity::{
     action_reviews, actions, actions_users, agreements, audit_events, coaching_relationships,
-    coaching_session_images, coaching_session_move_requests, coaching_session_pending_invites,
-    coaching_session_reminders, coaching_session_requests, coaching_session_series,
-    coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
-    email_outbox, goals, meeting_recording, oauth_connections, organizations, transcript_analysis,
-    transcript_segment, transcript_suggestion, user_activity, user_roles, users, Id,
+    coaching_session_cancellations, coaching_session_images, coaching_session_move_requests,
+    coaching_session_pending_invites, coaching_session_reminders, coaching_session_requests,
+    coaching_session_series, coaching_session_topics, coaching_session_views, coaching_sessions,
+    coaching_sessions_goals, email_outbox, goals, meeting_recording, oauth_connections,
+    organizations, transcript_analysis, transcript_segment, transcript_suggestion, user_activity,
+    user_roles, users, Id,
 };
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -282,6 +283,30 @@ pub async fn relationship_series(db: &DatabaseConnection, relationship_id: Id) -
         .collect()
 }
 
+/// Every cancellation notice in the relationship, oldest first.
+pub async fn relationship_cancellations(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+) -> Vec<coaching_session_cancellations::Model> {
+    coaching_session_cancellations::Entity::find()
+        .filter(coaching_session_cancellations::Column::CoachingRelationshipId.eq(relationship_id))
+        .order_by_asc(coaching_session_cancellations::Column::CancelledAt)
+        .order_by_asc(coaching_session_cancellations::Column::Id)
+        .all(db)
+        .await
+        .expect("the notices read")
+}
+
+/// The relationship's only cancellation notice.
+pub async fn only_relationship_cancellation(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+) -> coaching_session_cancellations::Model {
+    let [notice] = <[_; 1]>::try_from(relationship_cancellations(db, relationship_id).await)
+        .unwrap_or_else(|notices| panic!("one notice, not {notices:?}"));
+    notice
+}
+
 /// The series' rule, calendar SEQUENCE and sessions with their starts, or `None` once it is
 /// deleted.
 pub async fn series_state(
@@ -378,6 +403,13 @@ pub async fn user_with_email(db: &DatabaseConnection, email: &str) -> Option<Id>
         .await
         .expect("the user reads")
         .map(|user| user.id)
+}
+
+/// User `id` with its roles, as the signed-in user is loaded.
+pub async fn user(db: &DatabaseConnection, id: Id) -> users::Model {
+    entity_api::user::find_by_id(db, id)
+        .await
+        .expect("the user reads")
 }
 
 /// Whether the user still exists.
