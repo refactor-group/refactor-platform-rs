@@ -1,6 +1,9 @@
 //! Cancellation notices: one per cancel of an upcoming session or series, for the other
 //! participant, shown until they mark it seen. Not the tombstone behind a deleted session's
 //! 410, which is [`crate::cancelled_coaching_sessions`].
+//!
+//! In an archived organization nothing is scheduled, so its notices are hidden and marking one
+//! seen is refused with a 409. Session and move requests are brought in line in rs#620.
 
 use chrono::Utc;
 use entity_api::coaching_relationship::is_notified;

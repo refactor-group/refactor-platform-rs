@@ -5,7 +5,7 @@ use std::future::Future;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
-use entity_api::coaching_relationship::{may_email, notify_member_ids};
+use entity_api::coaching_relationship::{is_notified, may_email, notify_member_ids};
 use entity_api::coaching_session::find_next_dates;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -2289,15 +2289,11 @@ impl Reminder {
         let Some(seat) = reminded_seat(&relationship, recipient_id) else {
             return Ok(Self::NotReminded);
         };
-        Ok(
-            match notify_member_ids(db, &relationship)
-                .await?
-                .contains(&recipient_id)
-            {
-                true => Self::Owed(seat),
-                false => Self::NotAMember,
-            },
-        )
+        Ok(if is_notified(db, &relationship, recipient_id).await? {
+            Self::Owed(seat)
+        } else {
+            Self::NotAMember
+        })
     }
 }
 

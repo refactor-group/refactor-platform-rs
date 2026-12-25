@@ -1236,8 +1236,9 @@ async fn owed_invite(
     if ensure_own_invite_upcoming(&session).is_err() {
         return Ok(None);
     }
-    let (relationship, member_ids) = relationship_and_members(db, &session).await?;
-    if !member_ids.contains(&user_id) {
+    let relationship =
+        coaching_relationship::find_by_id(db, session.coaching_relationship_id).await?;
+    if !coaching_relationship::is_notified(db, &relationship, user_id).await? {
         return Ok(None);
     }
     SessionNotice::invite(db, config, &relationship, vec![user_id], &session)
