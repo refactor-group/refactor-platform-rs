@@ -18,8 +18,7 @@ use log::debug;
 use sea_orm::{
     entity::prelude::*,
     sea_query::{
-        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, SimpleExpr,
-        UnionType,
+        Expr, Func, IntoCondition, LockType, OnConflict, Query, SelectStatement, UnionType,
     },
     ActiveValue::Unchanged,
     ConnectionTrait, DatabaseBackend, DatabaseConnection, ExprTrait, FromQueryResult, Iterable,
@@ -313,24 +312,17 @@ pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<()
     Ok(())
 }
 
-/// Returns sessions for the given series whose `date` is greater than or
-/// equal to `boundary`, ordered ascending. Used by reschedule and delete
-/// flows to identify the rows that still represent future work.
+/// Returns sessions for the given series still ahead at `boundary`, ordered ascending. Used by
+/// reschedule and delete flows to identify the rows that still represent future work.
 pub async fn find_future_sessions_by_series_id(
     db: &impl ConnectionTrait,
     series_id: Id,
     boundary: chrono::NaiveDateTime,
 ) -> Result<Vec<Model>, Error> {
     Ok(in_series_by_start(series_id)
-        .filter(Column::Date.gte(boundary))
+        .filter(coaching_sessions::still_ahead(Column::Date, boundary))
         .all(db)
         .await?)
-}
-
-/// Sessions that haven't started by `now`, naive UTC: the query form of
-/// [`Model::has_started`].
-pub(crate) fn not_started(now: NaiveDateTime) -> SimpleExpr {
-    Column::Date.gt(now)
 }
 
 /// The sessions of series `series_id`.

@@ -2,6 +2,7 @@
 
 use chrono::TimeDelta;
 use sea_orm::entity::prelude::*;
+use sea_orm::sea_query::SimpleExpr;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -117,6 +118,13 @@ impl Model {
         self.date <= now
     }
 
+    /// Whether this session is still ahead at `now`, naive UTC like `date`. Not the negation of
+    /// [`Self::has_started`]: one starting this very minute is both, so removing it still
+    /// announces a cancellation.
+    pub fn is_still_ahead(&self, now: DateTime) -> bool {
+        self.date >= now
+    }
+
     /// How long this session runs.
     pub fn length(&self) -> TimeDelta {
         TimeDelta::minutes(self.duration_minutes.into())
@@ -126,6 +134,17 @@ impl Model {
     pub fn ends_at(&self) -> DateTime {
         self.date + self.length()
     }
+}
+
+/// Sessions that haven't started by `now`, naive UTC: the query form of
+/// [`Model::has_started`], negated.
+pub fn not_started(now: DateTime) -> SimpleExpr {
+    Column::Date.gt(now)
+}
+
+/// The query form of [`Model::is_still_ahead`], on any column holding a session's start.
+pub fn still_ahead(start: impl ColumnTrait, now: DateTime) -> SimpleExpr {
+    start.gte(now)
 }
 
 impl ActiveModelBehavior for ActiveModel {}

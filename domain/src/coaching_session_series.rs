@@ -365,7 +365,7 @@ impl FollowingPlan {
         let affected = self.affected_ids();
         let earlier_remain = sessions
             .iter()
-            .any(|session| session.date >= now && !affected.contains(&session.id));
+            .any(|session| session.is_still_ahead(now) && !affected.contains(&session.id));
         match self.split_from.is_some() || earlier_remain {
             true => emails::PreviousSchedule::FromSession { start, cadence },
             false => emails::PreviousSchedule::WholeSeries { start, cadence },
@@ -430,7 +430,7 @@ fn plan_following(
         })?;
     let (earlier, affected) = sessions.split_at(anchor_index);
     let anchor = &affected[0];
-    if anchor.date < now {
+    if !anchor.is_still_ahead(now) {
         return Err(Error::validation(
             "`coaching_session_id` has already happened; only upcoming sessions can be rescheduled.",
         ));
@@ -899,7 +899,7 @@ pub(crate) async fn delete_with_future_sessions(
     let session_ids: Vec<Id> = sessions.iter().map(|session| session.id).collect();
     let future_sessions: Vec<_> = sessions
         .into_iter()
-        .filter(|session| session.date >= now_naive)
+        .filter(|session| session.is_still_ahead(now_naive))
         .collect();
 
     let doc_names_to_cleanup: Vec<String> = future_sessions

@@ -9,20 +9,6 @@ fn create_test_relationship(coach_id: Id, coachee_id: Id) -> Model {
     relationship_of(Kind::Coaching, coach_id, coachee_id)
 }
 
-fn relationship_of(kind: Kind, coach_id: Id, coachee_id: Id) -> Model {
-    let now = chrono::Utc::now().fixed_offset();
-    Model {
-        id: Id::new_v4(),
-        organization_id: Id::new_v4(),
-        coach_id,
-        coachee_id,
-        kind,
-        slug: "test-slug".to_string(),
-        created_at: now,
-        updated_at: now,
-    }
-}
-
 fn create_test_role(user_id: Id, role: Role, organization_id: Option<Id>) -> user_roles::Model {
     let now = chrono::Utc::now().fixed_offset();
     user_roles::Model {

@@ -5,8 +5,8 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, Qu
 pub use entity::{
     action_due_reminders, action_reviews, actions, actions_users, agreements, audit_events,
     cancelled_coaching_sessions, coachees, coaches, coaching_relationship_kind,
-    coaching_relationships, coaching_session_images, coaching_session_move_requests,
-    coaching_session_notices, coaching_session_pending_invites,
+    coaching_relationships, coaching_session_cancellations, coaching_session_images,
+    coaching_session_move_requests, coaching_session_notices, coaching_session_pending_invites,
     coaching_session_pending_reschedules, coaching_session_requests,
     coaching_session_suggested_actions_emails, coaching_session_topics, coaching_session_views,
     coaching_sessions, coaching_sessions_goals, cost_metric, cost_unit, duration, goals, jwts,
@@ -29,6 +29,7 @@ pub mod cancelled_coaching_session;
 pub mod cancelled_coaching_session_series;
 pub mod coaching_relationship;
 pub mod coaching_session;
+pub mod coaching_session_cancellation;
 pub mod coaching_session_display_title;
 pub mod coaching_session_goal;
 pub mod coaching_session_image;

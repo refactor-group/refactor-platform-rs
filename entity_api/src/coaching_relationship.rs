@@ -20,7 +20,7 @@ use log::*;
 use sea_orm::{
     entity::prelude::*, sea_query::Alias, sea_query::Expr, sea_query::OnConflict,
     sea_query::SimpleExpr, ActiveValue::Unchanged, Condition, DatabaseConnection, DbErr, ExprTrait,
-    FromQueryResult, Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, Set,
+    FromQueryResult, Iterable, JoinType, QueryResult, QuerySelect, QueryTrait, SelectTwo, Set,
     TransactionSession, TransactionTrait,
 };
 use serde::ser::{SerializeStruct, Serializer};
@@ -591,8 +591,18 @@ pub(crate) fn both_members_and_not_archived() -> Condition {
     both_seats_are_members().add(organization_archived().not())
 }
 
+/// Rows of `E` read with their relationship, joined so the query can filter on it.
+pub(crate) fn with_relationship<E>() -> SelectTwo<E, coaching_relationships::Entity>
+where
+    E: EntityTrait + Related<coaching_relationships::Entity>,
+{
+    E::find()
+        .select_also(coaching_relationships::Entity)
+        .join(JoinType::InnerJoin, E::to())
+}
+
 /// Whether the organization of the relationship in the query is archived.
-fn organization_archived() -> SimpleExpr {
+pub(crate) fn organization_archived() -> SimpleExpr {
     coaching_relationships::Column::OrganizationId.in_subquery(
         organizations::Entity::find()
             .select_only()

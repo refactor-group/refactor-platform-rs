@@ -1259,11 +1259,6 @@ async fn write(txn: &DatabaseTransaction, envelopes: Vec<Envelope>) -> Result<Ve
     Ok(recipients)
 }
 
-/// Whether removing `session` at `now` announces a cancellation: only an upcoming one does.
-fn owes_cancellation(session: &coaching_sessions::Model, now: NaiveDateTime) -> bool {
-    session.date >= now
-}
-
 impl SessionNotice {
     /// Loads what `session`'s cancellation names, or `None` when a load failed, which is
     /// logged and costs only the email. Both participants are told, members or not: a removed
@@ -1458,7 +1453,7 @@ impl SessionNotice {
         cancelled: &coaching_sessions::Model,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        if !owes_cancellation(cancelled, Utc::now().naive_utc()) {
+        if !cancelled.is_still_ahead(Utc::now().naive_utc()) {
             return Ok(());
         }
         self.enqueue(txn, cancelled, &Calendar::Cancel, |copy| {
@@ -3446,7 +3441,7 @@ fn upcoming_orphans(
     let now = Utc::now().naive_utc();
     sessions
         .iter()
-        .filter(move |session| is_orphaned_standalone(session) && session.date >= now)
+        .filter(move |session| is_orphaned_standalone(session) && session.is_still_ahead(now))
 }
 
 /// A copy of `session` whose `SEQUENCE` outranks the standalone invite that placed its event.

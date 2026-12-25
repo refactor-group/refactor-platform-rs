@@ -7,12 +7,14 @@
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
     entity::prelude::*, ActiveValue::Set, Condition, ConnectionTrait, JoinType, Order, QueryOrder,
-    QuerySelect, SelectTwo,
+    QuerySelect,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::coaching_relationship::{accessible_to_within, both_members_and_not_archived};
+use crate::coaching_relationship::{
+    accessible_to_within, both_members_and_not_archived, with_relationship,
+};
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
@@ -160,7 +162,7 @@ pub async fn find_shown_to(
     organization_id: Option<Id>,
     now: NaiveDateTime,
 ) -> Result<Vec<View>, Error> {
-    Ok(with_organization()
+    Ok(with_relationship::<Entity>()
         .filter(accessible_to_within(viewer, organization_id))
         .filter(
             Condition::any()
@@ -174,13 +176,6 @@ pub async fn find_shown_to(
         .into_iter()
         .filter_map(view)
         .collect())
-}
-
-/// Requests read with their relationship.
-fn with_organization() -> SelectTwo<Entity, coaching_relationships::Entity> {
-    Entity::find()
-        .select_also(coaching_relationships::Entity)
-        .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
 }
 
 /// A request read with its relationship, as its readers see it.
