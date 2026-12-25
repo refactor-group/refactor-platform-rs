@@ -312,19 +312,6 @@ pub async fn lock_for_update(db: &impl ConnectionTrait, ids: &[Id]) -> Result<()
     Ok(())
 }
 
-/// Returns sessions for the given series still ahead at `boundary`, ordered ascending. Used by
-/// reschedule and delete flows to identify the rows that still represent future work.
-pub async fn find_future_sessions_by_series_id(
-    db: &impl ConnectionTrait,
-    series_id: Id,
-    boundary: chrono::NaiveDateTime,
-) -> Result<Vec<Model>, Error> {
-    Ok(in_series_by_start(series_id)
-        .filter(coaching_sessions::still_ahead(Column::Date, boundary))
-        .all(db)
-        .await?)
-}
-
 /// The sessions of series `series_id`.
 fn in_series(series_id: Id) -> Select<Entity> {
     Entity::find().filter(Column::CoachingSessionSeriesId.eq(series_id))

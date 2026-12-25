@@ -62,7 +62,7 @@ pub async fn update(
 }
 
 /// Cancels `session`: deletes it and, unless it's already past, emails both participants a
-/// cancellation.
+/// cancellation and leaves the other participant a notice.
 pub async fn delete(
     db: &DatabaseConnection,
     config: &Config,
@@ -76,7 +76,7 @@ pub async fn delete(
         db,
         config,
         recorder,
-        permit.relationship().organization_id,
+        permit.relationship(),
         session.id,
         permit.user_id(),
     )

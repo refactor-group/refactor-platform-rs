@@ -30,8 +30,8 @@ use entity_api::coaching_session_pending_reschedule::{self, Schedule};
 use entity_api::request::Table;
 use entity_api::user::generate_hash;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PrimaryKeyTrait, QueryFilter, Set, Value,
+    ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
+    EntityTrait, PrimaryKeyTrait, QueryFilter, Set, Value,
 };
 
 use crate::action::ActionWithAssignees;
@@ -40,8 +40,8 @@ use crate::duration::Duration;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
-    coach_of, seed_action, seed_agreement, seed_membership, seed_organization, seed_role,
-    seed_topic, seed_user_as,
+    coach_of, relationship_of, seed_action, seed_agreement, seed_membership, seed_organization,
+    seed_role, seed_topic, seed_user, seed_user_as,
 };
 
 /// The password every fixture person logs in with.
@@ -272,6 +272,19 @@ pub async fn seed_session_starting_in(
     after: TimeDelta,
 ) -> Id {
     seed_session(db, relationship_id, None, on_the_minute(Utc::now() + after)).await
+}
+
+/// A session starting `after` from now, on the minute, in a new coaching relationship of two
+/// new members of a new organization; the relationship and the session.
+pub async fn seed_members_session_starting_in(
+    db: &DatabaseConnection,
+    after: TimeDelta,
+) -> (coaching_relationships::Model, Id) {
+    let organization_id = seed_organization(db).await;
+    let (coach, coachee) = (seed_user(db).await, seed_user(db).await);
+    let relationship_id = member_relationship(db, organization_id, coach, coachee).await;
+    let session_id = seed_session_starting_in(db, relationship_id, after).await;
+    (relationship_of(db, session_id).await, session_id)
 }
 
 /// A session of `relationship_id` as a series creates or reschedules it: never opened, so it
@@ -609,12 +622,24 @@ pub async fn move_series_into_the_past(db: &DatabaseConnection, series_id: Id) {
         .all(db)
         .await
         .expect("the sessions read");
-    for session in sessions {
-        let date = session.date - TimeDelta::days(365);
-        let mut active: coaching_sessions::ActiveModel = session.into();
-        active.date = Set(date);
-        active.update(db).await.expect("the session moves");
+    for session in &sessions {
+        move_session_into_the_past(db, session).await;
     }
+}
+
+/// Moves `session` a year back.
+pub async fn move_session_into_the_past(
+    db: &DatabaseConnection,
+    session: &coaching_sessions::Model,
+) {
+    coaching_sessions::ActiveModel {
+        id: Unchanged(session.id),
+        date: Set(session.date - TimeDelta::days(365)),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the session moves");
 }
 
 /// Gives the session a Google meeting link, which later sessions in its relationship reuse.

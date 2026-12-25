@@ -99,8 +99,9 @@ async fn publish_rescheduled(
     .await;
 }
 
-/// Cancels `series`: deletes it and its future sessions, keeps past ones, and emails both
-/// participants a cancellation.
+/// Cancels `series`: deletes it and its future sessions, keeps past ones, emails both
+/// participants a cancellation and, when it removed an upcoming session, leaves the other
+/// participant a notice.
 pub async fn delete_with_future_sessions(
     db: &DatabaseConnection,
     config: &Config,
@@ -114,7 +115,7 @@ pub async fn delete_with_future_sessions(
         db,
         config,
         recorder,
-        permit.relationship().organization_id,
+        permit.relationship(),
         series,
         permit.user_id(),
     )

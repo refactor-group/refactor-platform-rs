@@ -394,6 +394,18 @@ pub async fn notify_member_ids(
     .await
 }
 
+/// Whether `user_id` is among `relationship`'s [`notify_member_ids`]: a participant still a
+/// member of its organization.
+pub async fn is_notified(
+    db: &impl ConnectionTrait,
+    relationship: &Model,
+    user_id: Id,
+) -> Result<bool, Error> {
+    Ok(notify_member_ids(db, relationship)
+        .await?
+        .contains(&user_id))
+}
+
 /// Whether an automated email about relationship `id` may still reach `user_id`: they still
 /// hold a role in its organization, and that organization is not archived. Read it on the
 /// transaction that writes the email, so a removal or archive that lands first is seen.

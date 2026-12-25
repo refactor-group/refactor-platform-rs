@@ -34,17 +34,16 @@ use crate::test_utils::request::{
     PAST_THE_SETTLE, SETTLE,
 };
 use crate::test_utils::sqlite::fixture::{
-    age_request, change_request, delete_leaving_orphans, make_colleagues, member_relationship,
-    permit, record_move, remove_roles, request_move, seed_content_free_session, seed_relationship,
-    seed_session, seed_session_starting_in, set_requested_start,
+    age_request, change_request, delete_leaving_orphans, make_colleagues, permit, record_move,
+    remove_roles, request_move, seed_content_free_session, seed_members_session_starting_in,
+    seed_relationship, seed_session, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
     move_request, session_relationship, shown_move_request,
 };
 use crate::test_utils::sqlite::{
     a_month_ahead, assert_coach_busy, database, minute, mirrored_database, refusal, refusal_reason,
-    seed_coaching_session, seed_membership, seed_organization, seed_user, set, within_time_limit,
-    Params,
+    seed_coaching_session, seed_membership, seed_user, set, within_time_limit, Params,
 };
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 
@@ -577,16 +576,13 @@ struct Scene {
 /// A [`Scene`] whose session starts `starts_in` from now.
 async fn scene(starts_in: TimeDelta) -> Scene {
     let db = mirrored_database().await;
-    let organization_id = seed_organization(&db).await;
-    let (coach, coachee) = (seed_user(&db).await, seed_user(&db).await);
-    let relationship_id = member_relationship(&db, organization_id, coach, coachee).await;
-    let session_id = seed_session_starting_in(&db, relationship_id, starts_in).await;
+    let (relationship, session_id) = seed_members_session_starting_in(&db, starts_in).await;
     Scene {
         db,
-        organization_id,
-        relationship_id,
-        coach,
-        coachee,
+        organization_id: relationship.organization_id,
+        relationship_id: relationship.id,
+        coach: relationship.coach_id,
+        coachee: relationship.coachee_id,
         session_id,
     }
 }

@@ -462,8 +462,11 @@ pub async fn coach_of(db: &DatabaseConnection, relationship_id: Id) -> Id {
         .coach_id
 }
 
-/// The organization a session's relationship belongs to.
-pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
+/// The relationship a session belongs to.
+pub async fn relationship_of(
+    db: &DatabaseConnection,
+    session_id: Id,
+) -> coaching_relationships::Model {
     let session = coaching_sessions::Entity::find_by_id(session_id)
         .one(db)
         .await
@@ -474,7 +477,11 @@ pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
         .await
         .expect("the relationship reads")
         .expect("the relationship exists")
-        .organization_id
+}
+
+/// The organization a session's relationship belongs to.
+pub async fn organization_of(db: &DatabaseConnection, session_id: Id) -> Id {
+    relationship_of(db, session_id).await.organization_id
 }
 
 /// Inserts a coaching session and its parents; returns the session and its one user.

@@ -319,6 +319,9 @@ pub async fn update_title(
 }
 
 /// DELETE a Coaching Session
+///
+/// When the session was still ahead and the other participant is still a member of the
+/// relationship's organization, they are shown a cancellation notice until they mark it seen.
 #[utoipa::path(
     delete,
     path = "/coaching_sessions/{id}",

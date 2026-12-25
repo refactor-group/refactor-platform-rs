@@ -2,12 +2,10 @@
 //! sessions it treats as holding content, and who series writes record as each session's
 //! scheduler, against a real SQL engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{NaiveDate, TimeDelta, Utc};
-use entity::{
-    agreements, coaching_relationships, coaching_session_series as series_entity, coaching_sessions,
-};
+use entity::{agreements, coaching_session_series as series_entity, coaching_sessions};
 use entity_api::coaching_session::Landing;
 use entity_api::coaching_session_pending_reschedule;
 use sea_orm::prelude::DateTimeWithTimeZone;
@@ -21,12 +19,13 @@ use crate::test_utils::config::{composing, pointing_at_tiptap};
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, member_relationship, move_series_into_the_past, record_move, remove_roles,
-    set_timezone,
+    make_colleagues, member_relationship, move_series_into_the_past, move_session_into_the_past,
+    record_move, remove_roles, set_timezone,
 };
+use crate::test_utils::sqlite::read_back::{relationship_cancellations, relationship_sessions};
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_action, seed_agreement, seed_coaching_session,
-    seed_organization, seed_topic, seed_user, within_time_limit,
+    database, mirror_migration_defaults, relationship_of, seed_action, seed_agreement,
+    seed_coaching_session, seed_organization, seed_topic, seed_user, within_time_limit,
 };
 
 fn monday() -> NaiveDateTime {
@@ -353,17 +352,6 @@ async fn find_by_series_id_breaks_date_ties_by_id() {
     .await;
 }
 
-async fn relationship_of(
-    db: &DatabaseConnection,
-    session: &coaching_sessions::Model,
-) -> coaching_relationships::Model {
-    coaching_relationships::Entity::find_by_id(session.coaching_relationship_id)
-        .one(db)
-        .await
-        .expect("the relationship reads")
-        .expect("the relationship exists")
-}
-
 async fn pending(db: &DatabaseConnection, id: Id) -> bool {
     coaching_session_pending_reschedule::find(db, id)
         .await
@@ -537,7 +525,7 @@ async fn a_created_series_stamps_both_participants_notice_at_each_sessions_creat
         .await
         .expect("the series is created");
 
-        let coachee_id = relationship_of(&db, &sessions[0]).await.coachee_id;
+        let coachee_id = relationship_of(&db, sessions[0].id).await.coachee_id;
         assert_eq!(sessions.len(), 3);
         let stamped = all_notices(&db, &sessions).await;
         for (session, notices) in sessions.iter().zip(stamped) {
@@ -803,7 +791,7 @@ async fn a_following_reschedule_that_tells_both_stamps_and_settles_every_move() 
         let db = database().await;
         let (relationship_id, coach_id) = scheduling_relationship(&db).await;
         let (series, sessions) = series_with_pending_moves(&db, relationship_id, coach_id).await;
-        let relationship = relationship_of(&db, &sessions[0]).await;
+        let relationship = relationship_of(&db, sessions[0].id).await;
         let before = all_notices(&db, &sessions).await;
 
         move_following(&db, &composing(), &series, &sessions, 0, coach_id)
@@ -972,6 +960,28 @@ async fn upcoming_series(
     (coach_id, series, sessions)
 }
 
+/// Cancels `series` as `actor_id`, recording into `recorder`.
+async fn cancel_series(
+    db: &DatabaseConnection,
+    recorder: &MemoryRecorder,
+    series: &Model,
+    actor_id: Id,
+) {
+    let relationship = coaching_relationship::find_by_id(db, series.coaching_relationship_id)
+        .await
+        .expect("the relationship reads");
+    delete_with_future_sessions(
+        db,
+        &Config::default(),
+        recorder,
+        &relationship,
+        series,
+        actor_id,
+    )
+    .await
+    .expect("the series is cancelled");
+}
+
 /// The cancellation reason recorded for each of `sessions`, `None` where there is none.
 async fn reasons(
     db: &DatabaseConnection,
@@ -998,16 +1008,7 @@ async fn a_cancelled_series_records_itself_and_the_sessions_it_removed() {
         let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
         let recorder = MemoryRecorder::default();
 
-        delete_with_future_sessions(
-            &db,
-            &Config::default(),
-            &recorder,
-            Id::new_v4(),
-            &series,
-            coach_id,
-        )
-        .await
-        .expect("the series is cancelled");
+        cancel_series(&db, &recorder, &series, coach_id).await;
 
         assert_eq!(
             reasons(&db, &sessions).await,
@@ -1035,16 +1036,7 @@ async fn a_series_cancel_records_none_of_the_past_sessions_it_keeps() {
         let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
         move_series_into_the_past(&db, series.id).await;
 
-        delete_with_future_sessions(
-            &db,
-            &Config::default(),
-            &MemoryRecorder::default(),
-            Id::new_v4(),
-            &series,
-            coach_id,
-        )
-        .await
-        .expect("the series is cancelled");
+        cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
 
         assert_eq!(reasons(&db, &sessions).await, vec![None, None]);
     })
@@ -1274,19 +1266,139 @@ async fn a_repeated_series_cancel_is_audited_once() {
         let recorder = MemoryRecorder::default();
 
         for _ in 0..2 {
-            delete_with_future_sessions(
-                &db,
-                &Config::default(),
-                &recorder,
-                Id::new_v4(),
-                &series,
-                coach_id,
-            )
-            .await
-            .expect("the cancel succeeds");
+            cancel_series(&db, &recorder, &series, coach_id).await;
         }
 
         assert_eq!(recorder.events().len(), 1);
+    })
+    .await;
+}
+
+/// A series cancel leaves one notice for the series, starting at the earliest upcoming
+/// session it removed; a past session is kept and not counted.
+#[tokio::test]
+async fn a_series_cancel_leaves_one_notice_at_its_earliest_upcoming_session() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 3).await;
+        move_session_into_the_past(&db, &sessions[0]).await;
+
+        cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
+
+        let [notice] = relationship_cancellations(&db, series.coaching_relationship_id)
+            .await
+            .try_into()
+            .expect("one notice");
+        assert_eq!(
+            (
+                notice.cancelled_by_user_id,
+                notice.coaching_session_id,
+                notice.coaching_session_series_id,
+                notice.session_start,
+            ),
+            (coach_id, None, Some(series.id), sessions[1].date)
+        );
+        assert_eq!(
+            relationship_sessions(&db, series.coaching_relationship_id).await,
+            BTreeSet::from([sessions[0].id])
+        );
+    })
+    .await;
+}
+
+/// A series with nothing upcoming leaves no notice.
+#[tokio::test]
+async fn a_series_with_nothing_upcoming_leaves_no_notice() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, _) = upcoming_series(&db, 2).await;
+        move_series_into_the_past(&db, series.id).await;
+
+        cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
+
+        assert!(
+            relationship_cancellations(&db, series.coaching_relationship_id)
+                .await
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+/// A session cancelled before its series keeps its own notice, and the series' notice starts
+/// at the next session.
+#[tokio::test]
+async fn a_session_cancelled_before_its_series_keeps_its_own_notice() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 3).await;
+        let relationship = relationship_of(&db, sessions[0].id).await;
+        crate::coaching_session::delete(
+            &db,
+            &Config::default(),
+            &MemoryRecorder::default(),
+            &relationship,
+            sessions[0].id,
+            coach_id,
+        )
+        .await
+        .expect("the session is cancelled");
+
+        cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
+
+        let named: Vec<_> = relationship_cancellations(&db, relationship.id)
+            .await
+            .into_iter()
+            .map(|notice| (notice.coaching_session_id, notice.session_start))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                (Some(sessions[0].id), sessions[0].date),
+                (None, sessions[1].date)
+            ]
+        );
+    })
+    .await;
+}
+
+/// A second cancel of a series the first already removed leaves no second notice.
+#[tokio::test]
+async fn a_repeated_series_cancel_leaves_one_notice() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, _) = upcoming_series(&db, 2).await;
+
+        for _ in 0..2 {
+            cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
+        }
+
+        assert_eq!(
+            relationship_cancellations(&db, series.coaching_relationship_id)
+                .await
+                .len(),
+            1
+        );
+    })
+    .await;
+}
+
+/// A reschedule that drops sessions is not a cancel, so it leaves no notice.
+#[tokio::test]
+async fn a_reschedule_that_drops_sessions_leaves_no_notice() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 2).await;
+
+        keep_only_the_first(&db, &Config::default(), coach_id, &series, &sessions)
+            .await
+            .expect("the series is rescheduled");
+
+        assert!(
+            relationship_cancellations(&db, series.coaching_relationship_id)
+                .await
+                .is_empty()
+        );
     })
     .await;
 }

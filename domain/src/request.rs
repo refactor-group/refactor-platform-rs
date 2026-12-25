@@ -39,10 +39,7 @@ pub(crate) async fn lock_ask(
     let requester = user::find_by_id(txn, permit.user_id()).await?;
     AskPermit::verify(relationship.clone(), &requester).ok_or_else(Error::forbidden)?;
     let coach_id = relationship.participant(Seat::CoachId);
-    if !coaching_relationship::notify_member_ids(txn, &relationship)
-        .await?
-        .contains(&coach_id)
-    {
+    if !coaching_relationship::is_notified(txn, &relationship, coach_id).await? {
         return Err(participant_not_a_member(&relationship, Seat::CoachId));
     }
     let coach = user::find_by_id_without_roles(txn, coach_id).await?;

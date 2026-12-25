@@ -10,11 +10,12 @@ use entity::topic_status::Status as TopicStatus;
 use entity::transcript_suggestion::Status as SuggestionStatus;
 use entity::{
     action_reviews, actions, actions_users, agreements, audit_events, coaching_relationships,
-    coaching_session_images, coaching_session_move_requests, coaching_session_pending_invites,
-    coaching_session_reminders, coaching_session_requests, coaching_session_series,
-    coaching_session_topics, coaching_session_views, coaching_sessions, coaching_sessions_goals,
-    email_outbox, goals, meeting_recording, oauth_connections, organizations, transcript_analysis,
-    transcript_segment, transcript_suggestion, user_activity, user_roles, users, Id,
+    coaching_session_cancellations, coaching_session_images, coaching_session_move_requests,
+    coaching_session_pending_invites, coaching_session_reminders, coaching_session_requests,
+    coaching_session_series, coaching_session_topics, coaching_session_views, coaching_sessions,
+    coaching_sessions_goals, email_outbox, goals, meeting_recording, oauth_connections,
+    organizations, transcript_analysis, transcript_segment, transcript_suggestion, user_activity,
+    user_roles, users, Id,
 };
 use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -280,6 +281,20 @@ pub async fn relationship_series(db: &DatabaseConnection, relationship_id: Id) -
         .into_iter()
         .map(|series| series.id)
         .collect()
+}
+
+/// Every cancellation notice in the relationship, oldest first.
+pub async fn relationship_cancellations(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+) -> Vec<coaching_session_cancellations::Model> {
+    coaching_session_cancellations::Entity::find()
+        .filter(coaching_session_cancellations::Column::CoachingRelationshipId.eq(relationship_id))
+        .order_by_asc(coaching_session_cancellations::Column::CancelledAt)
+        .order_by_asc(coaching_session_cancellations::Column::Id)
+        .all(db)
+        .await
+        .expect("the notices read")
 }
 
 /// The series' rule, calendar SEQUENCE and sessions with their starts, or `None` once it is

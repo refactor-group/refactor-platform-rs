@@ -8,6 +8,7 @@ use crate::audit_event::{self, Recorder};
 use crate::cancelled_coaching_sessions::{self, Reason};
 use crate::coaching_relationship::ensure_required_participants_are_members;
 use crate::coaching_relationships;
+use crate::coaching_session_cancellation::{self, Draft};
 use crate::coaching_session_hydration::{
     run_coaching_session_hydration_tasks, CoachingSessionHydrationContext,
 };
@@ -884,13 +885,14 @@ pub async fn update_title(
     Ok(coaching_session)
 }
 
-/// Deletes session `id`, which `actor_id` cancelled, and tells both participants in the same
-/// transaction.
+/// Deletes session `id` of `relationship`, which `actor_id` cancelled. Unless it was already
+/// past, which makes removing it housekeeping rather than a cancellation, it emails both
+/// participants and leaves the other participant a notice, in the same transaction.
 pub(crate) async fn delete(
     db: &DatabaseConnection,
     config: &Config,
     recorder: &dyn Recorder,
-    organization_id: Id,
+    relationship: &coaching_relationships::Model,
     id: Id,
     actor_id: Id,
 ) -> Result<(), Error> {
@@ -914,6 +916,7 @@ pub(crate) async fn delete(
     // as a duplicate, stranding a deleted session on both calendars. The bump takes the row
     // lock, so a competing edit either lands first with a lower SEQUENCE or blocks and
     // finds no row.
+    let now = Utc::now().naive_utc();
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let cancelled = coaching_session::increment_ical_sequence(&txn, id).await?;
     coaching_session::delete(&txn, id).await.map_err(|err| {
@@ -923,20 +926,30 @@ pub(crate) async fn delete(
             err.into()
         }
     })?;
+    // One decision from the locked row, so the notice and the emails always agree.
+    let upcoming = Some(&cancelled).filter(|session| session.is_still_ahead(now));
+    if let Some(upcoming) = upcoming {
+        coaching_session_cancellation::record(
+            &txn,
+            relationship,
+            Draft::session(upcoming, actor_id),
+        )
+        .await?;
+    }
     recorder
         .record(
             &txn,
             audit_event::session_cancelled(
                 Actor::new(actor_id),
-                organization_id,
+                relationship.organization_id,
                 &coaching_session,
                 Reason::Cancelled,
             ),
         )
         .await?;
-    if let Some(notice) = &notice {
+    if let (Some(notice), Some(upcoming)) = (&notice, upcoming) {
         notice
-            .enqueue_cancellation(&txn, &cancelled, Cancellation::By(actor_id))
+            .enqueue_cancellation(&txn, upcoming, Cancellation::By(actor_id))
             .await?;
     }
     txn.commit().await.map_err(entity_api::error::Error::from)?;
@@ -1488,7 +1501,7 @@ mod tests {
     use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, statements, user_with_email, Mailbox, OUTBOX_WRITE,
+        no_pending_move_requests, statements, user_with_email, values_of, Mailbox, OUTBOX_WRITE,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -1499,7 +1512,7 @@ mod tests {
     use sea_orm::{DatabaseBackend, MockDatabase, Statement, Transaction};
     use service::config::Config;
 
-    /// Deletes session `id` as a new actor of a new organization.
+    /// Deletes session `id` as a new actor outside a new relationship, so no notice is owed.
     async fn delete_as_anyone(
         db: &DatabaseConnection,
         config: &Config,
@@ -1509,7 +1522,7 @@ mod tests {
             db,
             config,
             &MemoryRecorder::default(),
-            Id::new_v4(),
+            &crate::test_utils::mock::coaching_relationship(),
             id,
             Id::new_v4(),
         )
@@ -2599,14 +2612,11 @@ mod tests {
 
     /// The UPDATE that marks the session hydrated.
     fn hydrating_update(log: &[Transaction]) -> String {
-        logged_statements(log)
-            .into_iter()
-            .find(|s| {
-                s.sql
-                    .starts_with(r#"UPDATE "refactor_platform"."coaching_sessions""#)
-            })
-            .map(|s| format!("{:?}", s.values))
-            .expect("the session is marked hydrated")
+        values_of(
+            logged_statements(log),
+            r#"UPDATE "refactor_platform"."coaching_sessions""#,
+        )
+        .expect("the session is marked hydrated")
     }
 
     /// Whether any OAuth connection lookup named `user_id`.

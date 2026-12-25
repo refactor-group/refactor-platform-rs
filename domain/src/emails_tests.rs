@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(feature = "mock")]
-use crate::test_utils::audit_event::MemoryRecorder;
+use crate::audit_event::DatabaseRecorder;
+#[cfg(feature = "mock")]
+use crate::test_utils::audit_event::stored_event;
 use crate::test_utils::coaching_session_move_request::pending;
 use crate::test_utils::coaching_session_request;
 use crate::test_utils::config::composing;
@@ -9,6 +11,8 @@ use crate::test_utils::config::composing_with;
 use crate::test_utils::email_composition::brand;
 #[cfg(feature = "mock")]
 use crate::test_utils::mock::OUTBOX_WRITE;
+#[cfg(feature = "mock")]
+use crate::test_utils::mock::{assert_in_order, is_membership_check, members, NOTICE_WRITE};
 use crate::{coaching_sessions, organizations, users, Id};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -1262,18 +1266,28 @@ impl DeleteFixture {
         let reads = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([vec![self.session.clone()]])
             .append_query_results([Vec::<entity::coaching_session_images::Model>::new()]);
-        // Then the SEQUENCE bump and the DELETE, each RETURNING the row; the cancellation
-        // record, a lock per conversation and the outbox INSERT.
+        // Then the SEQUENCE bump and the DELETE, each RETURNING the row; the coachee still a
+        // member, for the notice; the audit chain read and its INSERT. The cancellation record,
+        // the notice, the audit lock, a lock per conversation and the outbox INSERT.
         let db = loads(reads)
             .append_query_results([vec![self.bumped()], vec![self.bumped()]])
-            .append_exec_results([done(), done(), done(), done()])
+            .append_query_results([members(&[self.coachee.id])])
+            .append_query_results([Vec::<entity::audit_events::Model>::new()])
+            .append_query_results([[stored_event(
+                self.organization.id,
+                self.coach.id,
+                "session_cancelled",
+                "coaching_session",
+                self.session.id,
+            )]])
+            .append_exec_results((0..6).map(|_| done()))
             .into_connection();
 
         crate::coaching_session::delete(
             &db,
             &create_config_with_mock("http://localhost:1"),
-            &MemoryRecorder::default(),
-            Id::new_v4(),
+            &DatabaseRecorder,
+            &self.relationship,
             self.session.id,
             self.coach.id,
         )
@@ -1292,10 +1306,12 @@ impl DeleteFixture {
     }
 }
 
-/// Whether `sql` reads what the cancellation emails name.
+/// Whether `sql` reads what the cancellation emails name. The notice's membership check is
+/// not such a read.
 #[cfg(feature = "mock")]
 fn reads_email_parties(sql: &str) -> bool {
     sql.starts_with("SELECT")
+        && !is_membership_check(sql)
         && ["coaching_relationships", "users", "organizations"]
             .iter()
             .any(|table| sql.contains(&format!(r#"FROM "refactor_platform"."{table}""#)))
@@ -1340,6 +1356,36 @@ async fn test_a_delete_writes_its_cancellations_inside_its_transaction() {
     assert!(
         log.iter().flatten().any(|q| reads_email_parties(q)),
         "the emails' reads ran: {log:?}"
+    );
+}
+
+/// A delete leaves its notice after the session's delete and cancellation record and before
+/// the audit event, whose lock stays the last before the outbox's.
+#[cfg(feature = "mock")]
+#[tokio::test]
+async fn test_a_delete_writes_its_notice_before_the_audit_event_and_the_emails() {
+    let f = DeleteFixture::new();
+
+    let log = f
+        .delete(|db| {
+            db.append_query_results([vec![f.relationship.clone()]])
+                .append_query_results([vec![f.coach.clone()]])
+                .append_query_results([vec![f.coachee.clone()]])
+                .append_query_results([vec![f.organization.clone()]])
+        })
+        .await;
+
+    assert_in_order(
+        delete_transaction(&log),
+        &[
+            r#"DELETE FROM "refactor_platform"."coaching_sessions""#,
+            r#"INSERT INTO "refactor_platform"."cancelled_coaching_sessions""#,
+            NOTICE_WRITE,
+            r#"INSERT INTO "refactor_platform"."audit_events""#,
+            "pg_advisory_xact_lock($1, $2)",
+            OUTBOX_WRITE,
+            "COMMIT",
+        ],
     );
 }
 

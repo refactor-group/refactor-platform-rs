@@ -1444,18 +1444,14 @@ impl SessionNotice {
         write(txn, self.envelopes_for_all(session, calendar, email_for)?).await
     }
 
-    /// Writes both participants' cancellations of `cancelled`, the row the removing
-    /// transaction locked, carrying the outranking `SEQUENCE`. A session already past owes
-    /// nothing: removing it is housekeeping, not a cancellation.
+    /// Writes both participants' cancellations of `cancelled`, an upcoming session as the
+    /// removing transaction locked it, carrying the outranking `SEQUENCE`.
     pub(crate) async fn enqueue_cancellation(
         &self,
         txn: &DatabaseTransaction,
         cancelled: &coaching_sessions::Model,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        if !cancelled.is_still_ahead(Utc::now().naive_utc()) {
-            return Ok(());
-        }
         self.enqueue(txn, cancelled, &Calendar::Cancel, |copy| {
             copy.cancelled(cancellation)
         })

@@ -74,13 +74,29 @@ impl Model {
             .map_or(Reason::SeriesCancelled, |_| Reason::Cancelled)
     }
 
-    /// Whether this notice is addressed to `user_id`: a participant of `relationship`, the
-    /// notice's own, who is not the canceller. Membership is the caller's check.
+    /// Whether this notice is addressed to `user_id` in `relationship`, as [`addressee`]
+    /// decides. Membership is the caller's check.
     pub fn is_for(&self, user_id: Id, relationship: &coaching_relationships::Model) -> bool {
-        relationship.id == self.coaching_relationship_id
-            && relationship.includes_user(user_id)
-            && user_id != self.cancelled_by_user_id
+        addressee(
+            relationship,
+            self.coaching_relationship_id,
+            self.cancelled_by_user_id,
+        ) == Some(user_id)
     }
+}
+
+/// Who a cancel by `cancelled_by` in relationship `coaching_relationship_id` is for: the
+/// participant of `relationship` who did not cancel. `None` when `relationship` is another, or
+/// nobody but the canceller is in it.
+pub fn addressee(
+    relationship: &coaching_relationships::Model,
+    coaching_relationship_id: Id,
+    cancelled_by: Id,
+) -> Option<Id> {
+    (relationship.id == coaching_relationship_id)
+        .then(|| relationship.other_participant(cancelled_by))
+        .flatten()
+        .filter(|&id| id != cancelled_by)
 }
 
 #[cfg(test)]
@@ -141,6 +157,14 @@ mod tests {
         assert!(cancelled_by_coach.is_for(r.coachee_id, &r));
         assert!(!cancelled_by_coach.is_for(r.coach_id, &r));
         assert!(!cancelled_by_coach.is_for(Id::new_v4(), &r));
+    }
+
+    #[test]
+    fn a_cancel_in_a_self_pair_is_for_nobody() {
+        let user = Id::new_v4();
+        let r = relationship(user, user);
+
+        assert_eq!(addressee(&r, r.id, user), None);
     }
 
     #[test]

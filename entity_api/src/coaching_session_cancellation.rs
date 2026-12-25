@@ -15,7 +15,7 @@ use crate::coaching_relationship::{
     accessible_to_within, organization_archived, with_relationship,
 };
 use crate::coaching_relationships::{self, Visibility};
-use crate::coaching_session_cancellations::{ActiveModel, Column, Entity};
+use crate::coaching_session_cancellations::{addressee, ActiveModel, Column, Entity};
 use crate::coaching_sessions::{self, still_ahead};
 use crate::error::Error;
 use crate::Id;
@@ -94,6 +94,15 @@ impl Draft {
             coaching_session_series_id: Some(series_id),
             ..Self::session(earliest, cancelled_by)
         }
+    }
+
+    /// Who this cancellation is for in `relationship`, as [`addressee`] decides.
+    pub fn addressee(&self, relationship: &coaching_relationships::Model) -> Option<Id> {
+        addressee(
+            relationship,
+            self.coaching_relationship_id,
+            self.cancelled_by_user_id,
+        )
     }
 }
 

@@ -32,6 +32,7 @@ pub mod authorized_session;
 pub mod busy_time;
 pub mod coaching_relationship;
 pub mod coaching_session;
+pub mod coaching_session_cancellation;
 pub(crate) mod coaching_session_goal;
 mod coaching_session_hydration;
 pub mod coaching_session_image;

@@ -76,12 +76,13 @@ pub(crate) fn members(user_ids: &[Id]) -> Vec<BTreeMap<String, Value>> {
 pub(crate) fn membership_statements(log: &[Transaction]) -> usize {
     log.iter()
         .flat_map(Transaction::statements)
-        .filter(|statement| {
-            statement
-                .sql
-                .contains(r#"FROM "refactor_platform"."user_roles""#)
-        })
+        .filter(|statement| is_membership_check(&statement.sql))
         .count()
+}
+
+/// Whether `sql` checks membership, i.e. selects from `user_roles`.
+pub(crate) fn is_membership_check(sql: &str) -> bool {
+    sql.contains(r#"FROM "refactor_platform"."user_roles""#)
 }
 
 /// Every statement `db` ran, in order, across its transactions, with its bound values.
@@ -91,6 +92,17 @@ pub(crate) fn full_statements(db: DatabaseConnection) -> Vec<Statement> {
         .flat_map(Transaction::statements)
         .cloned()
         .collect()
+}
+
+/// The bound values of the first of `statements` starting with `prefix`.
+pub(crate) fn values_of<'a>(
+    statements: impl IntoIterator<Item = &'a Statement>,
+    prefix: &str,
+) -> Option<String> {
+    statements
+        .into_iter()
+        .find(|statement| statement.sql.starts_with(prefix))
+        .map(|statement| format!("{:?}", statement.values))
 }
 
 /// The SQL of every statement `db` ran, in order, across its transactions.
@@ -103,6 +115,10 @@ pub(crate) fn statements(db: DatabaseConnection) -> Vec<String> {
 
 /// The start of every outbox write.
 pub(crate) const OUTBOX_WRITE: &str = r#"INSERT INTO "refactor_platform"."email_outbox""#;
+
+/// The start of every cancellation notice write.
+pub(crate) const NOTICE_WRITE: &str =
+    r#"INSERT INTO "refactor_platform"."coaching_session_cancellations""#;
 
 /// Fails unless each of `needles` is in a statement of `sql` after the one holding the needle
 /// before it, so a needle may name a repeated statement.

@@ -8,8 +8,8 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::sqlite::fixture::on_the_minute;
 use crate::test_utils::sqlite::{
-    database, organization_of, refusal, seed_coaching_session, seed_membership, seed_user, set,
-    within_time_limit, Params,
+    database, organization_of, refusal, relationship_of, seed_coaching_session, seed_membership,
+    seed_user, set, within_time_limit, Params,
 };
 use crate::{coaching_session_pending_reschedules, coaching_sessions, Id};
 
@@ -329,7 +329,7 @@ async fn deleting_a_session_whose_coachee_left_the_organization_is_allowed() {
             &db,
             &service::config::Config::default(),
             &MemoryRecorder::default(),
-            Id::new_v4(),
+            &relationship_of(&db, session_id).await,
             session_id,
             Id::new_v4(),
         )
