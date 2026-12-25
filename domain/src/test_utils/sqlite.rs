@@ -78,6 +78,20 @@ pub fn assert_coach_busy<T>(result: Result<T, Error>) {
     );
 }
 
+/// Fails unless `result` is refused because its organization is archived.
+pub fn assert_organization_archived<T>(result: Result<T, Error>) {
+    let err = result.err().expect("refused");
+    assert!(
+        matches!(
+            err.error_kind,
+            DomainErrorKind::Internal(InternalErrorKind::Entity(
+                EntityErrorKind::OrganizationArchived
+            ))
+        ),
+        "expected an archived-organization refusal, got {err:?}"
+    );
+}
+
 /// The status a refused request answers with, and its `details.reason`.
 pub fn refusal_reason(err: Error) -> (u16, String) {
     let (status, details) = refusal(err);

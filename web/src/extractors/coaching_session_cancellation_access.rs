@@ -26,10 +26,8 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let state = AppState::from_ref(state);
-        let (user, cancellation) = caller_and_found(parts, &state, async |db, id| {
-            CancellationApi::find_by_id(db, id).await
-        })
-        .await?;
+        let (user, cancellation) =
+            caller_and_found(parts, &state, CancellationApi::find_by_id).await?;
         let relationship =
             authorize_relationship(&state, &user, cancellation.coaching_relationship_id).await?;
         Ok(CoachingSessionCancellationAccess(

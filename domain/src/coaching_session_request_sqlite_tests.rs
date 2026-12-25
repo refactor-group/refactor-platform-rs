@@ -17,7 +17,7 @@ use crate::coaching_relationships::{self, AskPermit, SchedulingPermit, Visibilit
 use crate::coaching_session::with_permit;
 use crate::coaching_session_requests;
 use crate::coaching_session_series::{self, Timing};
-use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::error::{DomainErrorKind, Error};
 use crate::events::EventPublisher;
 use crate::requests::Status;
 use crate::test_utils::config::{composing, tiptap};
@@ -36,8 +36,9 @@ use crate::test_utils::sqlite::read_back::{
     relationship_series, relationship_sessions, session_request, take_outbox_addressees, user,
 };
 use crate::test_utils::sqlite::{
-    a_month_ahead, assert_coach_busy, member_of, minute, mirrored_database, refusal,
-    refusal_reason, seed_organization, seed_role, seed_user, within_time_limit,
+    a_month_ahead, assert_coach_busy, assert_organization_archived, member_of, minute,
+    mirrored_database, refusal, refusal_reason, seed_organization, seed_role, seed_user,
+    within_time_limit,
 };
 use crate::{coaching_sessions, users, Id};
 
@@ -830,15 +831,7 @@ async fn asking_in_an_archived_organization_is_refused_and_stores_nothing() {
         )
         .await;
 
-        assert!(
-            matches!(
-                refused(err).error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::OrganizationArchived
-                ))
-            ),
-            "an archived organization is refused"
-        );
+        assert_organization_archived(err);
         assert_eq!(statuses(&db).await, vec![]);
     })
     .await
@@ -1484,15 +1477,7 @@ async fn a_series_in_an_archived_organization_is_refused_writes_nothing_and_leav
             .schedule_series(&db, request.requested_start, request.id)
             .await;
 
-        assert!(
-            matches!(
-                refused(err).error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::OrganizationArchived
-                ))
-            ),
-            "an archived organization is refused"
-        );
+        assert_organization_archived(err);
         assert_eq!(p.sessions(&db).await, BTreeSet::new());
         assert_eq!(
             relationship_series(&db, p.relationship_id).await,

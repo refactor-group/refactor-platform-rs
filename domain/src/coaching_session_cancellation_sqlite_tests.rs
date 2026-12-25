@@ -8,7 +8,7 @@ use service::config::Config;
 use super::{find_by_id, find_shown_to_caller, mark_seen, Cancellation, Model};
 use crate::coaching_relationships;
 use crate::coaching_session_cancellations::{ActiveModel, Column, Entity};
-use crate::error::{DomainErrorKind, EntityErrorKind, Error, InternalErrorKind};
+use crate::error::Error;
 use crate::organization::unarchive;
 use crate::test_utils::sqlite::fixture::{
     archive_organization, cancel_session, make_colleagues, remove_roles,
@@ -16,7 +16,8 @@ use crate::test_utils::sqlite::fixture::{
 };
 use crate::test_utils::sqlite::read_back::{relationship_cancellations, user};
 use crate::test_utils::sqlite::{
-    database, refusal, seed_membership, seed_role, seed_user, within_time_limit,
+    assert_organization_archived, database, refusal, seed_membership, seed_role, seed_user,
+    within_time_limit,
 };
 use crate::users::Role;
 use crate::Id;
@@ -347,18 +348,8 @@ async fn marking_seen_in_an_archived_organization_is_refused_and_nothing_changes
         let (relationship, notice) = cancelled(&db).await;
         archive_organization(&db, relationship.organization_id, relationship.coach_id).await;
 
-        let refused = seen(&db, relationship.coachee_id, &notice, &relationship)
-            .await
-            .expect_err("refused");
-
-        assert!(
-            matches!(
-                refused.error_kind,
-                DomainErrorKind::Internal(InternalErrorKind::Entity(
-                    EntityErrorKind::OrganizationArchived
-                ))
-            ),
-            "{refused:?}"
+        assert_organization_archived(
+            seen(&db, relationship.coachee_id, &notice, &relationship).await,
         );
         assert_eq!(stored(&db, &notice).await, notice);
     })

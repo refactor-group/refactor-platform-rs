@@ -5,10 +5,7 @@ use axum::{
 use domain::{action as ActionApi, actions, coaching_relationships};
 
 use crate::{
-    extractors::{
-        authenticated_user::AuthenticatedUser, coaching_session_access::authorize_session,
-        lookup_rejection, parse_path_id_from_parts, RejectionType,
-    },
+    extractors::{caller_and_found, coaching_session_access::authorize_session, RejectionType},
     AppState,
 };
 
@@ -30,18 +27,10 @@ where
     type Rejection = RejectionType;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let app_state = AppState::from_ref(state);
-
-        let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state).await?;
-
-        let action_id = parse_path_id_from_parts(parts, "id").await?;
-
-        let action = ActionApi::find_by_id(app_state.db_conn_ref(), action_id)
-            .await
-            .map_err(|e| lookup_rejection(e.into()))?;
-
+        let state = AppState::from_ref(state);
+        let (user, action) = caller_and_found(parts, &state, ActionApi::find_by_id).await?;
         let (_, relationship) =
-            authorize_session(&app_state, &user, action.coaching_session_id).await?;
+            authorize_session(&state, &user, action.coaching_session_id).await?;
 
         Ok(ActionAccess {
             action,

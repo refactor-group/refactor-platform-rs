@@ -1493,7 +1493,6 @@ fn generate_document_name(
 #[cfg(feature = "mock")]
 mod tests {
     use super::*;
-    use crate::error::EntityErrorKind;
     use crate::test_utils::audit_event::MemoryRecorder;
     use crate::test_utils::config::{
         composing, pointing_at_tiptap, pointing_at_tiptap_and_meet, pointing_at_tiptap_with,
@@ -1504,6 +1503,7 @@ mod tests {
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
         no_pending_move_requests, statements, user_with_email, values_of, Mailbox, OUTBOX_WRITE,
     };
+    use crate::test_utils::sqlite::assert_organization_archived;
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
         meeting_provider::Provider, oauth_connections, organizations,
@@ -1894,13 +1894,7 @@ mod tests {
         )
         .await;
 
-        let err = result.expect_err("expected archived-org rejection");
-        assert!(matches!(
-            err.error_kind,
-            DomainErrorKind::Internal(InternalErrorKind::Entity(
-                EntityErrorKind::OrganizationArchived
-            ))
-        ));
+        assert_organization_archived(result);
     }
 
     /// A prior session with a Deferred topic carries that topic forward at create
