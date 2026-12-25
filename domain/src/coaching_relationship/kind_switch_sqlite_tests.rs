@@ -12,7 +12,7 @@ use crate::test_utils::events::{recording_publisher, sessions_changed};
 use crate::test_utils::sqlite::fixture::{make_colleagues, request_move, seed_session_starting_in};
 use crate::test_utils::sqlite::read_back::{
     move_request, pending_invites, relationship_row, reminders_sent, session_request,
-    session_schedule, shown_move_request,
+    session_schedule, shown_move_request, user,
 };
 use crate::test_utils::sqlite::{
     a_month_ahead, database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller,
@@ -222,9 +222,7 @@ async fn a_switch_silently_lapses_its_relationships_session_request_and_tells_th
         )
         .await
         .expect("asked in R1");
-        let admin = entity_api::user::find_by_id(&db, fixture.user(Caller::Admin))
-            .await
-            .expect("the admin reads");
+        let admin = user(&db, fixture.user(Caller::Admin)).await;
         let (event_publisher, events) = recording_publisher();
 
         switch_for_caller(

@@ -7,6 +7,7 @@ use entity_api::user_role::retain_organization_members;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
 use super::{find_by_organization_for_user_with_user_names, CoachingRelationshipWithUserNames};
+use crate::test_utils::sqlite::read_back::user;
 use crate::test_utils::sqlite::{
     database, seed_membership, seed_organization, seed_user, within_time_limit,
 };
@@ -72,9 +73,7 @@ async fn seed_role(db: &DatabaseConnection, user_id: Id, role: Role, organizatio
 
 /// `caller`'s view of the organization's one relationship.
 async fn listed(s: &Seeded, caller: Id) -> CoachingRelationshipWithUserNames {
-    let caller = entity_api::user::find_by_id(&s.db, caller)
-        .await
-        .expect("the caller is read");
+    let caller = user(&s.db, caller).await;
     let mut listed = find_by_organization_for_user_with_user_names(&s.db, &caller, s.organization)
         .await
         .expect("the list reads");

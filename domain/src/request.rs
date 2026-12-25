@@ -67,9 +67,7 @@ pub(crate) fn verify_pending<R: Request>(request: R, reason: &str) -> Result<Pen
 
 /// Refuses (403) anyone but who made `request`.
 pub(crate) fn ensure_requester(request: &impl Request, caller: &users::Model) -> Result<(), Error> {
-    (request.requester_id() == caller.id)
-        .then_some(())
-        .ok_or_else(Error::forbidden)
+    Error::forbidden_unless(request.requester_id() == caller.id)
 }
 
 /// A request whose coach is emailed once, after it settles.

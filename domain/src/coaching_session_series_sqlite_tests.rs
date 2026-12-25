@@ -19,10 +19,12 @@ use crate::test_utils::config::{composing, pointing_at_tiptap};
 use crate::test_utils::email_outbox::emails;
 use crate::test_utils::model::weekly;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, member_relationship, move_series_into_the_past, move_session_into_the_past,
-    record_move, remove_roles, set_timezone,
+    cancel_session, make_colleagues, member_relationship, move_series_into_the_past,
+    move_session_into_the_past, record_move, remove_roles, set_session_start, set_timezone,
 };
-use crate::test_utils::sqlite::read_back::{relationship_cancellations, relationship_sessions};
+use crate::test_utils::sqlite::read_back::{
+    only_relationship_cancellation, relationship_cancellations, relationship_sessions,
+};
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, relationship_of, seed_action, seed_agreement,
     seed_coaching_session, seed_organization, seed_topic, seed_user, within_time_limit,
@@ -960,7 +962,7 @@ async fn upcoming_series(
     (coach_id, series, sessions)
 }
 
-/// Cancels `series` as `actor_id`, recording into `recorder`.
+/// Cancels `series` as `actor_id`, recording into `recorder`, composing its emails.
 async fn cancel_series(
     db: &DatabaseConnection,
     recorder: &MemoryRecorder,
@@ -970,16 +972,9 @@ async fn cancel_series(
     let relationship = coaching_relationship::find_by_id(db, series.coaching_relationship_id)
         .await
         .expect("the relationship reads");
-    delete_with_future_sessions(
-        db,
-        &Config::default(),
-        recorder,
-        &relationship,
-        series,
-        actor_id,
-    )
-    .await
-    .expect("the series is cancelled");
+    delete_with_future_sessions(db, &composing(), recorder, &relationship, series, actor_id)
+        .await
+        .expect("the series is cancelled");
 }
 
 /// The cancellation reason recorded for each of `sessions`, `None` where there is none.
@@ -1285,10 +1280,7 @@ async fn a_series_cancel_leaves_one_notice_at_its_earliest_upcoming_session() {
 
         cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
 
-        let [notice] = relationship_cancellations(&db, series.coaching_relationship_id)
-            .await
-            .try_into()
-            .expect("one notice");
+        let notice = only_relationship_cancellation(&db, series.coaching_relationship_id).await;
         assert_eq!(
             (
                 notice.cancelled_by_user_id,
@@ -1333,16 +1325,7 @@ async fn a_session_cancelled_before_its_series_keeps_its_own_notice() {
         let db = database().await;
         let (coach_id, series, sessions) = upcoming_series(&db, 3).await;
         let relationship = relationship_of(&db, sessions[0].id).await;
-        crate::coaching_session::delete(
-            &db,
-            &Config::default(),
-            &MemoryRecorder::default(),
-            &relationship,
-            sessions[0].id,
-            coach_id,
-        )
-        .await
-        .expect("the session is cancelled");
+        cancel_session(&db, &Config::default(), sessions[0].id, coach_id).await;
 
         cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
 
@@ -1358,6 +1341,56 @@ async fn a_session_cancelled_before_its_series_keeps_its_own_notice() {
                 (None, sessions[1].date)
             ]
         );
+    })
+    .await;
+}
+
+/// A session that leaves for another series between the cancel's read and its delete is
+/// removed but not named: the notice starts at, and the emails count, only this series' own.
+#[tokio::test]
+async fn a_series_cancel_names_only_the_sessions_still_in_the_series() {
+    within_time_limit(async {
+        let db = database().await;
+        let (coach_id, series, sessions) = upcoming_series(&db, 3).await;
+        let (other, _) = create_with_sessions(
+            &db,
+            &Config::default(),
+            series.coaching_relationship_id,
+            coach_id,
+            Timing {
+                start_at: days_ahead(100),
+                recurrence: weekly(1),
+                requested_duration: None,
+            },
+            None,
+        )
+        .await
+        .expect("the other series is created");
+        // The last session becomes the earliest, then leaves once the delete begins.
+        let leaving = &sessions[2];
+        set_session_start(&db, leaving.id, sessions[0].date - TimeDelta::days(1)).await;
+        let blob = |id: Id| format!("X'{}'", id.simple());
+        db.execute_unprepared(&format!(
+            "CREATE TRIGGER refactor_platform.leaves_mid_cancel \
+             BEFORE DELETE ON coaching_sessions WHEN OLD.id <> {leaving} \
+             BEGIN UPDATE coaching_sessions SET coaching_session_series_id = {other} \
+             WHERE id = {leaving}; END",
+            leaving = blob(leaving.id),
+            other = blob(other.id),
+        ))
+        .await
+        .expect("the trigger is created");
+
+        cancel_series(&db, &MemoryRecorder::default(), &series, coach_id).await;
+
+        let notice = only_relationship_cancellation(&db, series.coaching_relationship_id).await;
+        assert_eq!(notice.session_start, sessions[0].date);
+        let counts: Vec<bool> = emails(&db)
+            .await
+            .into_iter()
+            .map(|(_, email)| email.text.contains("Cancelled: 2 upcoming sessions"))
+            .collect();
+        assert_eq!(counts, [true, true]);
     })
     .await;
 }

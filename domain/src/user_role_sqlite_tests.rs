@@ -12,6 +12,7 @@ use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::email_outbox::{emails, rows};
 use crate::test_utils::sqlite::fixture::{archive_organization, record_removal};
+use crate::test_utils::sqlite::read_back::user;
 use crate::test_utils::sqlite::{
     database, mirror_migration_defaults, seed_fixture, within_time_limit, Caller, Fixture,
 };
@@ -28,9 +29,7 @@ async fn seeded() -> (DatabaseConnection, Fixture) {
 
 /// `requester`'s user row with its roles, as the signed-in user is loaded.
 async fn requester(db: &DatabaseConnection, fixture: &Fixture, caller: Caller) -> users::Model {
-    entity_api::user::find_by_id(db, fixture.user(caller))
-        .await
-        .expect("the requester reads")
+    user(db, fixture.user(caller)).await
 }
 
 /// The ids `requester` finds looking up `target`'s email.

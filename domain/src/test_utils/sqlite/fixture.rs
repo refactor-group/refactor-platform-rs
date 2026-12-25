@@ -33,15 +33,17 @@ use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
     EntityTrait, PrimaryKeyTrait, QueryFilter, Set, Value,
 };
+use service::config::Config;
 
 use crate::action::ActionWithAssignees;
 use crate::coaching_session::SessionDate;
 use crate::duration::Duration;
+use crate::test_utils::audit_event::MemoryRecorder;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
-    coach_of, relationship_of, seed_action, seed_agreement, seed_membership, seed_organization,
-    seed_role, seed_topic, seed_user, seed_user_as,
+    coach_of, read_back, relationship_of, seed_action, seed_agreement, seed_membership,
+    seed_organization, seed_role, seed_topic, seed_user, seed_user_as,
 };
 
 /// The password every fixture person logs in with.
@@ -280,8 +282,19 @@ pub async fn seed_members_session_starting_in(
     db: &DatabaseConnection,
     after: TimeDelta,
 ) -> (coaching_relationships::Model, Id) {
+    let coachee = seed_user(db).await;
+    seed_coachees_session_starting_in(db, coachee, after).await
+}
+
+/// [`seed_members_session_starting_in`] for `coachee`, who becomes a member of the new
+/// organization with a new coach.
+pub async fn seed_coachees_session_starting_in(
+    db: &DatabaseConnection,
+    coachee: Id,
+    after: TimeDelta,
+) -> (coaching_relationships::Model, Id) {
     let organization_id = seed_organization(db).await;
-    let (coach, coachee) = (seed_user(db).await, seed_user(db).await);
+    let coach = seed_user(db).await;
     let relationship_id = member_relationship(db, organization_id, coach, coachee).await;
     let session_id = seed_session_starting_in(db, relationship_id, after).await;
     (relationship_of(db, session_id).await, session_id)
@@ -405,10 +418,8 @@ pub async fn permit<Rule: PermitRule>(
     let relationship = entity_api::coaching_relationship::find_by_id(db, relationship_id)
         .await
         .expect("the relationship reads");
-    let user = entity_api::user::find_by_id(db, user_id)
-        .await
-        .expect("the user reads");
-    Permit::verify(relationship, &user).expect("the rule allows the member")
+    Permit::verify(relationship, &read_back::user(db, user_id).await)
+        .expect("the rule allows the member")
 }
 
 /// Records `requester_id`'s pending request to move session `session_id` to `requested_start`,
@@ -632,14 +643,45 @@ pub async fn move_session_into_the_past(
     db: &DatabaseConnection,
     session: &coaching_sessions::Model,
 ) {
+    set_session_start(db, session.id, session.date - TimeDelta::days(365)).await;
+}
+
+/// Moves session `session_id` to start at `date`, with no checks.
+pub async fn set_session_start(db: &DatabaseConnection, session_id: Id, date: NaiveDateTime) {
     coaching_sessions::ActiveModel {
-        id: Unchanged(session.id),
-        date: Set(session.date - TimeDelta::days(365)),
+        id: Unchanged(session_id),
+        date: Set(date),
         ..Default::default()
     }
     .update(db)
     .await
     .expect("the session moves");
+}
+
+/// Cancels session `session_id` as `by` through the domain delete, under `config`, recording
+/// into `recorder`.
+pub async fn cancel_session_recorded(
+    db: &DatabaseConnection,
+    config: &Config,
+    recorder: &MemoryRecorder,
+    session_id: Id,
+    by: Id,
+) {
+    crate::coaching_session::delete(
+        db,
+        config,
+        recorder,
+        &relationship_of(db, session_id).await,
+        session_id,
+        by,
+    )
+    .await
+    .expect("the session is cancelled");
+}
+
+/// [`cancel_session_recorded`], keeping no record of the audit.
+pub async fn cancel_session(db: &DatabaseConnection, config: &Config, session_id: Id, by: Id) {
+    cancel_session_recorded(db, config, &MemoryRecorder::default(), session_id, by).await;
 }
 
 /// Gives the session a Google meeting link, which later sessions in its relationship reuse.

@@ -297,6 +297,16 @@ pub async fn relationship_cancellations(
         .expect("the notices read")
 }
 
+/// The relationship's only cancellation notice.
+pub async fn only_relationship_cancellation(
+    db: &DatabaseConnection,
+    relationship_id: Id,
+) -> coaching_session_cancellations::Model {
+    let [notice] = <[_; 1]>::try_from(relationship_cancellations(db, relationship_id).await)
+        .unwrap_or_else(|notices| panic!("one notice, not {notices:?}"));
+    notice
+}
+
 /// The series' rule, calendar SEQUENCE and sessions with their starts, or `None` once it is
 /// deleted.
 pub async fn series_state(
@@ -393,6 +403,13 @@ pub async fn user_with_email(db: &DatabaseConnection, email: &str) -> Option<Id>
         .await
         .expect("the user reads")
         .map(|user| user.id)
+}
+
+/// User `id` with its roles, as the signed-in user is loaded.
+pub async fn user(db: &DatabaseConnection, id: Id) -> users::Model {
+    entity_api::user::find_by_id(db, id)
+        .await
+        .expect("the user reads")
 }
 
 /// Whether the user still exists.

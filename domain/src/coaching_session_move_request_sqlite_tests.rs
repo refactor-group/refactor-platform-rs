@@ -9,7 +9,7 @@ use entity_api::coaching_session_move_request::{self, Model, MAX_NOTE_LEN};
 use entity_api::coaching_session_move_requests;
 use entity_api::error::EntityApiErrorKind;
 use entity_api::requests::Status;
-use entity_api::{coaching_relationship, coaching_session_pending_reschedule, user};
+use entity_api::{coaching_relationship, coaching_session_pending_reschedule};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, Value,
 };
@@ -39,7 +39,7 @@ use crate::test_utils::sqlite::fixture::{
     seed_relationship, seed_session, seed_session_starting_in, set_requested_start,
 };
 use crate::test_utils::sqlite::read_back::{
-    move_request, session_relationship, shown_move_request,
+    move_request, session_relationship, shown_move_request, user,
 };
 use crate::test_utils::sqlite::{
     a_month_ahead, assert_coach_busy, database, minute, mirrored_database, refusal, refusal_reason,
@@ -606,9 +606,7 @@ impl Scene {
     }
 
     async fn user(&self, id: Id) -> users::Model {
-        user::find_by_id(&self.db, id)
-            .await
-            .expect("the user reads")
+        user(&self.db, id).await
     }
 
     /// The coachee's permit to ask.

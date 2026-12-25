@@ -16,9 +16,12 @@ use crate::events::EventPublisher;
 use crate::test_utils::audit_event::MemoryRecorder;
 use crate::test_utils::config::composing;
 use crate::test_utils::sqlite::fixture::{
-    make_colleagues, remove_roles, seed_members_session_starting_in, seed_session_starting_in,
+    cancel_session, cancel_session_recorded, make_colleagues, remove_roles,
+    seed_members_session_starting_in, seed_session_starting_in,
 };
-use crate::test_utils::sqlite::read_back::{relationship_cancellations, take_outbox_addressees};
+use crate::test_utils::sqlite::read_back::{
+    only_relationship_cancellation, relationship_cancellations, take_outbox_addressees,
+};
 use crate::test_utils::sqlite::{
     database, relationship_of, seed_action, seed_agreement, seed_coaching_session, seed_topic,
     within_time_limit,
@@ -177,28 +180,9 @@ async fn cancellation(
         .expect("the record reads")
 }
 
-/// Deletes `session_id` as `user_id`, recording into `recorder`, composing its emails.
-async fn delete_as(
-    db: &DatabaseConnection,
-    recorder: &MemoryRecorder,
-    session_id: Id,
-    user_id: Id,
-) {
-    delete(
-        db,
-        &composing(),
-        recorder,
-        &relationship_of(db, session_id).await,
-        session_id,
-        user_id,
-    )
-    .await
-    .expect("the delete succeeds");
-}
-
 /// Deletes `session_id` as `user_id`, composing its emails.
 async fn cancel(db: &DatabaseConnection, session_id: Id, user_id: Id) {
-    delete_as(db, &MemoryRecorder::default(), session_id, user_id).await;
+    cancel_session(db, &composing(), session_id, user_id).await;
 }
 
 /// A deleted session leaves a record of its cancellation, and the audit log says who did it.
@@ -213,7 +197,7 @@ async fn a_deleted_session_is_recorded_as_cancelled_by_its_actor() {
             .coaching_relationship_id;
         let recorder = MemoryRecorder::default();
 
-        delete_as(&db, &recorder, session_id, user_id).await;
+        cancel_session_recorded(&db, &composing(), &recorder, session_id, user_id).await;
 
         let record = cancellation(&db, session_id).await.expect("it is recorded");
         assert_eq!(
@@ -329,10 +313,7 @@ async fn a_cancel_leaves_one_notice_for_the_session() {
 
         cancel(&db, session_id, relationship.coach_id).await;
 
-        let [notice] = relationship_cancellations(&db, relationship.id)
-            .await
-            .try_into()
-            .expect("one notice");
+        let notice = only_relationship_cancellation(&db, relationship.id).await;
         assert_eq!(
             (
                 notice.coaching_relationship_id,

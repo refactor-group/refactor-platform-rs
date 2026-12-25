@@ -258,9 +258,7 @@ pub(crate) fn ensure_permits(
     permit: &impl AsRef<Model>,
     coaching_relationship_id: Id,
 ) -> Result<(), Error> {
-    (permit.as_ref().id == coaching_relationship_id)
-        .then_some(())
-        .ok_or_else(Error::forbidden)
+    Error::forbidden_unless(permit.as_ref().id == coaching_relationship_id)
 }
 
 /// A 409 for the first of `assignee_ids`, in order, no longer in the relationship's

@@ -33,7 +33,7 @@ use crate::test_utils::sqlite::fixture::{
     seed_content_free_session, seed_session,
 };
 use crate::test_utils::sqlite::read_back::{
-    relationship_series, relationship_sessions, session_request, take_outbox_addressees,
+    relationship_series, relationship_sessions, session_request, take_outbox_addressees, user,
 };
 use crate::test_utils::sqlite::{
     a_month_ahead, assert_coach_busy, member_of, minute, mirrored_database, refusal,
@@ -679,13 +679,6 @@ impl Pair {
         .await
         .expect("the coach changes");
     }
-}
-
-/// User `id` as stored.
-async fn user(db: &DatabaseConnection, id: Id) -> users::Model {
-    entity_api::user::find_by_id(db, id)
-        .await
-        .expect("the user reads")
 }
 
 /// The error `result` must be.
