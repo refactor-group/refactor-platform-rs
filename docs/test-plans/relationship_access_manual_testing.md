@@ -1047,6 +1047,68 @@ session or series to R1: delete it afterwards (SES-21, SER-12).
 | REQ-32 | As SUPER: add COACH to O2 (ORG-03 on O2) and create R6, COACH coaching OUTSIDER in O2 (REL-15); as COACH create S8 in R6 in five days (SES-09). REQ-01's ask with START S8's `date`; then remove COACH from O2 (ORG-04 on O2) and ask again | COACHEE | 409, `details.reason` `coach_busy`; then 200 (201) | `domain::requested_time::ensure_coach_free` (`domain::search::visibility_for`) | Sessions in any of the coach's organizations count, and none in one the coach left, as BUSY-11 reads them. Delete S8 and R6 afterwards |
 | REQ-33 | REQ-01 with START five days out (NR1); as COACH create a session in R1 at START (SES-09); then REQ-13's accept | COACHEE; COACH; COACH | 200 (201); 200; 200 `status` `accepted`, a second session at START | `domain::coaching_session_request::accept` | Only the ask checks the coach's sessions. Delete both sessions afterwards |
 
+### 4.20 Cancellation notices (`CXL`)
+
+When a participant cancels a session (DELETE /coaching_sessions/{id}) or a series (DELETE
+/coaching_session_series/{id}) while the session, or for a series its earliest removed
+session, is still ahead, the other participant is left one notice, provided they are still a
+member of the relationship's organization at the cancel. Nothing else writes one: a reschedule
+that drops sessions, member removal, relationship deletion and archiving never do. The read
+takes `UserSelfAccess`; seen takes participant access
+(`web/src/extractors/coaching_session_cancellation_access.rs`,
+`CoachingSessionCancellationAccess`), then the domain admits only the participant the notice is
+for and refuses an archived organization 409 `organization_archived`.
+
+Each notice is `{id, coaching_relationship_id, organization_id, cancelled_by_user_id, reason,
+coaching_session_id, coaching_session_series_id, session_start, cancelled_at}`. `reason` is
+`cancelled` (one session, which may belong to a series) or `series_cancelled`;
+`coaching_session_id` is null on `series_cancelled`, `coaching_session_series_id` null for a
+one-off. `session_start` is naive UTC on the minute.
+
+`GET /users/{id}/coaching_session_cancellations` (optional `organization_id`) shows, by
+`cancelled_at` then `id`, the caller's unseen notices cancelled by the other participant whose
+`session_start` is still ahead, in organizations not archived. Without `organization_id`,
+organizations the caller has left are left out; a SuperAdmin sees notices in their own
+relationships in every organization. `POST /coaching_session_cancellations/{id}/seen` answers
+204, keeps the first time seen, and publishes no event.
+
+Read the stored notices of a relationship:
+
+```sql
+SELECT id, cancelled_by_user_id, coaching_session_id, coaching_session_series_id,
+       session_start, cancelled_at, seen_at
+FROM refactor_platform.coaching_session_cancellations
+WHERE coaching_relationship_id = '<relationship id>' ORDER BY cancelled_at, id;
+```
+
+```sh
+call coach DELETE "/coaching_sessions/$S4"
+call coachee GET "/users/$COACHEE_ID/coaching_session_cancellations"
+# Then export the notice's id as CN1
+call coachee POST "/coaching_session_cancellations/$CN1/seen"
+```
+
+Each row starts from a content-free session S4 in R1 (re-create it after each cancel) and R1's
+notices cleared with psql (`DELETE FROM refactor_platform.coaching_session_cancellations WHERE
+coaching_relationship_id = '<R1>'`).
+
+| ID | Action | Caller | Expected | Enforced at | Notes |
+|---|---|---|---|---|---|
+| CXL-01 | DELETE /coaching_sessions/S4; then GET /users/{self}/coaching_session_cancellations | COACH; COACHEE, COACH | 200; COACHEE: one row (CN1), exactly the nine fields, `reason` `cancelled`, `coaching_session_id` S4, `coaching_session_series_id` null, `cancelled_by_user_id` COACH_ID, `organization_id` O1; COACH: none | `domain::coaching_session::delete` (`coaching_session_cancellation::record`); `entity_api::coaching_session_cancellation::find_shown_to` | [rows] |
+| CXL-02 | DELETE /coaching_session_series/SR1; then the CXL-01 read | COACH; COACHEE | one row, `reason` `series_cancelled`, `coaching_session_id` null, `coaching_session_series_id` SR1, `session_start` SR1's earliest upcoming session | `domain::coaching_session_series::delete_with_future_sessions` (`coaching_session_cancellation::record`) | Past sessions stay. Re-seed SR1 afterwards |
+| CXL-03 | psql `UPDATE coaching_sessions SET date = now() - interval '1 hour' WHERE id = S4`, then DELETE it; then the CXL-01 read | COACH; COACHEE | 200; no notice, psql: no row | `coaching_sessions::Model::is_still_ahead` | A session starting this very minute still leaves one |
+| CXL-04 | POST /coaching_session_cancellations/CN1/seen after CXL-01; then again | COACH; MEMBER, OTHER_COACH, OUTSIDER, ADMIN, SUPER, REMOVED; COACHEE; COACHEE | 403; 403 each, psql `seen_at` null; 204; 204, psql `seen_at` unchanged by the second; COACHEE's read: none | `CoachingSessionCancellationAccess`; `domain::coaching_session_cancellation::mark_seen` (`ensure_addressee`) | The canceller is refused like a non-participant |
+| CXL-05 | POST /coaching_session_cancellations/{unknown id}/seen | COACHEE | 404 | `CoachingSessionCancellationAccess` (`lookup_rejection`) | |
+| CXL-06 | After CXL-01: GET /users/COACHEE_ID/coaching_session_cancellations; then the CXL-01 read with `?organization_id=O1`, `=O2`, `=nonsense` | COACH; COACHEE | 403; CN1; none; 400 | `UserSelfAccess`; `entity_api::coaching_session_cancellation::find_shown_to` (`accessible_to_within`) | [rows] |
+| CXL-07 | Remove COACHEE from O1 (ORG-04); DELETE S4; re-add COACHEE; the CXL-01 read | ADMIN; COACH; ADMIN; COACHEE | 200; psql: no row; none | `domain::coaching_session_cancellation::record` (`is_notified`) | Decided at the cancel: returning brings nothing back |
+| CXL-08 | KIND-29 makes R1 colleagues; each colleague cancels one session of R1; each reads | ADMIN; COACH, COACHEE | each sees only the notice of the other's cancel | `entity_api::coaching_session_cancellation::find_shown_to` (`addressed_to`) | Switch R1 back afterwards |
+| CXL-09 | Reschedule SR1 so a session is dropped (SER reschedule); remove a member (ORG-04); after CXL-01, delete R1 | COACH; ADMIN; SUPER | psql: no notice from the reschedule or the removal; deleting R1 removes its notices | only the session and series deletes write one; `ON DELETE CASCADE` | Re-seed the fixture afterwards |
+| CXL-10 | After CXL-01: archive O1 (ORG-33); the CXL-01 read; CXL-04's seen; unarchive O1 (ORG-35); the read | SUPER; COACHEE; COACHEE; SUPER; COACHEE | none; 409, `error` `organization_archived`, psql `seen_at` null; CN1 again | `entity_api::coaching_session_cancellation::find_shown_to` (`organization_archived`); `domain::coaching_session_cancellation::mark_seen` (`ensure_active`) | [rows] |
+| CXL-11 | With COACH's, COACHEE's and MEMBER's `/sse` open: CXL-01, CXL-02, CXL-04 | as above | COACH and COACHEE each get one `coaching_sessions_changed` for R1 per cancel; nothing for seen; MEMBER gets nothing | existing `publish_session_changed` / `publish_sessions_changed` | No new event: refetch the read on `coaching_sessions_changed` |
+| CXL-12 | Every route above, signed out | none | 401 each | `web/src/middleware/auth.rs` | |
+| CXL-13 | After CXL-01: psql `UPDATE coaching_session_cancellations SET session_start = now() - interval '1 hour' WHERE id = CN1`; the CXL-01 read; CXL-04's seen | COACHEE | none; 204 | `entity_api::coaching_session_cancellation::find_shown_to` (`still_ahead`) | A notice drops off once its session start passes |
+| CXL-14 | After CXL-01: remove COACHEE from O1 (ORG-04); the CXL-01 read; CXL-04's seen; re-add COACHEE; the read | ADMIN; COACHEE; COACHEE; ADMIN; COACHEE | none; 403, psql `seen_at` null; CN1 again | `accessible_to`; `CoachingSessionCancellationAccess` (`authorize_relationship`) | [rows] |
+
 ## 5. Background jobs and emails
 
 | ID | Trigger | Recipients today | Decided at (file:line) | Notes |
@@ -1651,3 +1713,17 @@ a frozen `domain` test, or by hand with the reason.
 | REQ-31 | `web/src/controller/coaching_session_request_controller_sqlite_tests.rs::each_refusal_reaches_the_wire_with_its_reason`, `domain/src/coaching_session_request_sqlite_tests.rs::asking_for_a_time_the_coach_has_a_session_is_refused_and_keeps_the_pending_request`, `domain/src/coaching_session_request_sqlite_tests.rs::the_notice_is_checked_before_the_coachs_sessions_and_a_far_session_still_refuses`, `domain/src/busy_time.rs::tests::a_slot_overlapping_a_session_is_busy`, `domain/src/busy_time.rs::tests::a_slot_touching_a_session_is_free` |
 | REQ-32 | `domain/src/coaching_session_request_sqlite_tests.rs::a_session_in_another_of_the_coachs_organizations_refuses_until_the_coach_leaves_it`, `domain/src/coaching_session_request_sqlite_tests.rs::a_global_super_admin_coachs_session_in_an_organization_they_left_still_refuses` |
 | REQ-33 | `domain/src/coaching_session_request_sqlite_tests.rs::accepting_a_request_the_coachs_calendar_now_clashes_with_still_schedules_it` |
+| CXL-01 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::a_cancel_shows_the_other_participant_one_notice`, `domain/src/coaching_session_delete_sqlite_tests.rs::a_cancel_leaves_one_notice_for_the_session`, `domain/src/emails_tests.rs::test_a_delete_writes_its_notice_before_the_audit_event_and_the_emails` |
+| CXL-02 | `domain/src/coaching_session_series_sqlite_tests.rs::a_series_cancel_leaves_one_notice_at_its_earliest_upcoming_session`, `domain/src/coaching_session_series_sqlite_tests.rs::a_session_cancelled_before_its_series_keeps_its_own_notice`, `domain/src/coaching_session_series_sqlite_tests.rs::a_repeated_series_cancel_leaves_one_notice`, `domain/src/coaching_session_series.rs::tests::a_series_cancel_and_its_notice_name_only_the_sessions_its_delete_returned`, `domain/src/coaching_session_series.rs::tests::a_series_cancel_that_lost_the_race_writes_no_notice` |
+| CXL-03 | `domain/src/coaching_session_delete_sqlite_tests.rs::the_notice_and_the_emails_agree_on_whether_a_session_was_still_ahead`, `domain/src/coaching_session_series_sqlite_tests.rs::a_series_with_nothing_upcoming_leaves_no_notice` |
+| CXL-04 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::only_the_other_participant_marks_a_notice_seen`, `web/src/extractors/coaching_session_cancellation_access_tests.rs::only_the_other_participant_gets_through`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::marking_seen_hides_the_notice_and_keeps_the_first_time`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::marking_one_notice_seen_leaves_a_newer_one_shown`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::the_canceller_and_a_non_participant_are_refused_and_nothing_changes` |
+| CXL-05 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::an_unknown_notice_is_not_found`, `web/src/extractors/coaching_session_cancellation_access_tests.rs::an_unknown_notice_is_not_found`, `web/src/extractors/coaching_session_cancellation_access_tests.rs::a_failed_notice_lookup_is_a_server_error` |
+| CXL-06 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::each_user_reads_only_their_own_notices_narrowed_by_organization`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::the_organization_filter_narrows_and_each_notice_carries_its_relationships_organization`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::notices_are_shown_by_cancel_time_then_id`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::a_super_admin_participant_is_shown_notices_in_an_organization_they_left` |
+| CXL-07 | `domain/src/coaching_session_delete_sqlite_tests.rs::a_cancel_leaves_no_notice_for_a_participant_who_left`, `domain/src/coaching_session_delete_sqlite_tests.rs::a_canceller_who_left_still_leaves_the_notice` |
+| CXL-08 | `domain/src/coaching_session_delete_sqlite_tests.rs::either_colleagues_cancel_leaves_the_other_a_notice`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::only_unseen_notices_cancelled_by_someone_else_are_shown` |
+| CXL-09 | `domain/src/coaching_session_series_sqlite_tests.rs::a_reschedule_that_drops_sessions_leaves_no_notice`, `domain/src/coaching_session_delete_sqlite_tests.rs::deleting_the_relationship_removes_its_notices`; by hand for member removal: it calls neither delete |
+| CXL-10 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::an_archived_organization_hides_its_notices_and_refuses_seen`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::a_notice_in_an_archived_organization_is_hidden_until_it_is_unarchived`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::marking_seen_in_an_archived_organization_is_refused_and_nothing_changes` |
+| CXL-11 | `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_session_scheduled_moved_and_cancelled`, `web/src/sse/handler_sqlite_tests.rs::both_participants_hear_a_series_scheduled_and_cancelled`; seen publishes nothing by signature (`mark_seen` takes no publisher) |
+| CXL-12 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::signed_out_callers_cannot_reach_cancellation_notices` |
+| CXL-13 | `domain/src/coaching_session_cancellation_sqlite_tests.rs::a_notice_whose_session_start_has_passed_is_not_shown`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::a_notice_whose_session_start_has_passed_can_still_be_marked_seen` |
+| CXL-14 | `web/src/controller/coaching_session_cancellation_controller_sqlite_tests.rs::a_reader_out_of_the_organization_neither_sees_nor_marks_a_notice`, `domain/src/coaching_session_cancellation_sqlite_tests.rs::a_notice_in_an_organization_the_reader_left_is_hidden_until_they_return` |

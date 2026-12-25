@@ -110,7 +110,8 @@ pub enum Event {
         to: String,
     },
 
-    // Session schedule events (relationship-scoped, coarse: refetch on receipt)
+    // Session schedule events (relationship-scoped, coarse: refetch on receipt; a cancel may
+    // also add a notice at /users/{user_id}/coaching_session_cancellations)
     #[serde(rename = "coaching_sessions_changed")]
     CoachingSessionsChanged {
         coaching_relationship_id: String,
