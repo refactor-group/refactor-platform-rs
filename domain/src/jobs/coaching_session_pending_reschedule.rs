@@ -26,27 +26,34 @@
 //! releases the row to retry, and a row is dropped unsent when no email can be composed. A
 //! switch can owe many invites at once, so a tick claims at most [`INVITE_BATCH`] of them.
 //!
-//! Last, it emails the coach of each move request that has stayed pending for the settle
-//! period, so a request replaced quickly by another is emailed once, about the newer one. Each
-//! is written in one transaction that locks the session and then the request, rechecks that the
-//! coach is still owed it, and records them emailed; the email is never sent once the session
-//! starts or the requested start passes. A request on a session with a reschedule participants
-//! haven't been told waits until they have been. A database failure leaves the request owed for
-//! the next tick, until the session starts or the requested start passes; any other failure
-//! would recur on every tick, so the request is recorded handled unemailed and logged at ERROR,
-//! and it never holds back newer ones. With no email to compose the step does nothing, so no
-//! request is marked emailed.
-//! A tick emails at most [`COACH_NOTICE_BATCH`] coaches.
+//! Last, it emails the coach of each move request and each session request that has stayed
+//! pending for the settle period, so a request replaced quickly by another is emailed once,
+//! about the newer one. Each is written in one transaction that takes the lock its request's
+//! writes take first (the session for a move request, the relationship's pair for a session
+//! request) and then the request, rechecks that the coach is still owed it, and records them
+//! emailed; the email is never sent once the requested start passes, nor for a move request
+//! once the session starts. A move request on a session with a reschedule participants haven't
+//! been told waits until they have been. A database failure leaves the request owed for the
+//! next tick, until the email could no longer be sent; any other failure would recur on every
+//! tick, so the request is recorded handled unemailed and logged at ERROR, and it never holds
+//! back newer ones. A failed read of one kind is logged and leaves the other kind's requests to
+//! be emailed. With no email to compose the step does nothing, so no request is marked emailed.
+//! A tick emails at most [`COACH_NOTICE_BATCH`] coaches of each kind.
 //!
 //! See [`crate::jobs`] for why this is a sweep rather than an enqueued job.
 
+use std::fmt::{Debug, Display};
+use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use entity_api::coaching_session_move_request;
 use entity_api::coaching_session_pending_invite::{self, Target};
 use entity_api::coaching_session_pending_reschedule::{self, Claimed, Released, Timing};
+use entity_api::request::find_due_coach_notices;
+use entity_api::{
+    coaching_session_move_request as move_request, coaching_session_request as session_request,
+};
 use log::*;
 use sea_orm::DatabaseConnection;
 use service::config::Config;
@@ -54,6 +61,7 @@ use service::config::Config;
 use crate::emails;
 use crate::error::{DomainErrorKind, Error, InternalErrorKind};
 use crate::jobs::{count_handled, Context, FirstRun, Job, Outcome};
+use crate::request::{self, CoachNotice};
 use crate::Id;
 
 /// How often the sweep looks for due rows.
@@ -65,7 +73,8 @@ const BATCH: u64 = 50;
 /// Most owed invites one tick will claim, so a large switch drains over several ticks.
 const INVITE_BATCH: u64 = 10;
 
-/// Most move request coaches one tick emails, so a burst drains over several ticks.
+/// Most coaches one tick emails about each kind of request, so a burst drains over several
+/// ticks.
 const COACH_NOTICE_BATCH: u64 = 20;
 
 /// Settle period used when the configured one does not fit a `TimeDelta`.
@@ -100,28 +109,40 @@ impl Sweep {
             emails_coaches: emails::can_compose(
                 config,
                 "coaching-session-pending-reschedule",
-                "move request emails to coaches",
+                "request emails to coaches",
             ),
         }
     }
 
-    /// The move requests whose coach is owed an email at `now`: none when no email can be
-    /// composed, or when the read fails, which is logged and leaves them for the next tick.
-    async fn due_coach_notices(&self, ctx: &Context, now: NaiveDateTime) -> Vec<Id> {
+    /// Emails the coach of each request of kind `R` owed one at `now`; returns how many it
+    /// handled of those it tried. Reads none when no email can be composed; a failed read is
+    /// logged and leaves them for the next tick.
+    async fn notify_coaches<R: CoachNotice>(
+        &self,
+        ctx: &Context,
+        now: NaiveDateTime,
+    ) -> (u64, u64) {
         if !self.emails_coaches {
-            return Vec::new();
+            return (0, 0);
         }
-        coaching_session_move_request::find_due_coach_notices(
-            &*ctx.db,
-            now,
-            self.timing.settle,
-            COACH_NOTICE_BATCH,
-        )
-        .await
-        .unwrap_or_else(|e| {
-            warn!("[coaching-session-pending-reschedule] could not read the move requests owed a coach email: {e:?}");
-            Vec::new()
+        let (db, config) = (&*ctx.db, &ctx.config);
+        let due = find_due_coach_notices::<R::Table>(db, now, self.timing.settle, COACH_NOTICE_BATCH)
+            .await
+            .unwrap_or_else(|e| {
+                warn!(
+                    "[coaching-session-pending-reschedule] could not read the {}s owed a coach email: {e:?}",
+                    R::LABEL
+                );
+                Vec::new()
+            });
+        let notified = count_handled(&due, |id| {
+            handled(
+                request::notify_coach::<R>(db, config, *id),
+                format!("email {} {id}'s coach", R::LABEL),
+            )
         })
+        .await;
+        (notified, due.len() as u64)
     }
 }
 
@@ -175,14 +196,13 @@ async fn enqueue_invite(ctx: &Context, claimed: &coaching_session_pending_invite
     }
 }
 
-/// Emails the coach of move request `request_id`; returns whether it was handled. A database
-/// failure leaves the request owed for the next tick.
-async fn notify_coach(ctx: &Context, request_id: Id) -> bool {
-    crate::coaching_session_move_request::notify_coach(&ctx.db, &ctx.config, request_id)
-        .await
-        .inspect_err(|e| {
-            warn!("[coaching-session-pending-reschedule] could not email move request {request_id}'s coach: {e:?}")
-        })
+/// Whether `work` succeeded; a failure is logged as failing to `what`.
+async fn handled<T, E: Debug>(
+    work: impl Future<Output = Result<T, E>>,
+    what: impl Display,
+) -> bool {
+    work.await
+        .inspect_err(|e| warn!("[coaching-session-pending-reschedule] could not {what}: {e:?}"))
         .is_ok()
 }
 
@@ -224,15 +244,11 @@ async fn complete_invite(
     db: &DatabaseConnection,
     claimed: &coaching_session_pending_invite::Claimed,
 ) -> bool {
-    coaching_session_pending_invite::complete(db, claimed)
-        .await
-        .inspect_err(|e| {
-            warn!(
-                "[coaching-session-pending-reschedule] could not complete invite {}: {e:?}",
-                claimed.id
-            )
-        })
-        .is_ok()
+    handled(
+        coaching_session_pending_invite::complete(db, claimed),
+        format!("complete invite {}", claimed.id),
+    )
+    .await
 }
 
 /// Releases a claimed owed invite after a failed write; returns whether it was handled.
@@ -285,12 +301,14 @@ impl Job for Sweep {
 
         let rescheduled = count_handled(&claimed, |row| enqueue_reschedule(ctx, row)).await;
         let invited = count_handled(&owed, |row| enqueue_invite(ctx, row)).await;
-        let coach_notices = self.due_coach_notices(ctx, now).await;
-        let notified = count_handled(&coach_notices, |id| notify_coach(ctx, *id)).await;
+        let (moves_notified, moves) = self.notify_coaches::<move_request::Model>(ctx, now).await;
+        let (asks_notified, asks) = self
+            .notify_coaches::<session_request::Model>(ctx, now)
+            .await;
 
         Ok(Outcome::partial(
-            rescheduled + invited + notified,
-            (claimed.len() + owed.len() + coach_notices.len()) as u64,
+            rescheduled + invited + moves_notified + asks_notified,
+            (claimed.len() + owed.len()) as u64 + moves + asks,
         ))
     }
 }

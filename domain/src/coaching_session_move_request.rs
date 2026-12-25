@@ -11,19 +11,18 @@ use std::collections::HashMap;
 use chrono::{NaiveDateTime, Utc};
 use entity_api::coaching_session_move_request::{self as move_request, Lapse, Pending};
 use entity_api::{coaching_relationship, coaching_session, mutate};
-use log::error;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use service::config::Config;
 
 use crate::coaching_relationship::ensure_permits;
 use crate::coaching_relationships::{AskPermit, SchedulingPermit};
 use crate::coaching_session::{publish_session_changed, update_locked, SessionDate};
-use crate::emails::{MoveDeclinedNotice, MoveRequestNotice};
+use crate::emails::DeclinedNotice;
 use crate::error::{reason, Error};
 use crate::events::EventPublisher;
-use crate::request::{ensure_requester, lock_ask, verify_pending, Asking};
+use crate::request::{ensure_requester, lock_ask, verify_pending, Asking, CoachNotice};
 use crate::requested_time;
-use crate::{coaching_relationships, coaching_sessions, users, Id};
+use crate::{coaching_relationships, coaching_session_move_requests, coaching_sessions, users, Id};
 
 pub use entity_api::coaching_session_move_request::{find_shown_to, Model, MAX_NOTE_LEN};
 
@@ -144,8 +143,8 @@ pub async fn accept(
 }
 
 /// Turns down request `request_id` on `session`, which stays where it is, with `note` for the
-/// requester. A blank `note` is stored as null. The requester is emailed the decline while
-/// they are still in the organization.
+/// requester. A blank `note` is stored as null. The requester is emailed the decline while the
+/// declining transaction finds them still in the organization and it not archived.
 ///
 /// Refuses: a permit for another relationship (403); a request of another session (404); a
 /// request no longer pending (409 `move_request_not_pending`); a session that has started (409
@@ -160,106 +159,42 @@ pub async fn decline(
     note: Option<String>,
 ) -> Result<Model, Error> {
     ensure_permits(permit, session.coaching_relationship_id)?;
-    let notice = MoveDeclinedNotice::of(db, config, permit.relationship()).await;
+    let notice = DeclinedNotice::of::<Model>(db, config, permit.relationship()).await;
     let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
     let (locked, request) = lock_request(&txn, session.id, request_id).await?;
     let request = ensure_open(&locked, request, Utc::now().naive_utc())?;
     let declined = move_request::decline(&txn, request, permit.user_id(), note).await?;
-    MoveDeclinedNotice::enqueue(notice.as_ref(), &txn, &locked, &declined).await?;
+    DeclinedNotice::enqueue(notice.as_ref(), &txn, &declined, &locked).await?;
     txn.commit().await.map_err(entity_api::error::Error::from)?;
     publish_session_changed(db, event_publisher, permit.relationship(), &locked).await;
     Ok(declined)
 }
 
-/// Emails the coach about pending request `request_id` and records that they were emailed, in
-/// one transaction, so each request reaches its coach once. The email shows the session and
-/// request as that transaction locked them and is never sent once the session starts or the
-/// requested start passes. Writes nothing when the coach is no longer owed it, by
-/// [`move_request::is_coach_notice_owed`]'s rule, or when the request or its session has been
-/// deleted.
-///
-/// A database failure is returned, so the request stays owed and is retried. Any other
-/// failure, such as an email that does not render or a row it names that is missing, would
-/// fail every retry alike, so the request is recorded handled unemailed, in a write of its
-/// own, and the failure logged; it then no longer holds back the requests behind it.
-pub(crate) async fn notify_coach(
-    db: &DatabaseConnection,
-    config: &Config,
-    request_id: Id,
-) -> Result<(), Error> {
-    match write_coach_notice(db, config, request_id).await {
-        Err(e) if !e.is_database_failure() => give_up_coach_notice(db, request_id, &e).await,
-        written => written,
+impl CoachNotice for Model {
+    const LABEL: &'static str = "move request";
+
+    type Table = coaching_session_move_requests::Entity;
+
+    async fn find_asked(
+        db: &DatabaseConnection,
+        id: Id,
+    ) -> Result<(Self, coaching_relationships::Model), Error> {
+        let asked = move_request::find_by_id(db, id).await?;
+        let (_, relationship) =
+            coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
+                .await?;
+        Ok((asked, relationship))
     }
-}
 
-/// The write of [`notify_coach`].
-async fn write_coach_notice(
-    db: &DatabaseConnection,
-    config: &Config,
-    request_id: Id,
-) -> Result<(), Error> {
-    // Loaded outside the transaction, which then only locks, checks, renders and writes.
-    let Some((asked, relationship)) = unless_missing(find_asked(db, request_id).await)? else {
-        return Ok(());
-    };
-    let notice = MoveRequestNotice::load(db, config, &relationship).await?;
-
-    let txn = db.begin().await.map_err(entity_api::error::Error::from)?;
-    let locked = lock_request(&txn, asked.coaching_session_id, request_id).await;
-    let Some((locked, request)) = unless_missing(locked)? else {
-        return Ok(());
-    };
-    let Ok(request) = Pending::verify(request) else {
-        return Ok(());
-    };
-    if !move_request::is_coach_notice_owed(&txn, request.id, Utc::now().naive_utc()).await? {
-        return Ok(());
+    /// Locks the request's session first, which its emails show.
+    async fn lock_asked(
+        txn: &DatabaseTransaction,
+        asked: &Self,
+        _: &coaching_relationships::Model,
+    ) -> Result<(Self, coaching_sessions::Model), Error> {
+        let (session, request) = lock_request(txn, asked.coaching_session_id, asked.id).await?;
+        Ok((request, session))
     }
-    // The request's write first, so the outbox's conversation lock is taken last.
-    move_request::mark_coach_notified(&txn, request.id).await?;
-    notice.enqueue_requested(&txn, &locked, &request).await?;
-    txn.commit().await.map_err(entity_api::error::Error::from)?;
-    Ok(())
-}
-
-/// Request `request_id` and its session's relationship.
-async fn find_asked(
-    db: &DatabaseConnection,
-    request_id: Id,
-) -> Result<(Model, coaching_relationships::Model), Error> {
-    let asked = move_request::find_by_id(db, request_id).await?;
-    let (_, relationship) =
-        coaching_session::find_by_id_with_coaching_relationship(db, asked.coaching_session_id)
-            .await?;
-    Ok((asked, relationship))
-}
-
-/// What `found` found, or `None` when the row it looked for is missing.
-fn unless_missing<T>(found: Result<T, Error>) -> Result<Option<T>, Error> {
-    match found {
-        Err(e) if e.is_not_found() => Ok(None),
-        found => found.map(Some),
-    }
-}
-
-/// Records request `request_id`'s coach handled after `failure`, which no retry can fix, and
-/// logs it by kind. A request no longer pending or already recorded is left as it is.
-async fn give_up_coach_notice(
-    db: &DatabaseConnection,
-    request_id: Id,
-    failure: &Error,
-) -> Result<(), Error> {
-    unless_missing(
-        move_request::mark_coach_notified(db, request_id)
-            .await
-            .map_err(Error::from),
-    )?;
-    error!(
-        "Giving up on emailing move request {request_id}'s coach: {}",
-        failure.error_kind.label()
-    );
-    Ok(())
 }
 
 /// Records that `caller` saw how their request `request_id` on `session` ended, keeping the
@@ -386,10 +321,8 @@ mod sqlite_tests;
 #[cfg(test)]
 #[cfg(feature = "mock")]
 mod tests {
-    use std::collections::BTreeMap;
-
     use chrono::TimeDelta;
-    use sea_orm::{DatabaseBackend, MockDatabase, Value};
+    use sea_orm::{DatabaseBackend, MockDatabase};
 
     use super::*;
     use crate::coaching_relationships;
@@ -397,8 +330,8 @@ mod tests {
     use crate::test_utils::coaching_session_move_request::pending;
     use crate::test_utils::config::composing;
     use crate::test_utils::mock::{
-        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok,
-        organization, statements, user_with_email,
+        assert_in_order, both_participants_are_members, coaching_relationship, exec_ok, id_row,
+        organization, statements, user_with_email, OUTBOX_WRITE,
     };
     use crate::test_utils::model::session_in;
     use crate::test_utils::proof::coach_permit;
@@ -547,9 +480,9 @@ mod tests {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
             .append_query_results([[coach], [coachee]])
             .append_query_results([[organization(relationship.organization_id)]])
-            .append_query_results([both_participants_are_members(&relationship)])
             .append_query_results([[session.clone()]])
             .append_query_results([[request.clone()], [declined]])
+            .append_query_results([[id_row(relationship.id)]])
             .append_query_results([both_participants_are_members(&relationship)])
             .append_exec_results((0..4).map(|_| exec_ok()))
             .into_connection();
@@ -591,15 +524,12 @@ mod tests {
             .append_query_results([[organization(relationship.organization_id)]])
             .append_query_results([[session.clone()]])
             .append_query_results([[request.clone()]])
-            .append_query_results([[BTreeMap::from([(
-                "id".to_string(),
-                Value::from(request.id),
-            )])]])
+            .append_query_results([[id_row(request.id)]])
             .append_query_results([[notified]])
             .append_exec_results((0..4).map(|_| exec_ok()))
             .into_connection();
 
-        notify_coach(&db, &composing(), request.id)
+        crate::request::notify_coach::<Model>(&db, &composing(), request.id)
             .await
             .expect("the coach is emailed");
 
@@ -617,7 +547,7 @@ mod tests {
                 "BEGIN",
                 r#"UPDATE "refactor_platform"."coaching_session_move_requests""#,
                 "SELECT pg_advisory_xact_lock",
-                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                OUTBOX_WRITE,
                 "COMMIT",
             ],
         );

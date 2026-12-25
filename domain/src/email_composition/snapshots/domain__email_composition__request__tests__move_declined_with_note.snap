@@ -1,9 +1,9 @@
 ---
-source: domain/src/email_composition/move_request_tests.rs
-expression: "copy(&MoveDeclined { answer_note: None, ..move_declined() })"
+source: domain/src/email_composition/request_tests.rs
+expression: copy(&move_declined())
 ---
 Subject: Alex Smith kept your coaching session on Wed, Mar 4
-Preheader: Your coaching session stays on Wednesday, March 4 at 10:00 AM.
+Preheader: Your coaching session stays on Wednesday, March 4 at 10:00 AM. Alex left you a note.
 
 Your requested coaching session reschedule was declined
 
@@ -13,6 +13,8 @@ Alex Smith can't make the time you requested, so your coaching session stays at 
 
 When: Wednesday, March 4, 2026 at 10:00 AM
 You requested: Thursday, March 5, 2026 at 2:00 PM
+Note from Alex: I have a <b>conflict</b> that morning.
+Could we try the afternoon?
 
 Open session:
 https://app.example.com/coaching-sessions/1

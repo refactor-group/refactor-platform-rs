@@ -17,7 +17,7 @@ use domain::test_utils::sqlite::fixture::{
 };
 use domain::test_utils::sqlite::read_back::session_schedule;
 use domain::test_utils::sqlite::{within_time_limit, Caller};
-use domain::Id;
+use domain::{coaching_session_move_requests, Id};
 use serde_json::{json, Value};
 
 use crate::test_utils::sqlite::{
@@ -560,7 +560,8 @@ async fn each_refusal_reaches_the_wire_with_its_reason() {
 
         let pending = created_id(&replaced);
         let passed = (Utc::now() - TimeDelta::hours(1)).naive_utc();
-        set_requested_start(app.db(), pending, passed).await;
+        set_requested_start::<coaching_session_move_requests::Entity>(app.db(), pending, passed)
+            .await;
         let (status, body) = act(&mut app, Caller::Coach, pending, "accept").await;
         assert_eq!(
             refusal(status, &body),

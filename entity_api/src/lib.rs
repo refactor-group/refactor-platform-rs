@@ -55,7 +55,7 @@ pub mod organization;
 pub mod password_reset_attempt;
 pub mod platform_cost_metrics;
 pub mod query;
-mod request;
+pub mod request;
 pub mod search;
 #[cfg(all(test, feature = "mock"))]
 mod test_sql;

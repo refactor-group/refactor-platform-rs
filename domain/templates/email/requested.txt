@@ -1,0 +1,40 @@
+{% extends "email/base.txt" %}
+{% import "email/macros.txt" as m -%}
+
+{% block title %}
+{%- match email.kind.ask() -%}
+{%- when Ask::Move(_) -%}
+{{ email.parties.other.full_name }} requested to reschedule an upcoming {{ email.parties.session_label }}
+{%- when Ask::NewSession(_) -%}
+{{ email.parties.other.full_name }} requested a new {{ email.parties.session_label }}
+{%- endmatch -%}
+{% endblock %}
+
+{% block content -%}
+{% match email.kind.ask() -%}
+{%- when Ask::Move(_) -%}
+{{ email.parties.other.full_name }} asked to move your {{ email.parties.session_label }} to a new time.
+{%- when Ask::NewSession(_) -%}
+{{ email.parties.other.full_name }} asked for a new {{ email.parties.session_label }} with you.
+{%- endmatch %}
+
+{% if let Ask::Move(now) = email.kind.ask() -%}
+Now: {{ now.date }} at {{ now.time }}
+{% endif -%}
+Requested: {{ email.requested.date }} at {{ email.requested.time }}
+{% if let Ask::NewSession(duration) = email.kind.ask() -%}
+Length: {{ duration }}
+{% endif -%}
+{% if let Some(note) = email.note -%}
+{% call m::note(email.parties.other.first_name, note) %}{% endcall %}
+{% endif %}
+Review request:
+{{ email.url }}
+
+{% match email.kind.ask() -%}
+{%- when Ask::Move(_) -%}
+You can accept or decline from the session page. Your current {{ email.parties.session_label }} with {{ email.parties.other.first_name }} remains in place until you accept or decline their request.
+{%- when Ask::NewSession(_) -%}
+You can accept or decline from your dashboard. Nothing is scheduled with {{ email.parties.other.first_name }} until you accept their request.
+{%- endmatch %}
+{%- endblock %}

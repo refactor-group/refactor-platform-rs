@@ -23,6 +23,7 @@ pub fn pending(relationship: &coaching_relationships::Model) -> Model {
         answered_at: None,
         answer_note: None,
         requester_seen_at: None,
+        coach_notified_at: None,
         created_at: now.into(),
         updated_at: now.into(),
     }

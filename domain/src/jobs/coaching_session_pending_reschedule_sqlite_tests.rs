@@ -12,17 +12,23 @@ use sea_orm::{
 use super::*;
 use crate::email_outbox::OutgoingEmail;
 use crate::test_utils::config::{composing, composing_with};
+use crate::test_utils::email_outbox::rows;
 use crate::test_utils::email_outbox::{calendar_part, emails};
 use crate::test_utils::jobs::{job_context_with, pending_reschedule_tick};
+use crate::test_utils::request::PAST_THE_SETTLE;
 use crate::test_utils::sqlite::fixture::{
-    move_series_into_the_past, record_move, seed_session_starting_in,
+    age_request, move_series_into_the_past, record_move, request_move, request_session,
+    seed_session_starting_in,
 };
 use crate::test_utils::sqlite::read_back::pending_invites;
 use crate::test_utils::sqlite::{
-    database, mirror_migration_defaults, seed_fixture, seed_membership, seed_organization,
-    seed_user, within_time_limit, Caller, Fixture,
+    a_month_ahead, database, mirror_migration_defaults, seed_fixture, seed_membership,
+    seed_organization, seed_user, within_time_limit, Caller, Fixture,
 };
-use crate::{coaching_relationships, coaching_session_pending_reschedules, coaching_sessions, Id};
+use crate::{
+    coaching_relationships, coaching_session_move_requests, coaching_session_pending_reschedules,
+    coaching_session_requests, coaching_sessions, Id,
+};
 use entity::{coaching_session_pending_invites, coaching_session_series};
 
 /// The `SEQUENCE` the seeded session's last edit left it at.
@@ -978,6 +984,87 @@ async fn an_owed_series_invite_whose_write_fails_is_retried_unbumped() {
         assert_eq!((outcome.processed, outcome.attempted), (0, 1));
         assert_eq!(owed_rows(&ctx.db).await, vec![(1, false)]);
         assert_eq!(series_sequences(&ctx.db, sr1).await, before);
+    })
+    .await;
+}
+
+/// A [`Seeded`] session with its coachee's move request and session request, both past the
+/// settle, so each owes the coach an email.
+async fn asked_both_ways(db: &DatabaseConnection) -> Seeded {
+    let seeded = Seeded::new(db, Members::Both).await;
+    let moved = request_move(
+        db,
+        seeded.id,
+        seeded.coachee_id,
+        seeded.announced.date + TimeDelta::hours(2),
+        None,
+    )
+    .await
+    .expect("the move is requested");
+    age_request::<coaching_session_move_requests::Entity>(db, moved.id, PAST_THE_SETTLE).await;
+    let asked = request_session(
+        db,
+        seeded.relationship_id,
+        seeded.coachee_id,
+        a_month_ahead(),
+    )
+    .await
+    .expect("the session is requested");
+    age_request::<coaching_session_requests::Entity>(db, asked.id, PAST_THE_SETTLE).await;
+    seeded
+}
+
+/// Each outbox row's kind and recipient.
+async fn kinds_written(db: &DatabaseConnection) -> BTreeSet<(String, Id)> {
+    rows(db)
+        .await
+        .into_iter()
+        .map(|row| (row.kind, row.recipient_user_id))
+        .collect()
+}
+
+#[tokio::test]
+async fn one_tick_emails_the_coach_about_a_move_request_and_a_session_request() {
+    within_time_limit(async {
+        let db = database().await;
+        let seeded = asked_both_ways(&db).await;
+
+        let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
+
+        assert_eq!(outcome, (2, 2));
+        assert_eq!(
+            kinds_written(&ctx.db).await,
+            BTreeSet::from([
+                ("move_requested".to_string(), seeded.coach_id),
+                ("session_requested".to_string(), seeded.coach_id),
+            ])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_read_of_one_kind_still_emails_the_coach_about_the_other() {
+    within_time_limit(async {
+        for (dropped, emailed) in [
+            ("coaching_session_move_requests", "session_requested"),
+            ("coaching_session_requests", "move_requested"),
+        ] {
+            let db = database().await;
+            let seeded = asked_both_ways(&db).await;
+            db.execute_unprepared(&format!("DROP TABLE refactor_platform.{dropped}"))
+                .await
+                .expect("the table is dropped");
+
+            let (ctx, outcome) = pending_reschedule_tick(db, composing()).await;
+
+            assert_eq!(outcome, (1, 1), "{dropped}");
+            assert_eq!(
+                kinds_written(&ctx.db).await,
+                BTreeSet::from([(emailed.to_string(), seeded.coach_id)]),
+                "{dropped}"
+            );
+        }
     })
     .await;
 }

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{count_of, templates, Actor, Email, Parties, Person, When};
+use super::{count_of, templates, Actor, Addressee, Email, Parties, Person, When};
 
 /// An action was assigned to the recipient. The assigner is the recipient or the session's
 /// other participant.
@@ -28,12 +28,8 @@ templates!(
 impl Email for ActionAssigned {
     const KIND: &'static str = "action_assigned";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -172,12 +168,11 @@ fn sessions_with(groups: &[DueGroup]) -> String {
 impl Email for ActionsDue {
     const KIND: &'static str = "actions_due";
 
-    fn recipient(&self) -> &Person {
-        &self.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        Addressee {
+            recipient: &self.recipient,
+            organization_name: &self.organization_name,
+        }
     }
 
     fn reason(&self) -> String {

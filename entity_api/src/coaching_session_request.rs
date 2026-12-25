@@ -12,14 +12,14 @@ use sea_orm::{
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::coaching_relationship::accessible_to;
+use crate::coaching_relationship::{accessible_to, both_members_and_not_archived};
 use crate::coaching_relationships::{self, Visibility};
 use crate::coaching_session_requests::{ActiveModel, Column, Entity, Relation};
 use crate::duration::Duration;
 use crate::error::Error;
 use crate::request::{
-    self, answered, checked_note, lapsed, requested_time_ahead, unseen_ending, update_pending,
-    write, Lapse, Table,
+    self, answerable, answered, checked_note, lapsed, unseen_ending, update_pending, write, Lapse,
+    Table,
 };
 use crate::requests::Status;
 use crate::Id;
@@ -111,6 +111,7 @@ pub async fn create(
         answered_at: Set(None),
         answer_note: Set(None),
         requester_seen_at: Set(None),
+        coach_notified_at: Set(None),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     }
@@ -166,7 +167,7 @@ pub async fn find_shown_to(
         })
         .filter(
             Condition::any()
-                .add(answerable(now))
+                .add(answerable::<Entity>(now))
                 .add(unseen_endings_of(viewer.user_id)),
         )
         .order_by(Column::CreatedAt, Order::Asc)
@@ -188,13 +189,6 @@ fn with_organization() -> SelectTwo<Entity, coaching_relationships::Entity> {
 /// A request read with its relationship, as its readers see it.
 fn view((request, relationship): (Model, Option<coaching_relationships::Model>)) -> Option<View> {
     relationship.map(|relationship| View::new(request, relationship.organization_id))
-}
-
-/// Pending requests whose requested start is still ahead at `now`.
-fn answerable(now: NaiveDateTime) -> Condition {
-    Condition::all()
-        .add(Column::Status.eq(Status::Pending))
-        .add(requested_time_ahead::<Entity>(now))
 }
 
 /// `requester_id`'s requests that ended in a way they are told of and have not marked seen.
@@ -321,5 +315,21 @@ impl Table for Entity {
 
     fn requested_start_column() -> Column {
         Column::RequestedStart
+    }
+
+    fn created_at_column() -> Column {
+        Column::CreatedAt
+    }
+
+    fn coach_notified_at_column() -> Column {
+        Column::CoachNotifiedAt
+    }
+
+    /// Owed while both participants are still in the relationship's organization and that
+    /// organization is not archived.
+    fn coach_notice_rule(query: Select<Entity>, _now: NaiveDateTime) -> Select<Entity> {
+        query
+            .join(JoinType::InnerJoin, Relation::CoachingRelationships.def())
+            .filter(both_members_and_not_archived())
     }
 }

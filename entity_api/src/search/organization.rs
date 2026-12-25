@@ -4,13 +4,14 @@ use async_trait::async_trait;
 use sea_orm::entity::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter, QuerySelect,
-    QueryTrait,
+    ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, FromQueryResult, QueryFilter,
+    QuerySelect, QueryTrait,
 };
 
 use super::name_match::{NameQuery, EXACT, NAME_PREFIX, WHOLE_PREFIX};
 use super::{page, Core, Hit, HitType, OrganizationHit, PageColumns, Request};
 use crate::error::Error;
+use crate::organization;
 use entity::organizations::{Column, Entity};
 use entity::Id;
 
@@ -52,7 +53,7 @@ impl super::Searcher for Searcher {
             .column(Column::UpdatedAt)
             .filter(q.every_term_starts_a_word(&[NAME, SLUG], None))
             // Archiving is lifecycle, not authorization: archived ones are gone.
-            .filter(Column::ArchivedAt.is_null())
+            .filter(organization::archived().not())
             .apply_if(req.filters.organization_id, |s, org| {
                 s.filter(Column::Id.eq(org))
             });

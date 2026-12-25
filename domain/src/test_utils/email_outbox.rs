@@ -6,6 +6,7 @@ use entity_api::email_outbox::Model;
 use sea_orm::{ConnectionTrait, EntityTrait, QueryOrder};
 
 use crate::email_outbox::{Mailbox, OutgoingEmail};
+use crate::Id;
 
 /// A rendered email to one recipient, told apart from others by `subject`.
 pub(crate) fn outgoing_email(subject: &str) -> OutgoingEmail {
@@ -45,6 +46,37 @@ pub(crate) async fn emails(db: &impl ConnectionTrait) -> Vec<(Model, OutgoingEma
             (row, email)
         })
         .collect()
+}
+
+/// The recipient and HTML of each outbox row, oldest first, each a `kind` email in the
+/// conversation of relationship `relationship_id`.
+pub(crate) async fn relationship_emails(
+    db: &impl ConnectionTrait,
+    relationship_id: Id,
+    kind: &str,
+) -> Vec<(Id, String)> {
+    emails(db)
+        .await
+        .into_iter()
+        .map(|(row, email)| {
+            assert_eq!(
+                (row.kind.as_str(), row.subject_key),
+                (kind, format!("coaching_relationship/{relationship_id}"))
+            );
+            (row.recipient_user_id, email.html)
+        })
+        .collect()
+}
+
+/// The recipient and HTML of the only outbox row, as [`relationship_emails`] reads it.
+pub(crate) async fn only_relationship_email(
+    db: &impl ConnectionTrait,
+    relationship_id: Id,
+    kind: &str,
+) -> (Id, String) {
+    let [email] = <[_; 1]>::try_from(relationship_emails(db, relationship_id, kind).await)
+        .unwrap_or_else(|emails| panic!("one email, not {emails:?}"));
+    email
 }
 
 /// The only calendar part of `email`, decoded and unfolded.

@@ -62,14 +62,14 @@ codebase already uses (`coaching_session_pending_reschedule`).
 |---|---|
 | `id` uuid | Row id; the Resend idempotency key is derived from it. |
 | `kind` text | Stable notification name, for logs and audit. |
-| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, and for both move request emails, `user/{id}/{purpose}` for an email carrying an expiring link (`setup`, `password_reset`), `user/{id}` otherwise (the reminder, action assigned, suggested actions, added to organization). |
+| `subject_key` text | Ordering scope: `coaching_relationship/{id}` for every session and series email except the reminder, and for the requested and declined emails of both kinds of request, `user/{id}/{purpose}` for an email carrying an expiring link (`setup`, `password_reset`), `user/{id}` otherwise (the reminder, action assigned, suggested actions, added to organization). |
 | `recipient_user_id` uuid | Addressee; cascades on user delete. |
 | `position` smallint | Order within the batch that wrote it. |
 | `request` jsonb null | The rendered `OutgoingEmail`, sent as stored on every attempt. Present exactly while the row is pending (CHECK `email_outbox_request_only_while_pending`). |
 | `state` text | `pending`, `sent` or `failed` (CHECK constraint, not a Postgres enum). |
 | `attempts` smallint | Attempts so far. |
 | `not_before` timestamp | Earliest next attempt. |
-| `deadline` timestamp null | When sending stops being worth it: when the email's link expires, when an actions-due reminder's due day begins, or, for a move-requested email, when its session starts or its requested start passes, whichever is first. Unset for every other email. |
+| `deadline` timestamp null | When sending stops being worth it: when the email's link expires, when an actions-due reminder's due day begins, for a move-requested email, when its session starts or its requested start passes, whichever is first, or, for a session-requested email, when its requested start passes. Unset for every other email. |
 | `claim_id` uuid null, `lease_until` timestamp null | The current claim and when it lapses. |
 | `last_error` text null | Last failure as Resend described it. Never the body. |
 | `created_at`, `updated_at`, `finished_at` | `finished_at` is set when the row becomes `sent` or `failed`. |
@@ -136,7 +136,9 @@ with no newer email to replace it; `enqueue` writes it as given, in the usual co
 superseding nothing. The actions-due reminder sets the start of the due day, so a delivery
 delayed past midnight is failed rather than saying "due tomorrow" on the day itself. The
 move-requested email sets the earlier of its session's start and its requested start, so the
-coach is never asked to move a session that has begun, or to a time that has passed. Such a failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
+coach is never asked to move a session that has begun, or to a time that has passed. The
+session-requested email sets its requested start, so the coach is never asked for a time
+that has passed. Such a failure logs at ERROR like any other missed deadline. A deadline is not a priority or a send
 time: every other email leaves it unset and is bounded by the 20-hour cutoff alone.
 
 Constants, not configuration: tick 1s, batch 10, concurrency 5, lease 5 minutes, backoff

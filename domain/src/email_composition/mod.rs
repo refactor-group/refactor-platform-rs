@@ -22,16 +22,16 @@ use crate::{users, Id};
 
 pub mod account;
 pub mod action;
-pub mod move_request;
 pub mod organization;
+pub mod request;
 pub mod series;
 pub mod session;
 pub mod suggestion;
 
 pub use account::{PasswordReset, Welcome};
 pub use action::{ActionAssigned, ActionsDue};
-pub use move_request::{MoveDeclined, MoveRequested};
 pub use organization::AddedToOrganization;
+pub use request::{MoveDeclined, MoveRequested, SessionRequestDeclined, SessionRequested};
 pub use series::{SeriesCancelled, SeriesRescheduled, SeriesScheduled};
 pub use session::{SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled};
 pub use suggestion::SuggestedActions;
@@ -189,6 +189,22 @@ pub struct Parties {
     pub organization_name: String,
 }
 
+/// Who an email goes to, and the organization its footer names.
+#[derive(Clone, Copy, Debug)]
+pub struct Addressee<'a> {
+    pub recipient: &'a Person,
+    pub organization_name: &'a str,
+}
+
+impl<'a> From<&'a Parties> for Addressee<'a> {
+    fn from(parties: &'a Parties) -> Self {
+        Self {
+            recipient: &parties.recipient,
+            organization_name: &parties.organization_name,
+        }
+    }
+}
+
 /// Who made the change an email announces, as its recipient reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
@@ -219,11 +235,18 @@ pub trait Email: Bodies {
     /// Stable name, for logs and the outbox `kind`.
     const KIND: &'static str;
 
+    /// Who receives it and the organization they get it from.
+    fn addressee(&self) -> Addressee<'_>;
+
     /// Who receives it; the `to:` address and the layout's greeting.
-    fn recipient(&self) -> &Person;
+    fn recipient(&self) -> &Person {
+        self.addressee().recipient
+    }
 
     /// The organization the layout's footer names.
-    fn organization_name(&self) -> &str;
+    fn organization_name(&self) -> &str {
+        self.addressee().organization_name
+    }
 
     /// Why the recipient gets this email, as the layout's footer finishes "You're receiving
     /// this because".

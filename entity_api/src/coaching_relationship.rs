@@ -14,7 +14,7 @@ use entity::{
     coaching_relationships::{self, viewer_of, ActiveModel, Entity, Model, Viewer, Visibility},
     coaching_sessions,
     duration::{MAX_DURATION_MINUTES, MIN_DURATION_MINUTES},
-    users, Id,
+    organizations, users, Id,
 };
 use log::*;
 use sea_orm::{
@@ -394,6 +394,24 @@ pub async fn notify_member_ids(
     .await
 }
 
+/// Whether an automated email about relationship `id` may still reach `user_id`: they still
+/// hold a role in its organization, and that organization is not archived. Read it on the
+/// transaction that writes the email, so a removal or archive that lands first is seen.
+pub async fn may_email(db: &impl ConnectionTrait, id: Id, user_id: Id) -> Result<bool, Error> {
+    Ok(Entity::find_by_id(id)
+        .select_only()
+        .column(coaching_relationships::Column::Id)
+        .filter(is_member(
+            user_id,
+            Expr::col(coaching_relationships::Column::OrganizationId.as_column_ref()),
+        ))
+        .filter(organization_archived().not())
+        .into_tuple::<Id>()
+        .one(db)
+        .await?
+        .is_some())
+}
+
 /// Whether each participant still holds a role in the relationship's organization.
 ///
 /// The same test as [`notify_member_ids`], so `true` means a write naming that
@@ -565,6 +583,23 @@ pub(crate) fn both_seats_are_members() -> Condition {
     Condition::all()
         .add(seat_is_member(Seat::CoachId))
         .add(seat_is_member(Seat::CoacheeId))
+}
+
+/// Whether both participants of the relationship in the query still hold a role in its
+/// organization, and that organization is not archived.
+pub(crate) fn both_members_and_not_archived() -> Condition {
+    both_seats_are_members().add(organization_archived().not())
+}
+
+/// Whether the organization of the relationship in the query is archived.
+fn organization_archived() -> SimpleExpr {
+    coaching_relationships::Column::OrganizationId.in_subquery(
+        organizations::Entity::find()
+            .select_only()
+            .column(organizations::Column::Id)
+            .filter(organization::archived())
+            .into_query(),
+    )
 }
 
 /// Joins a relationship select to its coach and coachee and selects their names and emails.

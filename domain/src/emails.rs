@@ -5,7 +5,7 @@ use std::future::Future;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use entity_api::action_due_reminder::{Candidate, Earlier};
-use entity_api::coaching_relationship::notify_member_ids;
+use entity_api::coaching_relationship::{may_email, notify_member_ids};
 use entity_api::coaching_session::find_next_dates;
 use entity_api::error::Error as EntityApiError;
 use futures::{future::ready, try_join, TryFutureExt};
@@ -18,15 +18,18 @@ use crate::{
     coaching_relationship_kind::{self, Kind, Seat},
     coaching_relationships,
     coaching_session_hydration::Hydrated,
-    coaching_session_move_requests, coaching_session_series,
+    coaching_session_move_requests, coaching_session_requests, coaching_session_series,
     coaching_session_series::SeriesRule,
     coaching_sessions,
     email_composition::{
         account::{expires_in, PasswordReset, Welcome},
         action::{ActionAssigned, ActionsDue, DueAction, DueGroup, EarlierAction, EarlierSection},
         calendar_attachments, compose,
-        move_request::{MoveDeclined, MoveRequested},
         organization::AddedToOrganization,
+        request::{
+            Declined, Move, MoveDeclined, MoveRequested, NewSession, Requested,
+            SessionRequestDeclined, SessionRequested,
+        },
         series::{Scope, SeriesCancelled, SeriesRescheduled, SeriesScheduled},
         session::{
             CancelReason, SessionCancelled, SessionReminder, SessionRescheduled, SessionScheduled,
@@ -42,6 +45,7 @@ use crate::{
     magic_link_token::Token,
     organization::{self, StatusFilter},
     organizations,
+    requests::Request,
     status::Status,
     text::capitalized,
     token_purpose::TokenPurpose,
@@ -83,6 +87,11 @@ fn session_when(date: NaiveDateTime, timezone: &str) -> When {
 /// The year it is at `now` (UTC) in `timezone`, which dates near now leave out.
 fn this_year(timezone: &str, now: NaiveDateTime) -> i32 {
     session_when(now, timezone).year
+}
+
+/// A length of `minutes`, as emails show it: `1 hour`, `30 minutes`.
+fn length(minutes: i16) -> String {
+    crate::duration::Duration::from_minutes_unchecked(minutes).to_string()
 }
 
 /// `local` formatted for an email, with `zone_suffix` after the time.
@@ -250,7 +259,7 @@ fn session_attendees<'a>(
 }
 
 /// Groups the base URL and path template for building session links in emails.
-struct SessionUrlBuilder {
+pub(crate) struct SessionUrlBuilder {
     base_url: String,
     path_template: String,
 }
@@ -269,6 +278,11 @@ impl SessionUrlBuilder {
     /// The page itself, for a path with no placeholder.
     fn url(&self) -> String {
         format!("{}{}", self.base_url, self.path_template)
+    }
+
+    /// The page, for [`DASHBOARD_PATH`], opened on session request `id`.
+    fn session_request(&self, id: Id) -> String {
+        format!("{}?session_request={id}", self.url())
     }
 }
 
@@ -678,6 +692,13 @@ fn session_ics(
     }
 }
 
+/// What a request for a new session asks for, as its emails show it.
+fn new_session(request: &coaching_session_requests::Model) -> NewSession {
+    NewSession {
+        duration: length(request.duration_minutes),
+    }
+}
+
 /// One participant's facts, formatted for them, that every relationship email is built from.
 pub(crate) struct RecipientCopy {
     pub(crate) parties: Parties,
@@ -730,6 +751,74 @@ impl RecipientCopy {
             when: self.when(session.date),
             items: actions.iter().map(|action| self.item(action)).collect(),
             parties: self.parties,
+            url,
+        }
+    }
+
+    /// The session-requested email about `request`, reviewed at `url`, with the requested
+    /// start in the recipient's zone.
+    pub(crate) fn session_requested(
+        self,
+        request: &coaching_session_requests::Model,
+        url: String,
+    ) -> SessionRequested {
+        self.requested(
+            new_session(request),
+            request.requested_start,
+            request.note.clone(),
+            url,
+        )
+    }
+
+    /// The session-request-declined email about `request`, opened at `url`, with the requested
+    /// start in the recipient's zone.
+    pub(crate) fn session_request_declined(
+        self,
+        request: &coaching_session_requests::Model,
+        url: String,
+    ) -> SessionRequestDeclined {
+        self.declined(
+            new_session(request),
+            request.requested_start,
+            request.answer_note.clone(),
+            url,
+        )
+    }
+
+    /// The email asking the coach for a request of `kind` for `start`, with `note`, reviewed
+    /// at `url`.
+    fn requested<K>(
+        self,
+        kind: K,
+        start: NaiveDateTime,
+        note: Option<String>,
+        url: String,
+    ) -> Requested<K> {
+        Requested {
+            requested: self.when(start),
+            this_year: self.this_year(),
+            parties: self.parties,
+            kind,
+            note,
+            url,
+        }
+    }
+
+    /// The email declining a request of `kind` for `start`, with `answer_note`, opened at
+    /// `url`.
+    fn declined<K>(
+        self,
+        kind: K,
+        start: NaiveDateTime,
+        answer_note: Option<String>,
+        url: String,
+    ) -> Declined<K> {
+        Declined {
+            requested: self.when(start),
+            this_year: self.this_year(),
+            parties: self.parties,
+            kind,
+            answer_note,
             url,
         }
     }
@@ -824,14 +913,12 @@ impl SessionCopy {
         request: &coaching_session_move_requests::Model,
         url: String,
     ) -> MoveRequested {
-        MoveRequested {
-            requested: self.copy.when(request.requested_start),
-            this_year: self.copy.this_year(),
-            note: request.note.clone(),
-            parties: self.copy.parties,
-            when: self.when,
+        self.copy.requested(
+            Move { when: self.when },
+            request.requested_start,
+            request.note.clone(),
             url,
-        }
+        )
     }
 
     /// The move-declined email about `request`, opened at `url`, with both starts in the
@@ -841,14 +928,12 @@ impl SessionCopy {
         request: &coaching_session_move_requests::Model,
         url: String,
     ) -> MoveDeclined {
-        MoveDeclined {
-            requested: self.copy.when(request.requested_start),
-            this_year: self.copy.this_year(),
-            answer_note: request.answer_note.clone(),
-            parties: self.copy.parties,
-            when: self.when,
+        self.copy.declined(
+            Move { when: self.when },
+            request.requested_start,
+            request.answer_note.clone(),
             url,
-        }
+        )
     }
 
     /// The session-reminder email about `session`, lasting `duration` and opened at `url`.
@@ -1084,7 +1169,7 @@ const SUGGESTIONS_PAGE_PATH: &str =
 /// Where an actions-due email's button opens: the recipient's actions.
 const ACTIONS_PATH: &str = "/actions";
 
-/// Where an added-to-organization email opens.
+/// Where an added-to-organization or session request email opens.
 const DASHBOARD_PATH: &str = "/dashboard";
 
 /// Whether `config` composes emails, the check every composed email's sender makes first.
@@ -1131,7 +1216,7 @@ impl Composing {
     /// How long `session` lasts and where it opens, as its emails show them.
     fn length_and_link(&self, session: &coaching_sessions::Model) -> (String, String) {
         (
-            crate::duration::Duration::from_minutes_unchecked(session.duration_minutes).to_string(),
+            length(session.duration_minutes),
             self.page.session(session.id),
         )
     }
@@ -1484,121 +1569,212 @@ impl AssignmentNotice {
     }
 }
 
-/// What a move request's emails name, loaded before the transaction that writes one, so that
+/// A kind of request whose coach is emailed about it and whose requester is emailed its
+/// decline: the page both emails open and how each is built.
+pub(crate) trait RequestEmails: Request {
+    /// What the emails show beside the request, as the writing transaction locked it.
+    type On;
+    /// The email asking the coach.
+    type Requested: Email;
+    /// The email declining the request to its requester.
+    type Declined: Email;
+    /// The page both emails open.
+    const PAGE_PATH: &'static str;
+
+    /// The instant after which the coach's email is worth less than none.
+    fn deadline(&self, on: &Self::On) -> NaiveDateTime;
+
+    /// The email asking the coach, built from their copy, opening `page`.
+    fn requested(
+        &self,
+        on: &Self::On,
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> Self::Requested;
+
+    /// The email declining the request, built from the requester's copy, opening `page`.
+    fn declined(
+        &self,
+        on: &Self::On,
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> Self::Declined;
+}
+
+/// A move request's emails show the session it would move and open that session's page.
+impl RequestEmails for coaching_session_move_requests::Model {
+    type On = coaching_sessions::Model;
+    type Requested = MoveRequested;
+    type Declined = MoveDeclined;
+    const PAGE_PATH: &'static str = SESSION_PAGE_PATH;
+
+    /// Once the session starts or the requested start passes, whichever comes first.
+    fn deadline(&self, session: &coaching_sessions::Model) -> NaiveDateTime {
+        session.date.min(self.requested_start)
+    }
+
+    fn requested(
+        &self,
+        session: &coaching_sessions::Model,
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> MoveRequested {
+        SessionCopy::of(copy, session).move_requested(self, page.session(session.id))
+    }
+
+    fn declined(
+        &self,
+        session: &coaching_sessions::Model,
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> MoveDeclined {
+        SessionCopy::of(copy, session).move_declined(self, page.session(session.id))
+    }
+}
+
+/// A session request's emails show the request alone and open the dashboard.
+impl RequestEmails for coaching_session_requests::Model {
+    type On = ();
+    type Requested = SessionRequested;
+    type Declined = SessionRequestDeclined;
+    const PAGE_PATH: &'static str = DASHBOARD_PATH;
+
+    /// Once the requested start passes.
+    fn deadline(&self, (): &()) -> NaiveDateTime {
+        self.requested_start
+    }
+
+    fn requested(
+        &self,
+        (): &(),
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> SessionRequested {
+        copy.session_requested(self, page.session_request(self.id))
+    }
+
+    fn declined(
+        &self,
+        (): &(),
+        copy: RecipientCopy,
+        page: &SessionUrlBuilder,
+    ) -> SessionRequestDeclined {
+        copy.session_request_declined(self, page.url())
+    }
+}
+
+/// What a request's emails name, loaded before the transaction that writes one, so that
 /// transaction only renders and writes it.
-pub(crate) struct MoveRequestNotice {
+pub(crate) struct RequestNotice {
     composing: Composing,
     parties: InviteParties,
+    relationship_id: Id,
 }
 
-/// What the move-declined email names: the move request's [`MoveRequestNotice`] and the
-/// participants still in the organization, the only ones it may reach.
-pub(crate) struct MoveDeclinedNotice {
-    notice: MoveRequestNotice,
-    members: Vec<Id>,
-}
-
-impl MoveDeclinedNotice {
-    /// Loads what the move-declined email in `relationship` names, or `None` when a load
-    /// failed, which is logged and costs only the email.
-    pub(crate) async fn of(
-        db: &DatabaseConnection,
-        config: &Config,
-        relationship: &coaching_relationships::Model,
-    ) -> Option<Self> {
-        let load = async {
-            let composing = Composing::of(config)?;
-            let (parties, members) = InviteParties::with_members(db, relationship).await?;
-            Ok(Self {
-                notice: MoveRequestNotice { composing, parties },
-                members,
-            })
-        };
-        loaded_or_warned(
-            load.await,
-            format_args!("move declined emails for relationship {}", relationship.id),
-        )
-    }
-
-    /// Writes the move-declined email about `declined`, the row the decline wrote, on
-    /// `session`, as the declining transaction locked it, to its requester while they are
-    /// still in the organization, when `notice` was loaded. Call it after the decline's write,
-    /// so the outbox's conversation lock is taken last. A copy that fails to render is logged
-    /// and costs only the email; only the write fails `txn`.
-    pub(crate) async fn enqueue(
-        notice: Option<&Self>,
-        txn: &DatabaseTransaction,
-        session: &coaching_sessions::Model,
-        declined: &coaching_session_move_requests::Model,
-    ) -> Result<(), Error> {
-        let Some(Self { notice, members }) = notice else {
-            return Ok(());
-        };
-        if !members.contains(&declined.requester_id) {
-            return Ok(());
-        }
-        let emails = notice.envelopes(session, &[declined.requester_id], |copy, url| {
-            copy.move_declined(declined, url)
-        });
-        write(txn, emails).await.map(|_| ())
-    }
-}
-
-impl MoveRequestNotice {
-    /// Loads what the move-requested email in `relationship` names. Reads nothing when no
-    /// email can be composed. Whom it may reach is the caller's to decide.
-    pub(crate) async fn load(
+impl RequestNotice {
+    /// Loads what the email asking the coach about an `R` in `relationship` names. Reads
+    /// nothing when no email can be composed.
+    pub(crate) async fn load<R: RequestEmails>(
         db: &DatabaseConnection,
         config: &Config,
         relationship: &coaching_relationships::Model,
     ) -> Result<Self, Error> {
-        let composing = Composing::of(config)?;
-        let parties = InviteParties::load(db, relationship).await?;
-        Ok(Self { composing, parties })
+        let composing = Composing::at(config, R::PAGE_PATH)?;
+        Ok(Self {
+            composing,
+            parties: InviteParties::load(db, relationship).await?,
+            relationship_id: relationship.id,
+        })
     }
 
-    /// Writes the move-requested email about `request`, pending on `session` as the writing
-    /// transaction locked it, to the relationship's coach, never to be sent once the session
-    /// starts or the requested start passes, whichever comes first. Fails when it does not
-    /// render.
-    pub(crate) async fn enqueue_requested(
+    /// Writes the email asking the coach about `request`, beside `on`, both as the writing
+    /// transaction locked them, to the relationship's coach alone, never to be sent after the
+    /// request's deadline. Fails when it does not render.
+    pub(crate) async fn enqueue<R: RequestEmails>(
         &self,
         txn: &DatabaseTransaction,
-        session: &coaching_sessions::Model,
-        request: &coaching_session_move_requests::Model,
+        request: &R,
+        on: &R::On,
     ) -> Result<(), Error> {
         let coach = [self.parties.participants().coach.id];
         let emails = self
-            .envelopes(session, &coach, |copy, url| {
-                copy.move_requested(request, url)
+            .envelopes(&coach, |copy| {
+                request.requested(on, copy, &self.composing.page)
             })
             .into_iter()
             .map(|envelope| Envelope {
-                deadline: Some(session.date.min(request.requested_start)),
+                deadline: Some(request.deadline(on)),
                 ..envelope
             })
             .collect();
-        write(txn, require_all(&coach, emails, MoveRequested::KIND)?)
+        write(txn, require_all(&coach, emails, R::Requested::KIND)?)
             .await
             .map(|_| ())
     }
 
-    /// The email `email_for` builds about `session` for each of `reach`, from their copy and
-    /// the session's link, in the relationship's conversation.
+    /// The email `email_for` builds for each of `reach` from their copy, in the relationship's
+    /// conversation.
     fn envelopes<E: Email>(
         &self,
-        session: &coaching_sessions::Model,
         reach: &[Id],
-        email_for: impl Fn(SessionCopy, String) -> E,
+        email_for: impl Fn(RecipientCopy) -> E,
     ) -> Vec<Envelope> {
-        let url = self.composing.page.session(session.id);
         relationship_envelopes(
             &self.composing,
             &self.parties,
-            session.coaching_relationship_id,
+            self.relationship_id,
             reach,
-            |copy| email_for(SessionCopy::of(copy, session), url.clone()),
+            email_for,
         )
+    }
+}
+
+/// What a declined email names: its request's [`RequestNotice`].
+pub(crate) struct DeclinedNotice(RequestNotice);
+
+impl DeclinedNotice {
+    /// Loads what the email declining an `R` in `relationship` names, or `None` when a load
+    /// failed, which is logged and costs only the email. Reads nothing when no email can be
+    /// composed.
+    pub(crate) async fn of<R: RequestEmails>(
+        db: &DatabaseConnection,
+        config: &Config,
+        relationship: &coaching_relationships::Model,
+    ) -> Option<Self> {
+        loaded_or_warned(
+            RequestNotice::load::<R>(db, config, relationship)
+                .await
+                .map(Self),
+            format_args!(
+                "{} emails for relationship {}",
+                R::Declined::KIND,
+                relationship.id
+            ),
+        )
+    }
+
+    /// Writes the email declining `declined`, the row the decline wrote, beside `on` as the
+    /// declining transaction locked it, to its requester, when `notice` was loaded and `txn`
+    /// still finds them in the organization and it not archived. Call it after the decline's
+    /// write, so the outbox's conversation lock is taken last. A copy that fails to render is
+    /// logged and costs only the email; only a database failure fails `txn`.
+    pub(crate) async fn enqueue<R: RequestEmails>(
+        notice: Option<&Self>,
+        txn: &DatabaseTransaction,
+        declined: &R,
+        on: &R::On,
+    ) -> Result<(), Error> {
+        let Some(Self(notice)) = notice else {
+            return Ok(());
+        };
+        let requester = declined.requester_id();
+        if !may_email(txn, notice.relationship_id, requester).await? {
+            return Ok(());
+        }
+        let emails = notice.envelopes(&[requester], |copy| {
+            declined.declined(on, copy, &notice.composing.page)
+        });
+        write(txn, emails).await.map(|_| ())
     }
 }
 
@@ -2228,10 +2404,7 @@ impl SeriesCopy {
             by: Actor::of(scheduler_id, copy.recipient_id),
             first: copy.when(upcoming.first.date),
             last_date: copy.when(upcoming.last.date).date,
-            duration: crate::duration::Duration::from_minutes_unchecked(
-                upcoming.first.duration_minutes,
-            )
-            .to_string(),
+            duration: length(upcoming.first.duration_minutes),
             cadence: cadence.to_owned(),
             count: upcoming.all.len(),
             url: url.to_owned(),
@@ -2288,10 +2461,7 @@ impl SeriesCopy {
             },
             starts,
             cadence: cadence.to_owned(),
-            duration: crate::duration::Duration::from_minutes_unchecked(
-                moved.first.duration_minutes,
-            )
-            .to_string(),
+            duration: length(moved.first.duration_minutes),
             last_date: copy.when(moved.last.date).date,
             count: moved.all.len(),
             url: url.to_owned(),

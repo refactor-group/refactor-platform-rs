@@ -8,7 +8,7 @@ use sea_orm::{DatabaseBackend, MockDatabase, Value};
 
 use super::*;
 use crate::test_utils::config::composing_with;
-use crate::test_utils::mock::{both_participants_are_members, exec_ok, organization};
+use crate::test_utils::mock::{both_participants_are_members, exec_ok, organization, OUTBOX_WRITE};
 use crate::{coaching_relationships, coaching_sessions, users, Id};
 use entity::coaching_session_reminders;
 
@@ -171,7 +171,7 @@ async fn a_reminder_locks_the_session_then_its_claim_then_the_conversation_in_on
         r#"FROM "refactor_platform"."coaching_relationships""#,
         r#"FROM "refactor_platform"."user_roles""#,
         "pg_advisory_xact_lock",
-        r#"INSERT INTO "refactor_platform"."email_outbox""#,
+        OUTBOX_WRITE,
         "COMMIT",
     ];
     assert_eq!(txn.len(), steps.len(), "{txn:?}");

@@ -1314,7 +1314,7 @@ mod tests {
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, full_statements, members,
         membership_statements, no_pending_move_requests, organization, statements, user_with_email,
-        Mailbox,
+        Mailbox, OUTBOX_WRITE,
     };
     use crate::test_utils::model::weekly;
     use chrono::NaiveDate;
@@ -1420,8 +1420,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no {needle}: {sql:?}"))
     }
 
-    /// The outbox write.
-    const OUTBOX_WRITE: &str = r#"INSERT INTO "refactor_platform"."email_outbox""#;
     /// A reschedule's lock on its series row.
     const SERIES_LOCK: &str = r#""coaching_session_series"."id" = $1 LIMIT $2 FOR NO KEY UPDATE"#;
     /// A reschedule's lock on its series' sessions.

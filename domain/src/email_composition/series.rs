@@ -2,7 +2,7 @@
 
 use crate::email_outbox::Attachment;
 
-use super::{templates, Actor, Email, Parties, Person, When};
+use super::{templates, Actor, Addressee, Email, Parties, When};
 
 /// A recurring series was scheduled.
 #[derive(Clone, PartialEq, Eq)]
@@ -31,12 +31,8 @@ templates!(
 impl Email for SeriesScheduled {
     const KIND: &'static str = "series_scheduled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -97,12 +93,8 @@ templates!(
 impl Email for SeriesRescheduled {
     const KIND: &'static str = "series_rescheduled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {
@@ -148,12 +140,8 @@ templates!(
 impl Email for SeriesCancelled {
     const KIND: &'static str = "series_cancelled";
 
-    fn recipient(&self) -> &Person {
-        &self.parties.recipient
-    }
-
-    fn organization_name(&self) -> &str {
-        &self.parties.organization_name
+    fn addressee(&self) -> Addressee<'_> {
+        (&self.parties).into()
     }
 
     fn subject(&self) -> String {

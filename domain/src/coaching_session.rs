@@ -1488,7 +1488,7 @@ mod tests {
     use crate::test_utils::events::recording_publisher;
     use crate::test_utils::mock::{
         assert_in_order, both_participants_are_members, exec_ok, members, membership_statements,
-        no_pending_move_requests, statements, user_with_email, Mailbox,
+        no_pending_move_requests, statements, user_with_email, Mailbox, OUTBOX_WRITE,
     };
     use crate::{
         coaching_relationships, coaching_session_images, coaching_sessions, goals,
@@ -2175,9 +2175,7 @@ mod tests {
         .await;
 
         let create_txn = create_transaction(&log);
-        let enqueued = create_txn
-            .iter()
-            .position(|q| q.contains(r#"INSERT INTO "refactor_platform"."email_outbox""#));
+        let enqueued = create_txn.iter().position(|q| q.contains(OUTBOX_WRITE));
         let hydrated = create_txn
             .iter()
             .rposition(|q| q.contains(r#"FROM "refactor_platform"."coaching_sessions""#));
@@ -2289,7 +2287,7 @@ mod tests {
             &[
                 r#"UPDATE "refactor_platform"."coaching_sessions""#,
                 "pg_advisory_xact_lock",
-                r#"INSERT INTO "refactor_platform"."email_outbox""#,
+                OUTBOX_WRITE,
                 r#"DELETE FROM "refactor_platform"."coaching_session_pending_invites""#,
             ],
         );

@@ -2,7 +2,7 @@
 //! email says, and how a link's lifetime reads.
 
 use super::*;
-use crate::test_utils::email_composition::{bodies, copy, password_reset, welcome};
+use crate::test_utils::email_composition::{bodies, copy, password_reset, welcome, DASHBOARD_URL};
 
 #[test]
 fn welcome_copy() {
@@ -18,7 +18,7 @@ fn welcome_copy() {
     insta::assert_snapshot!(
         "welcome_to_sign_in",
         copy(&Welcome {
-            url: "https://app.example.com/dashboard".into(),
+            url: DASHBOARD_URL.into(),
             expires_in: None,
             ..welcome()
         })

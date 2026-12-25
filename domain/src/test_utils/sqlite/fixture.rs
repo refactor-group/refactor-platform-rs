@@ -21,17 +21,22 @@ use entity::transcript_suggestion_target::Target;
 use entity::transcription::TranscriptionStatus;
 use entity::{
     actions, actions_users, coaching_relationships, coaching_session_images,
-    coaching_session_move_requests, coaching_session_series, coaching_sessions,
-    coaching_sessions_goals, goals, meeting_recording, oauth_connections, organizations,
-    transcript_analysis, transcript_participant, transcript_segment, transcript_suggestion,
-    transcription, user_role_changes, user_roles, users, Id,
+    coaching_session_move_requests, coaching_session_requests, coaching_session_series,
+    coaching_sessions, coaching_sessions_goals, goals, meeting_recording, oauth_connections,
+    organizations, transcript_analysis, transcript_participant, transcript_segment,
+    transcript_suggestion, transcription, user_role_changes, user_roles, users, Id,
 };
 use entity_api::coaching_session_pending_reschedule::{self, Schedule};
+use entity_api::request::Table;
 use entity_api::user::generate_hash;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PrimaryKeyTrait, QueryFilter, Set, Value,
+};
 
 use crate::action::ActionWithAssignees;
 use crate::coaching_session::SessionDate;
+use crate::duration::Duration;
 use crate::transcript_suggestion::ActionProposal;
 
 use super::{
@@ -434,33 +439,101 @@ pub async fn record_move(db: &DatabaseConnection, session: &coaching_sessions::M
     .expect("the change is pending");
 }
 
-/// Writes `changes` to move request `request_id`, with no checks.
-pub async fn change_move_request(
+/// Records `requester_id`'s pending request for an hour-long session at `requested_start` in
+/// relationship `relationship_id`, with no checks on who asks or when.
+pub async fn request_session(
     db: &DatabaseConnection,
-    request_id: Id,
-    changes: coaching_session_move_requests::ActiveModel,
-) {
-    coaching_session_move_requests::ActiveModel {
-        id: Set(request_id),
-        ..changes
-    }
-    .update(db)
+    relationship_id: Id,
+    requester_id: Id,
+    requested_start: NaiveDateTime,
+) -> Result<coaching_session_requests::Model, entity_api::error::Error> {
+    entity_api::coaching_session_request::create(
+        db,
+        relationship_id,
+        requester_id,
+        requested_start,
+        Duration::default(),
+        None,
+    )
     .await
-    .expect("the request changes");
 }
 
-/// Makes move request `request_id` ask for `start`, which a request can't be made for once
-/// that has passed.
-pub async fn set_requested_start(db: &DatabaseConnection, request_id: Id, start: NaiveDateTime) {
-    change_move_request(
+/// Writes `changes` to `E`'s request `request_id`, with no checks.
+pub async fn change_request<E: Table>(
+    db: &DatabaseConnection,
+    request_id: Id,
+    changes: E::ActiveModel,
+) {
+    let changed = E::update_many()
+        .set(changes)
+        .filter(E::id_column().eq(request_id))
+        .exec(db)
+        .await
+        .expect("the request changes");
+    assert_eq!(changed.rows_affected, 1, "request {request_id} exists");
+}
+
+/// Writes `value` to `column` of `E`'s request `request_id`, with no checks.
+pub async fn set_request_column<E: Table>(
+    db: &DatabaseConnection,
+    request_id: Id,
+    column: E::Column,
+    value: impl Into<Value>,
+) {
+    let mut changes = <E::ActiveModel as ActiveModelTrait>::default();
+    changes.set(column, value.into());
+    change_request::<E>(db, request_id, changes).await;
+}
+
+/// Makes `E`'s request `request_id` `ago` old.
+pub async fn age_request<E: Table>(db: &DatabaseConnection, request_id: Id, ago: TimeDelta) {
+    set_request_column::<E>(
         db,
         request_id,
-        coaching_session_move_requests::ActiveModel {
-            requested_start: Set(start),
-            ..Default::default()
-        },
+        E::created_at_column(),
+        (Utc::now() - ago).fixed_offset(),
     )
     .await;
+}
+
+/// Has every write that declines one of `E`'s requests remove its requester's roles with it,
+/// so the removal lands after anything read before that write.
+pub async fn remove_requester_roles_on_decline<E: Table>(db: &DatabaseConnection) {
+    db.execute_unprepared(&format!(
+        "CREATE TRIGGER refactor_platform.removed_on_decline \
+         AFTER UPDATE OF status ON {} WHEN NEW.status = 'declined' \
+         BEGIN DELETE FROM user_roles WHERE user_id = NEW.requester_id; END",
+        E::default().table_name(),
+    ))
+    .await
+    .expect("the trigger is created");
+}
+
+/// Deletes `E`'s row `id` with foreign keys paused, so the rows that name it stay behind.
+pub async fn delete_leaving_orphans<E: EntityTrait>(db: &DatabaseConnection, id: Id)
+where
+    Id: Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    db.execute_unprepared("PRAGMA foreign_keys = OFF")
+        .await
+        .expect("foreign keys are paused");
+    E::delete_by_id(id)
+        .exec(db)
+        .await
+        .expect("the row is deleted");
+    db.execute_unprepared("PRAGMA foreign_keys = ON")
+        .await
+        .expect("foreign keys are restored");
+}
+
+/// Makes `E`'s request `request_id` ask for `start`, which a request can't be made for once
+/// that has passed.
+pub async fn set_requested_start<E: Table>(
+    db: &DatabaseConnection,
+    request_id: Id,
+    start: NaiveDateTime,
+) {
+    set_request_column::<E>(db, request_id, E::requested_start_column(), start).await;
 }
 
 /// Puts `user_id` in the IANA zone `timezone`.
